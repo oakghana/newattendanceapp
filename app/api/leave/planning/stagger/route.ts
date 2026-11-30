@@ -23,12 +23,12 @@ async function resolveManagerReviewers(supabase: any, userId: string, department
       .from("user_profiles")
       .select("id, role")
       .in("id", linkedReviewerIds)
-      .in("role", ["regional_manager", "department_head", "transport_manager"])
+      .in("role", ["regional_manager", "regional_manager_officer", "department_head", "hod", "transport_manager"])
       .eq("is_active", true)
 
     const reviewers = (linkedReviewers || []).map((r: any) => ({
       id: String(r.id),
-      role: String(r.role || ""),
+      role: r.role === "regional_manager_officer" ? "regional_manager" : r.role === "hod" ? "department_head" : String(r.role || ""),
     }))
     if (reviewers.length > 0) return reviewers
   }
@@ -36,14 +36,17 @@ async function resolveManagerReviewers(supabase: any, userId: string, department
   const { data: reviewers } = await supabase
     .from("user_profiles")
     .select("id, role, department_id")
-    .in("role", ["regional_manager", "department_head", "transport_manager"])
+    .in("role", ["regional_manager", "regional_manager_officer", "department_head", "hod", "transport_manager"])
     .eq("is_active", true)
 
   return (reviewers || []).filter((r: any) => {
-    if (r.role === "regional_manager") return true
-    if (r.role === "department_head") return Boolean(r.department_id && departmentId && r.department_id === departmentId)
+    if (["regional_manager", "regional_manager_officer"].includes(String(r.role || ""))) return true
+    if (["department_head", "hod"].includes(String(r.role || ""))) return Boolean(r.department_id && departmentId && r.department_id === departmentId)
     return false
-  }).map((r: any) => ({ id: String(r.id), role: String(r.role || "") }))
+  }).map((r: any) => ({
+    id: String(r.id),
+    role: r.role === "regional_manager_officer" ? "regional_manager" : r.role === "hod" ? "department_head" : String(r.role || ""),
+  }))
 }
 
 export async function POST(request: NextRequest) {

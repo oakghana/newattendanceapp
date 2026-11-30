@@ -2923,7 +2923,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
     const t: { value: string; label: string; Icon: any; count?: number }[] = []
     if (canSelfApply) t.push({ value: "my-leaves", label: "Request", Icon: CalendarDays, count: myRequests.length })
     if (canSelfApply) t.push({ value: "apply", label: editingId ? "Edit Request" : "Apply", Icon: Plus })
-    if (isHod || isAdmin) t.push({ value: "hod-review", label: normalizedRole === "regional_manager" ? "Regional Manager Review" : "HOD Review", Icon: UserCheck, count: hodPendingReviews.length })
+    if (isHod || isAdmin) t.push({ value: "hod-review", label: ["regional_manager", "regional_manager_officer"].includes(normalizedRole) ? "Regional Manager Review" : "HOD Review", Icon: UserCheck, count: hodPendingReviews.length })
     // HR Executive HOD Review tab: for HR managers (manager_hr, director_hr) who are NOT also HODs
   if (isHrOffice && !isRegionalHr && !isHod && !isAdmin) t.push({ value: "hr-exec-hod-review", label: "HOD Review", Icon: UserCheck, count: hodReviewRequests.length })
   if (isHrOffice || isAdmin) t.push({ value: "hr-office", label: isRegionalHr ? "Regional Leave Office" : "HR Leave Office", Icon: ClipboardList, count: hrOfficeQueue.length })

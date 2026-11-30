@@ -58,7 +58,7 @@ export async function POST(request: NextRequest) {
       .trim()
       .replace(/[-\s]+/g, "_")
 
-    if (!["regional_manager", "department_head", "transport_manager"].includes(role)) {
+    if (!["regional_manager", "regional_manager_officer", "department_head", "hod", "transport_manager"].includes(role)) {
       return NextResponse.json({ error: "Only managers can review stagger requests." }, { status: 403 })
     }
 
@@ -85,20 +85,18 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    const { data: review, error: reviewError } = await admin
+    const { data: existingReview, error: reviewError } = await admin
       .from("leave_plan_stagger_reviews")
       .select("id")
       .eq("leave_plan_stagger_request_id", leave_plan_stagger_request_id)
       .eq("reviewer_id", user.id)
-      .single()
+      .maybeSingle()
+    let review = existingReview
 
     if (reviewError && isSchemaIssue(reviewError)) {
       return schemaIssueResponse()
     }
-
-    if (reviewError || !review) {
-      return NextResponse.json({ error: "Review assignment not found for this manager." }, { status: 404 })
-    }
+    if (reviewError) throw reviewError
 
     const { data: staggerRequest, error: staggerRequestError } = await admin
       .from("leave_plan_stagger_requests")
@@ -112,6 +110,39 @@ export async function POST(request: NextRequest) {
 
     if (staggerRequestError || !staggerRequest) {
       return NextResponse.json({ error: "Stagger request not found." }, { status: 404 })
+    }
+
+    if (!review) {
+      // Some older stagger requests were created before the manager review row
+      // was seeded. Recreate it only for a manager explicitly linked to the staff member.
+      const { data: linkage, error: linkageError } = await admin
+        .from("loan_hod_linkages")
+        .select("id")
+        .eq("staff_user_id", staggerRequest.user_id)
+        .eq("hod_user_id", user.id)
+        .maybeSingle()
+
+      if (linkageError && isSchemaIssue(linkageError)) return schemaIssueResponse()
+      if (linkageError) throw linkageError
+      if (!linkage) {
+        return NextResponse.json({ error: "Review assignment not found for this manager. Ask HR/Admin to verify the staff-to-manager linkage." }, { status: 404 })
+      }
+
+      const reviewerRole = role === "regional_manager_officer" ? "regional_manager" : role === "hod" ? "department_head" : role
+      const { data: recoveredReview, error: recoveryError } = await admin
+        .from("leave_plan_stagger_reviews")
+        .insert({
+          leave_plan_stagger_request_id,
+          reviewer_id: user.id,
+          reviewer_role: reviewerRole,
+          decision: "pending",
+        })
+        .select("id")
+        .single()
+
+      if (recoveryError && isSchemaIssue(recoveryError)) return schemaIssueResponse()
+      if (recoveryError) throw recoveryError
+      review = recoveredReview
     }
 
     let nextStartDate = staggerRequest.requested_start_date
