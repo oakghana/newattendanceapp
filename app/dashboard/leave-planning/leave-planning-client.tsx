@@ -1256,6 +1256,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
   const [hrOfficePage, setHrOfficePage] = useState(1)
   const [hrOfficeSearch, setHrOfficeSearch] = useState("")
   const [hrOfficeStatusFilter, setHrOfficeStatusFilter] = useState("all")
+  const [hrOfficeAnnualMonthFilter, setHrOfficeAnnualMonthFilter] = useState("all")
   const [hrOfficeSortBy, setHrOfficeSortBy] = useState("priority")
   const [hrOfficeTab, setHrOfficeTab] = useState("operations")
   const [hrOfficeAutoRefresh, setHrOfficeAutoRefresh] = useState(true)
@@ -2089,7 +2090,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
 
   useEffect(() => {
     setHrOfficePage(1)
-  }, [hrOfficePageSize, hrOfficeShowArchived, hrOfficeSearch, hrOfficeStatusFilter, hrOfficeLocationFilter, hrOfficeRankFilter, hrOfficeDeptFilter, hrOfficeSortBy])
+  }, [hrOfficePageSize, hrOfficeShowArchived, hrOfficeSearch, hrOfficeStatusFilter, hrOfficeAnnualMonthFilter, hrOfficeLocationFilter, hrOfficeRankFilter, hrOfficeDeptFilter, hrOfficeSortBy])
 
   useEffect(() => {
     if (activeTab !== "hr-office" || !hrOfficeAutoRefresh) return
@@ -2352,6 +2353,14 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
   rows = rows.filter((r: any) => String(r?.user?.rank || r?.rank || "") === hrOfficeRankFilter)
   }
 
+  if (hrOfficeAnnualMonthFilter !== "all") {
+    rows = rows.filter((r: any) => {
+      const leaveType = String(r?.leave_type_key || r?.leave_type || "").toLowerCase()
+      const startDate = String(r?.adjusted_start_date || r?.preferred_start_date || r?.start_date || "")
+      return leaveType.includes("annual") && startDate.slice(5, 7) === hrOfficeAnnualMonthFilter
+    })
+  }
+
   if (hrOfficeDeptFilter !== "all") {
       rows = rows.filter((r: any) => {
         const dept = String(r?.user?.departments?.name || r?.user?.department_name || r?.department_name || "")
@@ -2380,7 +2389,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
     })
 
     return rows
-  }, [hrOfficeQueue, hrOfficeSearch, hrOfficeSortBy, hrOfficeStatusFilter, hrOfficeLocationFilter, hrOfficeDeptFilter])
+  }, [hrOfficeQueue, hrOfficeSearch, hrOfficeSortBy, hrOfficeStatusFilter, hrOfficeAnnualMonthFilter, hrOfficeLocationFilter, hrOfficeDeptFilter])
 
   const hrOfficeExportRows: any[] = useMemo(() => {
     if (!data) return []
@@ -2392,6 +2401,11 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       if (hrOfficeLocationFilter !== "all" && loc !== hrOfficeLocationFilter) return false
       if (hrOfficeRankFilter !== "all" && rank !== hrOfficeRankFilter) return false
       if (hrOfficeDeptFilter !== "all" && dept !== hrOfficeDeptFilter) return false
+      if (hrOfficeAnnualMonthFilter !== "all") {
+        const leaveType = String(r?.leave_type_key || r?.leave_type || "").toLowerCase()
+        const startDate = String(r?.adjusted_start_date || r?.preferred_start_date || r?.start_date || "")
+        if (!leaveType.includes("annual") || startDate.slice(5, 7) !== hrOfficeAnnualMonthFilter) return false
+      }
       if (search) {
         const haystack = [fmtName(r.user), r?.user?.employee_id, leaveTypeLabelShort(String(r?.leave_type_key || "")), getStatusLabel(String(r?.status || ""))]
           .map((v) => String(v || "").toLowerCase())
@@ -2400,7 +2414,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       return true
     })
     return rows.sort((a: any, b: any) => new Date(String(b?.created_at || 0)).getTime() - new Date(String(a?.created_at || 0)).getTime())
-  }, [data, isRegionalHr, hrOfficeSearch, hrOfficeLocationFilter, hrOfficeRankFilter, hrOfficeDeptFilter])
+  }, [data, isRegionalHr, hrOfficeSearch, hrOfficeAnnualMonthFilter, hrOfficeLocationFilter, hrOfficeRankFilter, hrOfficeDeptFilter])
 
   const hrOfficeVisibleRows = useMemo(() => {
     const start = (hrOfficePage - 1) * hrOfficePageSize
@@ -3853,6 +3867,15 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                         <SelectItem value="manager_confirmed">Manager Confirmed</SelectItem>
                       </SelectContent>
                     </Select>
+                    <Select value={hrOfficeAnnualMonthFilter} onValueChange={(value) => { setHrOfficeAnnualMonthFilter(value); setHrOfficePage(1) }}>
+                      <SelectTrigger className="h-9 w-48"><SelectValue placeholder="Annual start month" /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="all">All annual start months</SelectItem>
+                        {ANNUAL_START_MONTH_OPTIONS.map((month) => (
+                          <SelectItem key={month.value} value={month.value}>{month.label}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
                     <Select value={hrOfficeLocationFilter} onValueChange={setHrOfficeLocationFilter}>
                       <SelectTrigger className="h-9 w-44"><SelectValue placeholder="All locations" /></SelectTrigger>
                       <SelectContent>
@@ -3874,6 +3897,25 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                         {allLeaveDepts.map((dept) => <SelectItem key={dept} value={dept}>{dept}</SelectItem>)}
                       </SelectContent>
                     </Select>
+                    {(hrOfficeSearch || hrOfficeStatusFilter !== "all" || hrOfficeAnnualMonthFilter !== "all" || hrOfficeLocationFilter !== "all" || hrOfficeRankFilter !== "all" || hrOfficeDeptFilter !== "all") && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="h-9 text-slate-600"
+                        onClick={() => {
+                          setHrOfficeSearch("")
+                          setHrOfficeStatusFilter("all")
+                          setHrOfficeAnnualMonthFilter("all")
+                          setHrOfficeLocationFilter("all")
+                          setHrOfficeRankFilter("all")
+                          setHrOfficeDeptFilter("all")
+                          setHrOfficePage(1)
+                        }}
+                      >
+                        Clear filters
+                      </Button>
+                    )}
                     <Select value={hrOfficeSortBy} onValueChange={setHrOfficeSortBy}>
                       <SelectTrigger className="h-9 w-40">
                         <ArrowUpDown className="mr-2 h-3.5 w-3.5 text-slate-500" />
@@ -3889,11 +3931,18 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                     <Button
                       size="sm"
                       variant="outline"
-                      onClick={() => downloadLeaveRequestsExcel(
-                        hrOfficeExportRows,
-                        `${isRegionalHr ? "regional-leave-office" : "hr-leave-office"}-${new Date().toISOString().slice(0, 10)}.xlsx`,
-                        isRegionalHr ? "Regional Leave Office" : "HR Leave Office",
-                      )}
+                      onClick={() => {
+                        const selectedMonth = ANNUAL_START_MONTH_OPTIONS.find((month) => month.value === hrOfficeAnnualMonthFilter)
+                        const officePrefix = isRegionalHr ? "regional-leave-office" : "hr-leave-office"
+                        const filePrefix = selectedMonth
+                          ? `${officePrefix}-annual-starting-${selectedMonth.label.toLowerCase()}`
+                          : officePrefix
+                        downloadLeaveRequestsExcel(
+                          hrOfficeExportRows,
+                          `${filePrefix}-${new Date().toISOString().slice(0, 10)}.xlsx`,
+                          selectedMonth ? `${selectedMonth.label} Annual Leave` : isRegionalHr ? "Regional Leave Office" : "HR Leave Office",
+                        )
+                      }}
                     >
                       <Download className="w-3 h-3 mr-1" /> Export Excel ({hrOfficeExportRows.length})
                     </Button>
@@ -3917,7 +3966,22 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                       <span className="text-slate-500 text-xs">Search: &quot;{hrOfficeSearch}&quot;</span>
                     </>
                   )}
+                  {hrOfficeAnnualMonthFilter !== "all" && (
+                    <>
+                      <span className="text-slate-400">|</span>
+                      <span className="text-slate-500 text-xs">Annual starts: {ANNUAL_START_MONTH_OPTIONS.find((month) => month.value === hrOfficeAnnualMonthFilter)?.label}</span>
+                    </>
+                  )}
                   <div className="ml-auto flex items-center gap-2">
+                    <Select value={hrOfficeAnnualMonthFilter} onValueChange={(value) => { setHrOfficeAnnualMonthFilter(value); setHrOfficePage(1) }}>
+                      <SelectTrigger className="h-8 w-40"><SelectValue placeholder="Annual start month" /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="all">All annual months</SelectItem>
+                        {ANNUAL_START_MONTH_OPTIONS.map((month) => (
+                          <SelectItem key={month.value} value={month.value}>{month.label}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
                     <div className="relative">
                       <Search className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
                       <Input
