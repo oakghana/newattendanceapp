@@ -9,6 +9,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
+import { EcircularApprovalQueue, type PendingCircular } from "@/components/dashboard/e-circular-approval-queue"
 
   const AUDIENCES = [
     ["", "All Staff / All Roles"],
@@ -56,6 +57,8 @@ export function ECircularsPortal() {
   const [busy, setBusy] = useState(false)
   const [refreshingAnalytics, setRefreshingAnalytics] = useState(false)
   const [selectedCircular, setSelectedCircular] = useState<Circular | null>(null)
+  const [pendingApprovals, setPendingApprovals] = useState<PendingCircular[]>([])
+  const [reviewingId, setReviewingId] = useState<string | null>(null)
   const router = useRouter()
   const pathname = usePathname()
   const searchParams = useSearchParams()
@@ -91,6 +94,7 @@ export function ECircularsPortal() {
     setCanPublish(Boolean(data.canPublish))
     setCanManage(Boolean(data.canManage))
     setCanAnalytics(Boolean(data.canViewAnalytics))
+    setPendingApprovals(data.pendingApprovals ?? [])
   }, [toast])
 
   useEffect(() => {
@@ -169,12 +173,14 @@ export function ECircularsPortal() {
     setFile(null)
     const fileInput = document.getElementById("circular-file") as HTMLInputElement | null
     if (fileInput) fileInput.value = ""
-    toast({ title: "Circular published", description: "The circular is now available to its selected audience." })
+    toast(data.pendingApproval
+      ? { title: "Sent for approval", description: "An Admin will review and approve this circular before it is posted to staff." }
+      : { title: "Circular published", description: "The circular is now available to its selected audience." })
     await load()
     setActiveTab("read")
   }
 
-  const editCircular = async (item: Circular) => {
+  const editCircular = async (item: Pick<PendingCircular, "id" | "title" | "commentary" | "audience_roles" | "is_downloadable">) => {
     const nextTitle = window.prompt("Edit circular title", item.title)
     if (!nextTitle?.trim()) return
     const nextCommentary = window.prompt("Edit reader commentary", item.commentary || "")
@@ -191,6 +197,25 @@ export function ECircularsPortal() {
       return
     }
     toast({ title: "Circular updated", description: "The updated notice is now visible to its selected audience." })
+    await load()
+  }
+
+  const reviewCircular = async (item: PendingCircular, decision: "approve" | "reject") => {
+    setReviewingId(item.id)
+    const response = await fetch("/api/e-circulars", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: item.id, decision }),
+    })
+    const data = await response.json()
+    setReviewingId(null)
+    if (!response.ok) {
+      toast({ title: "Unable to review circular", description: data.error || "Please try again.", variant: "destructive" })
+      return
+    }
+    toast(decision === "approve"
+      ? { title: "Circular approved", description: "It is now posted to its selected audience." }
+      : { title: "Circular rejected", description: "It was not posted to staff." })
     await load()
   }
 
@@ -269,6 +294,7 @@ export function ECircularsPortal() {
 
         {activeTab === "read" ? (
           <section className="space-y-4">
+            {canManage && <EcircularApprovalQueue items={pendingApprovals} busyId={reviewingId} onEdit={(item) => void editCircular(item)} onReview={(item, decision) => void reviewCircular(item, decision)} />}
             <div className="flex flex-col gap-4 rounded-2xl border border-slate-800 bg-slate-900/80 p-4 md:flex-row md:items-center md:justify-between"><div><h2 className="text-xl font-semibold">Circular archive</h2><p className="mt-1 text-sm text-slate-400">Browse notices by publication period.</p></div><div className="flex flex-wrap gap-2">{([['week','Weekly'],['month','Monthly'],['quarter','Quarterly'],['year','Yearly']] as [Period,string][]).map(([value,label]) => <Button key={value} size="sm" onClick={() => { setPeriod(value); setPage(1) }} className={period === value ? "bg-cyan-500 text-slate-950 hover:bg-cyan-400" : "bg-slate-800 text-slate-300 hover:bg-slate-700"}>{label}</Button>)}</div></div>
             <div className="flex items-center justify-between text-sm text-slate-400"><span>{items.length} published circulars</span><span>Page {page} of {pageCount}</span></div>
             {visibleGroups.map(([label, group]) => <div key={label} className="space-y-3"><div className="flex items-center gap-3"><span className="h-px flex-1 bg-slate-800" /><h3 className="text-sm font-semibold uppercase tracking-[0.18em] text-cyan-400">{label}</h3><span className="h-px flex-1 bg-slate-800" /></div>{group.map((item) => { const isRead = readIds.has(item.id); return <Card key={item.id} className={`border-slate-800 bg-slate-900 text-slate-100 ${isRead ? "opacity-80" : "ring-1 ring-cyan-400/20"}`}><CardContent className="flex flex-col justify-between gap-5 p-5 md:flex-row"><div className="flex gap-4"><div className={`rounded-xl p-3 ${isRead ? "bg-emerald-400/10 text-emerald-400" : "bg-cyan-400/10 text-cyan-400"}`}>{isRead ? <CheckCheck /> : <FileText />}</div><div><div className="flex flex-wrap items-center gap-2"><h3 className="font-semibold">{item.title}</h3>{isRead && <span className="rounded-full bg-emerald-400/10 px-2 py-1 text-xs font-medium text-emerald-300">Read</span>}</div><div className="mt-3 flex gap-2 border-l-2 border-cyan-400/60 pl-3 text-sm leading-6 text-slate-300"><Quote className="mt-1 h-4 w-4 shrink-0 text-cyan-400" /><p>{previewText(item.commentary)}</p></div><p className="mt-3 text-xs text-slate-500">Published {new Date(item.published_at).toLocaleDateString()} · {qccWeekLabel(new Date(item.published_at))} · Source: Registry{canManage && <> · Uploaded by {item.publisher_name || "HR Records"} ({item.publisher_position || "HR Records"})</>}</p></div></div><div className="flex shrink-0 flex-wrap gap-2"><Button onClick={() => void openCircular(item)} className="bg-cyan-500 text-slate-950 hover:bg-cyan-400"><Eye className="mr-2 h-4 w-4" />{isRead ? "Read again" : "Open notice"}</Button>{item.is_downloadable && <Button type="button" onClick={() => void downloadCircular(item)} variant="outline" className="border-emerald-500/40 bg-transparent text-emerald-300 hover:bg-emerald-500/10">Download</Button>}{canManage && <><Button size="sm" variant="outline" onClick={() => void editCircular(item)} className="border-slate-700 bg-transparent text-slate-300 hover:bg-slate-800" aria-label={`Edit ${item.title}`}><Pencil className="h-4 w-4" /></Button><Button size="sm" variant="outline" onClick={() => void deleteCircular(item)} className="border-red-500/30 bg-transparent text-red-300 hover:bg-red-500/10" aria-label={`Delete ${item.title}`}><Trash2 className="h-4 w-4" /></Button></>}</div></CardContent></Card>})}</div>)}
@@ -287,7 +313,7 @@ export function ECircularsPortal() {
               <Card id="readership-analytics" className="scroll-mt-6 border-cyan-900 bg-slate-900 text-slate-100"><CardHeader><div className="flex items-start justify-between gap-4"><div><CardTitle className="flex items-center gap-2"><Eye className="h-5 w-5 text-cyan-400" /> Readership analytics</CardTitle><p className="mt-1 text-sm text-slate-400">Restricted to Admin and HR Records staff for readership, attendance, follow-up, and download reporting.</p></div><Button type="button" size="sm" variant="outline" onClick={() => void refreshAnalytics()} disabled={refreshingAnalytics} className="shrink-0 border-cyan-400/40 bg-transparent text-cyan-300 hover:bg-cyan-400/10"><RefreshCw className={`mr-2 h-4 w-4 ${refreshingAnalytics ? "animate-spin" : ""}`} />{refreshingAnalytics ? "Refreshing" : "Refresh metrics"}</Button></div></CardHeader><CardContent className="space-y-5"><div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4"><div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4"><p className="text-xs uppercase tracking-wider text-slate-500">Reading rate</p><p className="mt-1 text-3xl font-semibold text-cyan-300">{analytics.checkedInReadingRate}%</p><p className="mt-1 text-xs text-slate-500">{analytics.uniqueReaders} of {analytics.checkedInStaff} checked-in staff today</p></div><div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4"><p className="text-xs uppercase tracking-wider text-slate-500">Needs follow-up</p><p className="mt-1 text-3xl font-semibold text-amber-300">{analytics.unreadReaders}</p><p className="mt-1 text-xs text-slate-500">Staff with no recorded read</p></div><div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4"><p className="text-xs uppercase tracking-wider text-slate-500">Checked-in staff</p><p className="mt-1 text-3xl font-semibold text-emerald-300">{analytics.checkedInStaff}</p><p className="mt-1 text-xs text-slate-500">Unique staff checked in today</p></div><div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4"><p className="text-xs uppercase tracking-wider text-slate-500">Average opens</p><p className="mt-1 text-3xl font-semibold text-violet-300">{analytics.averageOpens}</p><p className="mt-1 text-xs text-slate-500">Opens per unique reader</p></div><div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4"><p className="text-xs uppercase tracking-wider text-slate-500">Downloads</p><p className="mt-1 text-3xl font-semibold text-emerald-300">{analytics.totalDownloads}</p><p className="mt-1 text-xs text-slate-500">{analytics.uniqueDownloaders} unique downloaders · {analytics.downloadRate}% of readers</p></div></div><div className="grid gap-5 lg:grid-cols-3"><div><h3 className="mb-2 text-sm font-semibold text-slate-300">By location</h3><div className="space-y-2">{analytics.byLocation.slice(0, 8).map((row) => <div key={row.label} className="flex items-center justify-between rounded-lg bg-slate-950/60 px-3 py-2 text-sm"><span className="truncate text-slate-400">{row.label}</span><span className="ml-3 rounded-full bg-cyan-400/15 px-2 py-0.5 font-semibold text-cyan-300">{row.count}</span></div>)}</div></div><div><h3 className="mb-2 text-sm font-semibold text-slate-300">By rank / position</h3><div className="space-y-2">{analytics.byRank.slice(0, 8).map((row) => <div key={row.label} className="flex items-center justify-between rounded-lg bg-slate-950/60 px-3 py-2 text-sm"><span className="truncate text-slate-400">{row.label}</span><span className="ml-3 rounded-full bg-cyan-400/15 px-2 py-0.5 font-semibold text-cyan-300">{row.count}</span></div>)}</div></div><div><h3 className="mb-2 text-sm font-semibold text-slate-300">Circular performance</h3><div className="space-y-2">{analytics.circularPerformance.slice(0, 5).map((row) => <div key={`${row.title}-${row.publishedAt}`} className="rounded-lg bg-slate-950/60 px-3 py-2 text-sm"><div className="flex items-center justify-between gap-2"><span className="truncate text-slate-400">{row.title}</span><span className="font-semibold text-emerald-300">{row.readingRate}%</span></div><p className="mt-1 text-xs text-slate-500">{row.readers} readers · {row.downloads} downloads · {row.downloaders} downloaders</p></div>)}</div></div></div></CardContent></Card></>}
           </section>
         ) : (
-          <Card className="max-w-2xl border-cyan-900 bg-slate-900 text-slate-100"><CardHeader><CardTitle className="flex items-center gap-2"><Send className="h-5 w-5 text-cyan-400" /> Post a circular</CardTitle><p className="text-sm text-slate-400">Share a clear, official notice with the right audience.</p></CardHeader><CardContent><form onSubmit={publish} className="space-y-5"><div><Label htmlFor="circular-title">Title</Label><Input id="circular-title" value={title} onChange={(event) => setTitle(event.target.value)} required className="mt-1 border-slate-700 bg-slate-950" placeholder="Circular subject" /></div><div><Label htmlFor="circular-commentary">Commentary for readers</Label><Textarea id="circular-commentary" value={commentary} onChange={(event) => setCommentary(event.target.value)} className="mt-1 border-slate-700 bg-slate-950" placeholder="Briefly explain what staff should know or do." /></div><div><Label htmlFor="circular-audience">Audience</Label><select id="circular-audience" value={audience} onChange={(event) => setAudience(event.target.value)} className="mt-1 w-full rounded-md border border-slate-700 bg-slate-950 p-2 text-sm">{AUDIENCES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></div><div><Label htmlFor="circular-file">PDF or image</Label><Input id="circular-file" type="file" accept="application/pdf,image/png,image/jpeg,image/webp" onChange={(event) => setFile(event.target.files?.[0] ?? null)} required className="mt-1 border-slate-700 bg-slate-950" /></div><label className="flex items-start gap-3 rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-sm text-slate-300"><input type="checkbox" checked={isDownloadable} onChange={(event) => setIsDownloadable(event.target.checked)} className="mt-1 h-4 w-4 accent-cyan-500" /><span><span className="font-medium text-slate-100">Allow readers to download</span><span className="mt-1 block text-xs text-slate-500">When disabled, staff can only open and read the circular online.</span></span></label><Button disabled={busy} className="w-full bg-cyan-500 text-slate-950 hover:bg-cyan-400"><Upload className="mr-2 h-4 w-4" />{busy ? "Publishing..." : "Publish circular"}</Button></form></CardContent></Card>
+          <Card className="max-w-2xl border-cyan-900 bg-slate-900 text-slate-100"><CardHeader><CardTitle className="flex items-center gap-2"><Send className="h-5 w-5 text-cyan-400" /> Post a circular</CardTitle><p className="text-sm text-slate-400">{canManage ? "Share a clear, official notice with the right audience." : "Circulars you post are sent to an Admin for approval before they are shown to staff."}</p></CardHeader><CardContent><form onSubmit={publish} className="space-y-5"><div><Label htmlFor="circular-title">Title</Label><Input id="circular-title" value={title} onChange={(event) => setTitle(event.target.value)} required className="mt-1 border-slate-700 bg-slate-950" placeholder="Circular subject" /></div><div><Label htmlFor="circular-commentary">Commentary for readers</Label><Textarea id="circular-commentary" value={commentary} onChange={(event) => setCommentary(event.target.value)} className="mt-1 border-slate-700 bg-slate-950" placeholder="Briefly explain what staff should know or do." /></div><div><Label htmlFor="circular-audience">Audience</Label><select id="circular-audience" value={audience} onChange={(event) => setAudience(event.target.value)} className="mt-1 w-full rounded-md border border-slate-700 bg-slate-950 p-2 text-sm">{AUDIENCES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></div><div><Label htmlFor="circular-file">PDF or image</Label><Input id="circular-file" type="file" accept="application/pdf,image/png,image/jpeg,image/webp" onChange={(event) => setFile(event.target.files?.[0] ?? null)} required className="mt-1 border-slate-700 bg-slate-950" /></div><label className="flex items-start gap-3 rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-sm text-slate-300"><input type="checkbox" checked={isDownloadable} onChange={(event) => setIsDownloadable(event.target.checked)} className="mt-1 h-4 w-4 accent-cyan-500" /><span><span className="font-medium text-slate-100">Allow readers to download</span><span className="mt-1 block text-xs text-slate-500">When disabled, staff can only open and read the circular online.</span></span></label><Button disabled={busy} className="w-full bg-cyan-500 text-slate-950 hover:bg-cyan-400"><Upload className="mr-2 h-4 w-4" />{busy ? "Publishing..." : "Publish circular"}</Button></form></CardContent></Card>
         )}
         {selectedCircular && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-3 backdrop-blur-md sm:p-6" role="dialog" aria-modal="true" aria-labelledby="circular-reader-title">
