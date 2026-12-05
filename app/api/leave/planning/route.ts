@@ -263,7 +263,7 @@ async function resolveManagerReviewers(admin: any, userId: string, departmentId:
     .from("loan_hod_linkages")
     .select("hod_user_id")
     .eq("staff_user_id", userId)
-    .limit(20)
+    .limit(5000)
 
   const linkedHodIds = (linkages || [])
     .map((row: any) => String(row?.hod_user_id || ""))
@@ -289,14 +289,10 @@ async function resolveManagerReviewers(admin: any, userId: string, departmentId:
     (linkedHodProfiles || [])
 .filter((profile: any) => {
     const reviewerRole = normalizeRoleValue(profile.role)
-    if (!HOD_ROLES.includes(reviewerRole)) return false
-    if (reviewerRole === "regional_manager") return true
-    return Boolean(
-      profile.department_id &&
-      departmentId &&
-      String(profile.department_id) === String(departmentId) &&
-      String(profile.assigned_location_id || "") === assignedLocationId,
-    )
+    // An active explicit staff-to-HOD linkage is the authoritative assignment.
+    // Department/location equality is only relevant to the fallback below;
+    // linked heads may legitimately cover staff in another location.
+    return HOD_ROLES.includes(reviewerRole)
   })
   .map((profile: any) => String(profile.id)),
   )
@@ -310,20 +306,13 @@ async function resolveManagerReviewers(admin: any, userId: string, departmentId:
   // HR Leave Office is intentionally not included. An explicit, active
   // linkage is authoritative: it is the administrator's assignment of the
   // reviewer, so do not discard it because the reviewer has a different
-  // department or assigned location.
+  // department, assigned location, or a display-form role value.
   if (linkedReviewerIds.length > 0) {
-    const { data: linkedReviewers } = await admin
-      .from("user_profiles")
-      .select("id, role")
-      .in("id", linkedReviewerIds)
-      .in("role", HOD_ROLES)
-      .eq("is_active", true)
-
-    const reviewers = (linkedReviewers || [])
-      .filter((r: any) => eligibleLinkedHodIds.has(String(r.id)))
-      .map((r: any) => ({
-        id: String(r.id),
-        role: String(r.role || ""),
+    const reviewers = (linkedHodProfiles || [])
+      .filter((reviewer: any) => eligibleLinkedHodIds.has(String(reviewer.id)))
+      .map((reviewer: any) => ({
+        id: String(reviewer.id),
+        role: String(reviewer.role || ""),
       }))
 
     if (reviewers.length > 0) return reviewers
@@ -1387,7 +1376,7 @@ export async function GET(request: NextRequest) {
         // review assignment row was created. Recover those requests directly
         // from the regional status so they do not disappear from the manager's
         // queue. New forwards still create the normal review row.
-        if (role === "regional_manager") {
+        if (["regional_manager", "regional_manager_officer"].includes(role)) {
           let regionalPendingQuery = admin
             .from("leave_plan_requests")
             .select(`
@@ -1459,6 +1448,55 @@ export async function GET(request: NextRequest) {
               leave_plan_request: request,
             }))
           nonArchivedReviews = [...recoveredReviews, ...nonArchivedReviews]
+        }
+
+        // Recover legacy HOD requests whose review row was omitted by older
+        // department/location matching. A direct active linkage grants visibility
+        // only for the non-regional HOD stage; regional requests remain on their
+        // assigned Regional HR -> Regional Manager route.
+        if (!["regional_manager", "regional_manager_officer"].includes(role)) {
+          const { data: linkedHodRows, error: linkedHodError } = await admin
+            .from("loan_hod_linkages")
+            .select("staff_user_id")
+            .eq("hod_user_id", user.id)
+            .limit(5000)
+          if (linkedHodError) throw linkedHodError
+          const linkedLegacyStaffIds = [...new Set((linkedHodRows || []).map((row: any) => String(row?.staff_user_id || "")).filter(Boolean))]
+
+          if (linkedLegacyStaffIds.length > 0) {
+            const { data: linkedPendingRequests, error: linkedRequestsError } = await admin
+              .from("leave_plan_requests")
+              .select(`
+                id, leave_year_period, preferred_start_date, preferred_end_date,
+                adjusted_start_date, adjusted_end_date, adjusted_days, leave_type_key,
+                workflow_route, workflow_stage, entitlement_days, requested_days,
+                reason, status, memo_reference, is_archived, submitted_at,
+                user:user_profiles!leave_plan_requests_user_id_fkey (
+                  id, first_name, last_name, employee_id, position,
+                  departments(name, code),
+                  geofence_locations!user_profiles_assigned_location_id_fkey(name)
+                )
+              `)
+              .in("user_id", linkedLegacyStaffIds)
+              .eq("workflow_route", "legacy")
+              .in("status", ["pending_hod_review", "pending_manager_review"])
+              .eq("is_archived", false)
+              .order("submitted_at", { ascending: false })
+            if (linkedRequestsError) throw linkedRequestsError
+
+            const assignedRequestIds = new Set(nonArchivedReviews.map((row: any) => String(row?.leave_plan_request?.id || "")))
+            const recoveredLinkedReviews = (linkedPendingRequests || [])
+              .filter((leaveRequest: any) => !assignedRequestIds.has(String(leaveRequest.id)))
+              .map((leaveRequest: any) => ({
+                id: `recovered-linked-hod-${leaveRequest.id}`,
+                decision: "pending",
+                recommendation: null,
+                reviewed_at: null,
+                reviewer_id: user.id,
+                leave_plan_request: leaveRequest,
+              }))
+            nonArchivedReviews = [...recoveredLinkedReviews, ...nonArchivedReviews]
+          }
         }
       }
 

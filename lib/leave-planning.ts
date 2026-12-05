@@ -95,23 +95,23 @@ export function isStaffRole(role: string | null | undefined): boolean {
 /** HR Executives can also act as HOD for their department staff */
 export function isHodRole(role: string | null | undefined): boolean {
   const normalized = (role || "").toLowerCase().trim().replace(/[\s-]+/g, "_")
-  return ["regional_manager", "department_head", "transport_manager", "director_hr", "manager_hr"].includes(normalized)
+  return ["regional_manager", "regional_manager_officer", "department_head", "hod", "transport_manager", "director_hr", "manager_hr"].includes(normalized)
 }
 
 export function isManagerRole(role: string | null | undefined): boolean {
   const normalized = (role || "").toLowerCase().trim().replace(/[\s-]+/g, "_")
-  return ["regional_manager", "department_head", "transport_manager"].includes(normalized)
+  return ["regional_manager", "regional_manager_officer", "department_head", "hod", "transport_manager"].includes(normalized)
 }
 
 /** Regional HR Officer role — view-only access to regional leave data */
 export function isRegionalHrOfficerRole(role: string | null | undefined): boolean {
   const normalized = (role || "").toLowerCase().trim().replace(/[\s-]+/g, "_")
-  return ["regional_hr_officer", "regional_hr", "regional_hr_office", "regional_hr_leave_office", "regional_leave_office"].includes(normalized)
+  return ["regional_hr_head", "regional_hr_officer", "regional_hr", "regional_hr_office", "regional_hr_leave_office", "regional_leave_office"].includes(normalized)
 }
 
 export function isHrLeaveOfficeRole(role: string | null | undefined): boolean {
   const normalized = (role || "").toLowerCase().trim().replace(/[\s-]+/g, "_")
-  return ["hr_leave_office", "leave_loan_officer", "hr_office"].includes(normalized)
+  return ["hr_leave_office", "leave_loan_officer", "hr_office", "regional_hr_head"].includes(normalized)
 }
 
 /** HR Approver role — issues final approval and PDF memo */

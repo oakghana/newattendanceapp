@@ -6,6 +6,29 @@ const PUBLISHERS = new Set(["admin", "administrator", "hr_records", "hr_records_
 const ADMINISTRATORS = new Set(["admin", "administrator"])
 const ANALYSTS = new Set(["admin", "administrator", "hr_records", "hr_records_officer", "hr_records_manager"])
 
+type AdminClient = Awaited<ReturnType<typeof createAdminClient>>
+
+async function loadPendingApprovals(admin: AdminClient) {
+  const { data } = await admin
+    .from("e_circulars")
+    .select("id,title,commentary,file_name,audience_roles,is_downloadable,submitted_at,published_by")
+    .eq("approval_status", "pending_approval")
+    .order("submitted_at", { ascending: false })
+  const submitterIds = Array.from(new Set((data || []).map((item: any) => item.published_by).filter(Boolean)))
+  const { data: submitters } = submitterIds.length
+    ? await admin.from("user_profiles").select("id,first_name,last_name,position").in("id", submitterIds)
+    : { data: [] }
+  const submitterMap = new Map((submitters || []).map((submitter: any) => [submitter.id, submitter]))
+  return (data || []).map((item: any) => {
+    const submitter: any = submitterMap.get(item.published_by)
+    return {
+      ...item,
+      publisher_name: submitter ? `${submitter.first_name || ""} ${submitter.last_name || ""}`.trim() || "HR Records" : "HR Records",
+      publisher_position: submitter?.position || "HR Records",
+    }
+  })
+}
+
 async function actor() {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
@@ -41,7 +64,8 @@ export async function GET() {
     if (item.audience_roles.includes("regional_hr_office") && ["regional_hr", "regional_hr_office", "regional_hr_officer", "regional_hr_leave_office", "regional_leave_office"].includes(role)) return true
     return false
   })
-  return NextResponse.json({ circulars: visible, readCircularIds: (reads || []).map((read: any) => read.circular_id), canPublish: PUBLISHERS.has(role), canManage: ADMINISTRATORS.has(role), canViewAnalytics: ANALYSTS.has(role) })
+  const pendingApprovals = ADMINISTRATORS.has(role) ? await loadPendingApprovals(current.admin) : []
+  return NextResponse.json({ circulars: visible, pendingApprovals, readCircularIds: (reads || []).map((read: any) => read.circular_id), canPublish: PUBLISHERS.has(role), canManage: ADMINISTRATORS.has(role), canViewAnalytics: ANALYSTS.has(role) })
 }
 
 export async function PUT(request: Request) {
@@ -75,8 +99,24 @@ export async function DELETE(request: Request) {
   if (!ADMINISTRATORS.has(String(current.profile.role))) return NextResponse.json({ error: "Only Admin can delete circulars" }, { status: 403 })
   const { id } = await request.json()
   if (!id) return NextResponse.json({ error: "Circular id is required" }, { status: 400 })
-  const { error } = await current.admin.from("e_circulars").update({ is_published: false, updated_at: new Date().toISOString() }).eq("id", id)
+  const { error } = await current.admin.from("e_circulars").update({ is_published: false, approval_status: "rejected", updated_at: new Date().toISOString() }).eq("id", id)
   if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+  return NextResponse.json({ success: true })
+}
+
+export async function PATCH(request: Request) {
+  const current = await actor()
+  if (!current) return NextResponse.json({ error: "Authentication required" }, { status: 401 })
+  if (!ADMINISTRATORS.has(String(current.profile.role))) return NextResponse.json({ error: "Only Admin can approve or reject circulars" }, { status: 403 })
+  const { id, decision } = await request.json()
+  if (!id || !["approve", "reject"].includes(decision)) return NextResponse.json({ error: "Circular id and a valid decision are required" }, { status: 400 })
+  const now = new Date().toISOString()
+  const updates = decision === "approve"
+    ? { approval_status: "approved", is_published: true, published_at: now, approved_by: current.user.id, approved_at: now, updated_at: now }
+    : { approval_status: "rejected", is_published: false, updated_at: now }
+  const { data, error } = await current.admin.from("e_circulars").update(updates).eq("id", id).eq("approval_status", "pending_approval").select("id").maybeSingle()
+  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+  if (!data) return NextResponse.json({ error: "This circular is no longer waiting for approval." }, { status: 409 })
   return NextResponse.json({ success: true })
 }
 
@@ -95,7 +135,12 @@ export async function POST(request: Request) {
   if (!allowed.includes(file.type)) return NextResponse.json({ error: "Upload a PDF, PNG, JPG, or WEBP file" }, { status: 400 })
   if (file.size > 15 * 1024 * 1024) return NextResponse.json({ error: "Files must be 15MB or smaller" }, { status: 400 })
   const blob = await put(`e-circulars/${Date.now()}-${file.name.replace(/[^a-zA-Z0-9._-]/g, "-")}`, file, { access: "public", addRandomSuffix: true })
-  const { data, error } = await current.admin.from("e_circulars").insert({ title, commentary: commentary || null, file_url: blob.url, file_name: file.name, mime_type: file.type, is_downloadable: isDownloadable, audience_roles: Array.isArray(audienceRoles) ? audienceRoles : [], published_by: current.user.id }).select().single()
+  const isAdminPublisher = ADMINISTRATORS.has(String(current.profile.role))
+  const now = new Date().toISOString()
+  const approvalFields = isAdminPublisher
+    ? { is_published: true, approval_status: "approved", approved_by: current.user.id, approved_at: now }
+    : { is_published: false, approval_status: "pending_approval", submitted_by: current.user.id, submitted_at: now }
+  const { data, error } = await current.admin.from("e_circulars").insert({ title, commentary: commentary || null, file_url: blob.url, file_name: file.name, mime_type: file.type, is_downloadable: isDownloadable, audience_roles: Array.isArray(audienceRoles) ? audienceRoles : [], published_by: current.user.id, ...approvalFields }).select().single()
   if (error) return NextResponse.json({ error: error.message }, { status: 500 })
-  return NextResponse.json({ circular: data }, { status: 201 })
+  return NextResponse.json({ circular: data, pendingApproval: !isAdminPublisher }, { status: 201 })
 }

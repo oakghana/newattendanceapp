@@ -23,13 +23,13 @@ interface LeaveComplianceCheckResult {
 
   /**
   * Keep the 2027 annual leave reminder visible from the opening of the
-  * submission period through November 30, 2026.
+  * submission period through December 14, 2026.
   */
   export function isAnnualLeaveReminderPeriod(): boolean {
   const today = new Date()
   today.setHours(0, 0, 0, 0)
   const periodStart = new Date(2026, 0, 1)
-  const deadline = new Date(2026, 10, 30)
+  const deadline = new Date(2026, 11, 14)
   return today >= periodStart && today <= deadline
   }
 
@@ -40,8 +40,8 @@ export function daysUntilAnnualLeaveDeadline(): number {
   const today = new Date()
   today.setHours(0, 0, 0, 0)
 
-  // The 2027 annual leave plan must be submitted by November 30, 2026.
-  const deadline = new Date(2026, 10, 30)
+  // The 2027 annual leave plan must be submitted by December 14, 2026.
+  const deadline = new Date(2026, 11, 14)
   const diff = differenceInDays(deadline, today)
   
   return Math.max(0, diff)
@@ -157,7 +157,7 @@ export async function getAnnualLeaveReminders(userId: string, admin: any) {
   return {
     reminders: [{
       type: 'annual_leave_deadline',
-      message: `You have until the end of November 2026 to submit your Annual Leave Plan for the 2027 Leave Year.`,
+      message: `You have until December 14, 2026 to submit your Annual Leave Plan for the 2027 Leave Year.`,
       severity: daysLeft <= 3 ? 'high' : daysLeft <= 7 ? 'medium' : 'low',
       action_url: '/dashboard/leave-management?tab=leave-planning',
       action_label: 'Submit Now',

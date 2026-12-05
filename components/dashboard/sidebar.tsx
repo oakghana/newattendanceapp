@@ -52,6 +52,7 @@ import {
   MessageSquare,
   ExternalLink,
   LayoutGrid,
+  Receipt,
 } from "lucide-react"
 import Image from "next/image"
 import { canAccessMemoConsole, isAttendanceOnlyRole, normalizeAppRole } from "@/lib/role-capabilities"
@@ -91,9 +92,9 @@ const ALL_STAFF_ROLES = [
 const INFO_HUB_DESCRIPTIONS: Record<string, string> = {
   "/dashboard/e-circulars": "Official notices and memos",
   "https://www.qccsurvey.site": "Share your feedback",
-  "https://bsc.cocobod.net/login": "Performance tracking",
+  "https://payslip.qccapps.com": "View your payslips",
 }
-const INFO_HUB_TITLES = new Set(["E-Circulars", "Your Opinion", "Balance Scorecard"])
+const INFO_HUB_TITLES = new Set(["E-Circulars", "Your Opinion", "Payslip"])
 
 const navigationItems = [
   {
@@ -119,9 +120,9 @@ const navigationItems = [
     external: true,
   },
   {
-    title: "Balance Scorecard",
-    href: "https://bsc.cocobod.net/login",
-    icon: BarChart3,
+    title: "Payslip",
+    href: "https://payslip.qccapps.com",
+    icon: Receipt,
     roles: ALL_STAFF_ROLES,
     category: "main",
     external: true,

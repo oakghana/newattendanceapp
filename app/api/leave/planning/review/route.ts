@@ -35,9 +35,9 @@ function normalizeDecision(action: string): LeavePlanReviewDecision | null {
 }
 
 function normalizeReviewerRole(role: string) {
-  if (role === "regional_manager") return "regional_manager"
-  if (role === "department_head" || role === "manager_hr") return "department_head"
-  if (["regional_hr", "regional_hr_office", "regional_hr_officer", "regional_hr_leave_office", "regional_leave_office", "hr", "hr_office", "hr_leave_office", "leave_loan_officer", "hr_executive", "director_hr"].includes(role)) {
+  if (role === "regional_manager" || role === "regional_manager_officer") return "regional_manager"
+  if (["department_head", "hod", "transport_manager", "manager_hr"].includes(role)) return "department_head"
+  if (["regional_hr", "regional_hr_head", "regional_hr_office", "regional_hr_officer", "regional_hr_leave_office", "regional_leave_office", "hr", "hr_office", "hr_leave_office", "leave_loan_officer", "hr_executive", "director_hr"].includes(role)) {
     return "regional_hr_office"
   }
   return role
@@ -76,7 +76,7 @@ export async function POST(request: NextRequest) {
 
     const isAdmin = role === "admin" || role === "administrator"
 
-    if (!["admin", "administrator", "district_officer", "regional_manager", "department_head", "transport_manager", "hr", "hr_office", "hr_leave_office", "leave_loan_officer", "hr_executive", "manager_hr", "director_hr", "regional_hr", "regional_hr_office", "regional_hr_officer", "regional_hr_leave_office", "regional_leave_office"].includes(role)) {
+    if (!["admin", "administrator", "district_officer", "regional_manager", "regional_manager_officer", "department_head", "hod", "transport_manager", "hr", "hr_office", "hr_leave_office", "leave_loan_officer", "hr_executive", "manager_hr", "director_hr", "regional_hr", "regional_hr_head", "regional_hr_office", "regional_hr_officer", "regional_hr_leave_office", "regional_leave_office"].includes(role)) {
       return NextResponse.json({ error: "Only regional managers and department heads can review this request." }, { status: 403 })
     }
 
@@ -87,8 +87,9 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "leave_plan_request_id and action are required." }, { status: 400 })
     }
 
-    const isRegionalHr = ["hr", "hr_office", "hr_leave_office", "leave_loan_officer", "regional_hr", "regional_hr_office", "regional_hr_officer", "regional_hr_leave_office", "regional_leave_office"].includes(role)
-    const regionalOwnedLocationIds = (role === "regional_manager" || isRegionalHr)
+    const isRegionalManagerReviewer = ["regional_manager", "regional_manager_officer"].includes(role)
+    const isRegionalHr = ["hr", "hr_office", "hr_leave_office", "leave_loan_officer", "regional_hr", "regional_hr_head", "regional_hr_office", "regional_hr_officer", "regional_hr_leave_office", "regional_leave_office"].includes(role)
+    const regionalOwnedLocationIds = (isRegionalManagerReviewer || isRegionalHr)
       ? await resolveOwnedLocationIdsForRegionalOffice(admin, profile.assigned_location_id, profile.region_id)
       : []
     const isRegionalForward = action === "forward_to_regional_manager"
@@ -127,7 +128,7 @@ export async function POST(request: NextRequest) {
     const persistedMemoReference = String((workflowRequest as any).memo_reference || "").trim()
     const normalizedMemoReference = persistedMemoReference || suppliedMemoReference
 
-    const isRegionalManagerApproval = role === "regional_manager"
+    const isRegionalManagerApproval = isRegionalManagerReviewer
     const isAdminApproval = isAdmin
     const isAnnualRegionalManagerApprovalBlocked =
       isRegionalManagerApproval &&
@@ -143,7 +144,7 @@ export async function POST(request: NextRequest) {
     const isRegionalRequest = action === "forward_to_regional_manager"
       || String(workflowRequest.workflow_route || "").toLowerCase() === "regional"
     const requestUserProfile = Array.isArray((workflowRequest as any).user_profiles) ? (workflowRequest as any).user_profiles[0] : (workflowRequest as any).user_profiles
-    if (isHodExemptRole(requestUserProfile?.role) && !isAdmin && !isRegionalRequest && ["department_head", "transport_manager"].includes(role)) {
+    if (isHodExemptRole(requestUserProfile?.role) && !isAdmin && !isRegionalRequest && ["department_head", "hod", "transport_manager"].includes(role)) {
       return NextResponse.json({ error: "NSP and Intern leave requests do not require HOD review." }, { status: 403 })
     }
     // A staff member can be linked to more than one HOD/Regional HR/Regional
@@ -200,9 +201,9 @@ export async function POST(request: NextRequest) {
     }
 
     if (reviewError || !reviews || reviews.length === 0) {
-      const isRegionalHr = ["hr", "hr_office", "hr_leave_office", "leave_loan_officer", "regional_hr", "regional_hr_office", "regional_hr_officer", "regional_hr_leave_office", "regional_leave_office"].includes(role)
-      const isRegionalManager = role === "regional_manager"
-      const isDepartmentHeadReviewer = role === "department_head"
+      const isRegionalHr = ["hr", "hr_office", "hr_leave_office", "leave_loan_officer", "regional_hr", "regional_hr_head", "regional_hr_office", "regional_hr_officer", "regional_hr_leave_office", "regional_leave_office"].includes(role)
+      const isRegionalManager = isRegionalManagerReviewer
+      const isDepartmentHeadReviewer = ["department_head", "hod", "transport_manager"].includes(role)
       const isHrExecutiveReviewer = ["hr_executive", "manager_hr", "director_hr"].includes(role)
       const isAdminReviewer = isAdmin
       // Older/forwarded requests can be visible in a manager's queue without
@@ -226,7 +227,7 @@ export async function POST(request: NextRequest) {
       if (isSelfLeaveWorkflowRoute((targetRequest as any).workflow_route)) {
         return NextResponse.json({ error: "Self-leave requests do not require HOD, Regional HR, or Regional Manager endorsement." }, { status: 403 })
       }
-      if (role === "regional_manager" && String((targetRequest as any).workflow_route || "").toLowerCase() !== "regional") {
+      if (isRegionalManagerReviewer && String((targetRequest as any).workflow_route || "").toLowerCase() !== "regional") {
         return NextResponse.json({ error: "Regional Managers can review only regional leave requests." }, { status: 403 })
       }
 
@@ -318,7 +319,7 @@ export async function POST(request: NextRequest) {
     // Cross-route guard: HOD Review, HR Leave Office, and HR Executive never
     // touch regional requests, and Regional HR/Regional Manager actions never
     // touch non-regional requests. Each route runs its own separate pipeline.
-    if (!isAdmin && role === "department_head" && !canNonRegionalPipelineAct((leavePlan as any).workflow_route)) {
+    if (!isAdmin && ["department_head", "hod", "transport_manager"].includes(role) && !canNonRegionalPipelineAct((leavePlan as any).workflow_route)) {
       return NextResponse.json({ error: "Regional leave requests do not go through HOD Review." }, { status: 403 })
     }
     if (!isAdmin && (isRegionalForward || isRegionalManagerApproval) && !canRegionalPipelineAct((leavePlan as any).workflow_route)) {
@@ -577,8 +578,8 @@ export async function POST(request: NextRequest) {
       const title = decision === "recommend_change" ? "Leave Plan Changes Requested" : "Leave Plan Rejected"
       const message =
         decision === "recommend_change"
-          ? `${profile.role === "regional_manager" ? "Regional Manager" : "Department Head"} requested updates to your leave plan (${nextStartDate} to ${nextEndDate}). Reason: ${recommendation}`
-          : `${profile.role === "regional_manager" ? "Regional Manager" : "Department Head"} rejected your leave plan request. Reason: ${recommendation}`
+          ? `${isRegionalManagerReviewer ? "Regional Manager" : "Department Head"} requested updates to your leave plan (${nextStartDate} to ${nextEndDate}). Reason: ${recommendation}`
+          : `${isRegionalManagerReviewer ? "Regional Manager" : "Department Head"} rejected your leave plan request. Reason: ${recommendation}`
 
       // In-app notification
       await admin.from("staff_notifications").insert({
