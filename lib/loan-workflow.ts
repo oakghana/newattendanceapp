@@ -285,6 +285,11 @@ export function canDoDirectorHr(role: string, deptName?: string | null, deptCode
   )
 }
 
+/** Insurance Loan: the applicant enters the amount, verified against the insurance debit note. */
+export function isInsuranceLoanType(loanTypeKey: string | null | undefined): boolean {
+  return String(loanTypeKey || "").toLowerCase() === "insurance_loan"
+}
+
 export function requestIsEditable(status: string): boolean {
-  return ["pending_hod", "hod_rejected"].includes(status)
+  return ["pending_hod", "hod_rejected", "pending_debit_note_verification", "debit_note_returned"].includes(status)
 }

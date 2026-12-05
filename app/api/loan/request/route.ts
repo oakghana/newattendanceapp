@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { notifyLoanSubmitted } from "@/lib/workflow-emails"
 import { createAdminClient, createClient } from "@/lib/supabase/server"
 import { validateMeaningfulText } from "@/lib/meaningful-text"
-import { isSchemaIssue, normalizeRole, requestIsEditable } from "@/lib/loan-workflow"
+import { isInsuranceLoanType, isSchemaIssue, normalizeRole, requestIsEditable } from "@/lib/loan-workflow"
 import { getNextQccReference } from "@/lib/reference-number"
 import { getAssignmentGuidance, resolveStaffAssignments } from "@/lib/hr-workflow"
 import { isLoanRepaymentOutstanding } from "@/lib/loan-clearance"
@@ -252,6 +252,20 @@ async function notifyUsers(admin: any, userIds: string[], title: string, message
   )
 }
 
+function toPositiveAmount(value: unknown): number | null {
+  const amount = Number(value)
+  return Number.isFinite(amount) && amount > 0 ? Math.round(amount * 100) / 100 : null
+}
+
+async function loanOfficeReviewerIds(admin: any): Promise<string[]> {
+  const { data } = await admin
+    .from("user_profiles")
+    .select("id")
+    .in("role", ["loan_office", "loan_officer", "hr_loan_office"])
+    .eq("is_active", true)
+  return (data || []).map((row: any) => String(row.id))
+}
+
 export async function POST(request: NextRequest) {
   try {
     const supabase = await createClient()
@@ -395,7 +409,7 @@ export async function POST(request: NextRequest) {
     if (requiresProofAttachment(loanType as any) && !supporting_document_url) {
       return NextResponse.json(
         {
-          error: "A supporting attachment is required for vehicle insurance and funeral loan requests.",
+          error: "A supporting attachment is required for insurance, vehicle insurance and funeral loan requests. Insurance loans need the insurance debit note attached.",
         },
         { status: 400 },
       )
@@ -471,6 +485,11 @@ export async function POST(request: NextRequest) {
       )
     }
 
+    const isInsurance = isInsuranceLoanType(loanType.loan_key)
+    if (isInsurance && toPositiveAmount(requested_amount) === null) {
+      return NextResponse.json({ error: "Enter the amount shown on your insurance debit note." }, { status: 400 })
+    }
+
     const referenceNumber = await getNextQccReference(admin)
 
     const requestRecoveryMonths = clampSalaryAdvanceRecoveryMonths(
@@ -509,7 +528,7 @@ export async function POST(request: NextRequest) {
       supporting_document_url: supporting_document_url || null,
       committee_required: requiresCommittee,
       requires_fd_check: loanType.requires_fd_check !== false,
-      status: "pending_hod",
+      status: isInsurance ? "pending_debit_note_verification" : "pending_hod",
       hod_reviewer_id: assignedHodId,
       submitted_at: new Date().toISOString(),
     }
@@ -549,7 +568,7 @@ export async function POST(request: NextRequest) {
       throw insertError
     }
 
-    await addTimeline(admin, inserted.id, user.id, String((profile as any).role || "staff"), "staff_submit", null, "pending_hod", reason)
+    await addTimeline(admin, inserted.id, user.id, String((profile as any).role || "staff"), "staff_submit", null, payload.status, reason)
 
     const { data: admins } = await admin
       .from("user_profiles")
@@ -557,12 +576,14 @@ export async function POST(request: NextRequest) {
       .eq("role", "admin")
       .eq("is_active", true)
 
-    const recipients = Array.from(new Set([...assignedHodIds, ...(admins || []).map((r: any) => r.id)].filter(Boolean))) as string[]
+    const recipients = isInsurance
+      ? await loanOfficeReviewerIds(admin)
+      : (Array.from(new Set([...assignedHodIds, ...(admins || []).map((r: any) => r.id)].filter(Boolean))) as string[])
     await notifyUsers(
       admin,
       recipients,
-      "New Loan Request Pending HOD Review",
-      `${(profile as any).first_name} ${(profile as any).last_name} submitted ${loanType.loan_label}.${assignedHodId ? " Assigned to your HOD queue." : ""}`,
+      isInsurance ? "New Insurance Loan Awaiting Debit Note Check" : "New Loan Request Pending HOD Review",
+      `${(profile as any).first_name} ${(profile as any).last_name} submitted ${loanType.loan_label}.${isInsurance ? " Awaiting Loan Office debit note verification." : assignedHodId ? " Assigned to your HOD queue." : ""}`,
       "loan_hod_pending",
       { request_id: inserted.id, request_number: inserted.request_number },
     )
@@ -578,7 +599,7 @@ export async function POST(request: NextRequest) {
 
     // Email HODs about new request (fire-and-forget)
     const staffFullName = `${(profile as any).first_name || ""} ${(profile as any).last_name || ""}`.trim() || "Staff Member"
-    notifyLoanSubmitted(admin, {
+    if (!isInsurance) notifyLoanSubmitted(admin, {
       loanRequestId: inserted.id,
       staffUserId: user.id,
       staffName: staffFullName,
@@ -701,7 +722,15 @@ export async function PUT(request: NextRequest) {
   )
         updatePayload.requires_fd_check = loanType.requires_fd_check !== false
         updatePayload.fixed_amount = loanType.loan_key === "salary_advance" ? null : (loanType as any).fixed_amount || null
-        updatePayload.requested_amount = loanType.loan_key === "salary_advance" ? null : (loanType as any).fixed_amount || null
+        if (isInsuranceLoanType(loanType.loan_key)) {
+          const insuranceAmount = toPositiveAmount(requested_amount)
+          if (insuranceAmount === null) {
+            return NextResponse.json({ error: "Enter the amount shown on your insurance debit note." }, { status: 400 })
+          }
+          updatePayload.requested_amount = insuranceAmount
+        } else {
+          updatePayload.requested_amount = loanType.loan_key === "salary_advance" ? null : (loanType as any).fixed_amount || null
+        }
         updatePayload.hr_note = (loanType as any).loan_terms || null
         const chosenMonths = clampSalaryAdvanceRecoveryMonths(
           loanType.loan_key,
@@ -740,10 +769,14 @@ export async function PUT(request: NextRequest) {
     if (requiresProofAttachment(finalLoanTypeForAttachment) && !updatePayload.supporting_document_url) {
       return NextResponse.json(
         {
-          error: "A supporting attachment is required for vehicle insurance and funeral loan requests.",
+          error: "A supporting attachment is required for insurance, vehicle insurance and funeral loan requests. Insurance loans need the insurance debit note attached.",
         },
         { status: 400 },
       )
+    }
+
+    if (["pending_hod", "pending_debit_note_verification", "debit_note_returned"].includes(existing.status)) {
+      updatePayload.status = isInsuranceLoanType(finalLoanTypeKey) ? "pending_debit_note_verification" : "pending_hod"
     }
 
     const { data: updated, error: updateError } = await admin

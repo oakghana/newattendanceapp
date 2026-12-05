@@ -19,6 +19,8 @@ export type LoanStatus =
   | "approved_director"
   | "director_rejected"
   | "md_final_approved"
+  | "pending_debit_note_verification"
+  | "debit_note_returned"
 
 export type PaymentStatus =
   | "pending"
@@ -31,6 +33,8 @@ export type PaymentStatus =
  * Maps current status to allowed next statuses
  */
 const LOAN_VALID_TRANSITIONS: Record<LoanStatus, LoanStatus[]> = {
+  "pending_debit_note_verification": ["pending_hod", "debit_note_returned"],
+  "debit_note_returned": ["pending_debit_note_verification"],
   "pending_hod": ["hod_approved", "hod_rejected"],
   "hod_rejected": [], // Terminal state - can be re-submitted as new request
   "hod_approved": ["sent_to_accounts"],
@@ -98,6 +102,8 @@ export function isRejectionStatus(status: string): boolean {
  */
 export function getStatusLabel(status: string): string {
   const labels: Record<string, string> = {
+    pending_debit_note_verification: "Loan Office Debit Note Check",
+    debit_note_returned: "Returned to Staff - Debit Note Correction",
     pending_hod: "Awaiting HOD Review",
     hod_approved: "HOD Approved",
     hod_rejected: "Rejected by HOD",
@@ -120,6 +126,7 @@ export function getStatusLabel(status: string): string {
  * Get the stage name for a status
  */
 export function getStage(status: string): string {
+  if (["pending_debit_note_verification", "debit_note_returned"].includes(status)) return "Debit Note Check"
   if (["pending_hod", "hod_approved", "hod_rejected"].includes(status)) return "HOD Review"
   if (["sent_to_accounts"].includes(status)) return "Accounts FD Review"
   if (["pending_hr_loan_office"].includes(status)) return "HR Loan Office Decision"
@@ -134,6 +141,8 @@ export function getStage(status: string): string {
  * Get the owner/actor for a status
  */
 export function getStatusOwner(status: string): string {
+  if (["pending_debit_note_verification"].includes(status)) return "Loan Office"
+  if (["debit_note_returned"].includes(status)) return "Staff (Debit Note Correction)"
   if (["pending_hod", "hod_approved", "hod_rejected"].includes(status)) return "HOD / Department Head"
   if (["sent_to_accounts", "rejected_fd"].includes(status)) return "Accounts Executive"
   if (["awaiting_committee", "committee_rejected"].includes(status)) return "Loan Committee"
@@ -189,6 +198,8 @@ export function calculatePaymentStatus(
  */
 export function getNextStepsDescription(status: string): string {
   const descriptions: Record<string, string> = {
+    pending_debit_note_verification: "The Loan Office is checking the insurance debit note against the amount entered before HOD review.",
+    debit_note_returned: "The Loan Office returned this insurance loan for a debit note correction. Update the amount or attachment, then resubmit.",
     pending_hod: "Awaiting HOD or Department Head approval. HOD will auto-approve after 3 days of inactivity.",
     hod_approved:
       "HOD has approved. Loan will be sent to Accounts for Financial Discipline (FD) review.",
