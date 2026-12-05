@@ -39,6 +39,7 @@ import { RunningLoansReport } from "@/components/loan/running-loans-report"
 import { SettlementInitiationPanel } from "@/components/loan/settlement-initiation-panel"
 import { StaffLoanHistory } from "@/components/loan/staff-loan-history"
 import { StaffRepaymentTracking } from "@/components/loan/staff-repayment-tracking"
+import { InsuranceDebitNoteReviewDialog, type InsuranceDebitNoteRow } from "@/components/loan/insurance-debit-note-review-dialog"
 import { useToast } from "@/hooks/use-toast"
 import { validateMeaningfulText } from "@/lib/meaningful-text"
 import { GOOD_FD_THRESHOLD, canEnterFdScore as canEnterFdScoreForRole, isPoorFdScore } from "@/lib/loan-workflow"
@@ -392,6 +393,8 @@ const ACTION_LABELS: Record<string, string> = {
   hod_auto_approved: "HOD Auto-Forwarded",
   loan_office_update_request: "Loan Office Updated Request",
   loan_office_forward: "Loan Office Forward",
+  insurance_debit_note_verified: "Debit Note Verified",
+  insurance_debit_note_returned: "Debit Note Returned",
   admin_change_loan_type: "Loan Type Changed by Administrator",
   admin_return_to_loan_office: "Returned to Loan Office for Correction",
   accounts_fd_update: "Accounts FD Update",
@@ -1200,6 +1203,8 @@ export default function LoanAppPage() {
   const [reason, setReason] = useState("")
   const [supportingDocumentUrl, setSupportingDocumentUrl] = useState<string | null>(null)
   const [repaymentMonths, setRepaymentMonths] = useState<number>(12)
+  const [insuranceAmount, setInsuranceAmount] = useState("")
+  const [debitNoteReviewRow, setDebitNoteReviewRow] = useState<InsuranceDebitNoteRow | null>(null)
   const [supportingDocumentName, setSupportingDocumentName] = useState<string>("")
   const [uploadingDocument, setUploadingDocument] = useState(false)
 
@@ -1471,6 +1476,7 @@ export default function LoanAppPage() {
   }, [selectedType])
   const isSeniorStaff = /senior|manager|head|director|regional/.test(String(data?.profile.staffCategory || data?.profile.position || "").toLowerCase())
   const salaryAdvanceMonthOptions = isSeniorStaff ? [1, 2] : [1, 2, 3]
+  const isInsuranceRequest = loanTypeKey.toLowerCase() === "insurance_loan"
 
   useEffect(() => {
   if (!isSalaryAdvanceRequest) {
@@ -2279,6 +2285,7 @@ const bucketRows = loanOfficeStageBuckets[loanOfficeStageTab as keyof typeof loa
     setSupportingDocumentName("")
     setSalaryAdvanceMonths(null)
     setRepaymentMonths(12)
+    setInsuranceAmount("")
     setLoanTypeKey("") // Clear to show placeholder hint
   }
 
@@ -2623,11 +2630,16 @@ const bucketRows = loanOfficeStageBuckets[loanOfficeStageTab as keyof typeof loa
     if (needsAttachment && !supportingDocumentUrl) {
       toast({
         title: "Attachment required",
-        description: "Vehicle insurance and funeral loans require a supporting attachment before submission.",
+        description: "Insurance and funeral loans require a supporting attachment before submission. Insurance loans need the debit note attached.",
         variant: "destructive",
       })
       return
     }
+
+  if (isInsuranceRequest && !(Number(insuranceAmount) > 0)) {
+    toast({ title: "Amount required", description: "Enter the amount shown on your insurance debit note.", variant: "destructive" })
+    return
+  }
 
   const salaryAdvanceMaxMonths = isSeniorStaff ? 2 : 3
   if (isSalaryAdvanceRequest && (!salaryAdvanceMonths || salaryAdvanceMonths < 1 || salaryAdvanceMonths > salaryAdvanceMaxMonths)) {
@@ -2642,7 +2654,7 @@ const bucketRows = loanOfficeStageBuckets[loanOfficeStageTab as keyof typeof loa
     const payload = {
       id: editingId,
       loan_type_key: loanTypeKey,
-      requested_amount: isSalaryAdvanceRequest ? null : selectedType?.fixed_amount || 0,
+      requested_amount: isSalaryAdvanceRequest ? null : isInsuranceRequest ? Number(insuranceAmount) : selectedType?.fixed_amount || 0,
       reason: trimmedReason,
       supporting_document_url: supportingDocumentUrl,
       recovery_months: salaryAdvanceMonths,
@@ -3806,6 +3818,7 @@ const bucketRows = loanOfficeStageBuckets[loanOfficeStageTab as keyof typeof loa
     setReason(row.reason || "")
     setSupportingDocumentUrl(row.supporting_document_url || null)
     setSupportingDocumentName(row.supporting_document_url ? "Uploaded document" : "")
+    setInsuranceAmount(row.requested_amount != null ? String(row.requested_amount) : "")
   }
 
   if (loading && !data) {
@@ -3996,16 +4009,23 @@ const bucketRows = loanOfficeStageBuckets[loanOfficeStageTab as keyof typeof loa
                   />
                   {selectedType && (
                     <p className="text-xs text-muted-foreground mt-1">
-                      {isSalaryAdvanceRequest ? "Amount: Calculated by Accounts" : `Fixed amount: GHc ${fmtAmount(selectedType.fixed_amount)}`} | FD check: {selectedType.requires_fd_check ? "Required" : "Not required"} | Committee: {(selectedType.requires_committee || /motor\s*bike/i.test(`${selectedType.loan_key} ${selectedType.loan_label}`)) ? "Required" : "Not required"} | Qualification: {selectedType.min_qualification_note || "By staff grade"}
+                      {isSalaryAdvanceRequest ? "Amount: Calculated by Accounts" : isInsuranceRequest ? "Amount: enter the amount on your debit note" : `Fixed amount: GHc ${fmtAmount(selectedType.fixed_amount)}`} | FD check: {selectedType.requires_fd_check ? "Required" : "Not required"} | Committee: {(selectedType.requires_committee || /motor\s*bike/i.test(`${selectedType.loan_key} ${selectedType.loan_label}`)) ? "Required" : "Not required"} | Qualification: {selectedType.min_qualification_note || "By staff grade"}
                     </p>
                   )}
                 </div>
                 <div>
-                  <Label>Requested Amount (GHc)</Label>
+                  <Label htmlFor="loan-requested-amount">Requested Amount (GHc)</Label>
                   <Input
-                    value={isSalaryAdvanceRequest ? "Pending Accounts calculation" : fmtAmount(selectedType?.fixed_amount || 0)}
-                    readOnly
-                    disabled
+                    id="loan-requested-amount"
+                    type={isInsuranceRequest ? "number" : "text"}
+                    inputMode={isInsuranceRequest ? "decimal" : undefined}
+                    min={isInsuranceRequest ? "0" : undefined}
+                    step={isInsuranceRequest ? "0.01" : undefined}
+                    value={isInsuranceRequest ? insuranceAmount : isSalaryAdvanceRequest ? "Pending Accounts calculation" : fmtAmount(selectedType?.fixed_amount || 0)}
+                    onChange={(event) => setInsuranceAmount(event.target.value)}
+                    placeholder={isInsuranceRequest ? "Enter the amount on your debit note" : undefined}
+                    readOnly={!isInsuranceRequest}
+                    disabled={!isInsuranceRequest}
                     className="bg-muted text-foreground"
                   />
                 </div>
@@ -4040,7 +4060,7 @@ const bucketRows = loanOfficeStageBuckets[loanOfficeStageTab as keyof typeof loa
 
               <div className="space-y-2">
                 <Label>
-                  Supporting Attachment {needsAttachment ? "(Required for vehicle insurance/funeral)" : "(Optional)"}
+                  Supporting Attachment {needsAttachment ? (isInsuranceRequest ? "(Required: insurance debit note)" : "(Required for vehicle insurance/funeral)") : "(Optional)"}
                 </Label>
                 <Input
                   type="file"
@@ -4388,6 +4408,8 @@ const bucketRows = loanOfficeStageBuckets[loanOfficeStageTab as keyof typeof loa
                               hod_auto_approved: { icon: <Zap className="h-3.5 w-3.5" />, bg: "bg-amber-50 text-amber-700 border-amber-200", text: "text-amber-900" },
                               loan_office_update_request: { icon: <FileCheck className="h-3.5 w-3.5" />, bg: "bg-cyan-50 text-cyan-700 border-cyan-200", text: "text-cyan-900" },
                               loan_office_forward: { icon: <Forward className="h-3.5 w-3.5" />, bg: "bg-indigo-50 text-indigo-700 border-indigo-200", text: "text-indigo-900" },
+  insurance_debit_note_verified: { icon: <FileCheck className="h-3.5 w-3.5" />, bg: "bg-emerald-50 text-emerald-700 border-emerald-200", text: "text-emerald-900" },
+  insurance_debit_note_returned: { icon: <FileCheck className="h-3.5 w-3.5" />, bg: "bg-amber-50 text-amber-700 border-amber-200", text: "text-amber-900" },
                               admin_change_loan_type: { icon: <ArrowRightLeft className="h-3.5 w-3.5" />, bg: "bg-sky-50 text-sky-700 border-sky-200", text: "text-sky-900" },
                               accounts_fd_update: { icon: <Calculator className="h-3.5 w-3.5" />, bg: "bg-emerald-50 text-emerald-700 border-emerald-200", text: "text-emerald-900" },
                               committee_decision: { icon: <Users className="h-3.5 w-3.5" />, bg: "bg-violet-50 text-violet-700 border-violet-200", text: "text-violet-900" },
@@ -4870,6 +4892,10 @@ const bucketRows = loanOfficeStageBuckets[loanOfficeStageTab as keyof typeof loa
                               <Button size="sm" className="h-7 bg-blue-600 text-xs text-white hover:bg-blue-700" onClick={() => openActionModal(row, "push_to_hr_executive")}>
                                 Push to HR Exec
                               </Button>
+                            ) : row.status === "pending_debit_note_verification" ? (
+                              <Button size="sm" className="h-7 bg-amber-600 text-xs text-white hover:bg-amber-700" onClick={() => setDebitNoteReviewRow(row)}>
+                                Verify Debit Note
+                              </Button>
                             ) : (
                               <span className="text-[11px] text-slate-400">{statusText(row.status)}</span>
                             )}
@@ -4888,6 +4914,8 @@ const bucketRows = loanOfficeStageBuckets[loanOfficeStageTab as keyof typeof loa
                       ? <Button size="sm" className="h-7 bg-violet-700 text-xs text-white hover:bg-violet-800" onClick={() => openActionModal(row, "loan_office")}>{"Review & Forward"}</Button>
                       : row.status === "pending_hr_loan_office" && p?.loanOffice
                       ? <Button size="sm" className="h-7 bg-blue-600 text-xs text-white hover:bg-blue-700" onClick={() => openActionModal(row, "push_to_hr_executive")}>Push to HR Exec</Button>
+                      : row.status === "pending_debit_note_verification" && p?.loanOffice
+                      ? <Button size="sm" className="h-7 bg-amber-600 text-xs text-white hover:bg-amber-700" onClick={() => setDebitNoteReviewRow(row)}>Verify Debit Note</Button>
                       : <span className="text-xs text-slate-500">{statusText(row.status)}</span>
                     }
                   </StageCard>
@@ -4896,6 +4924,11 @@ const bucketRows = loanOfficeStageBuckets[loanOfficeStageTab as keyof typeof loa
             )}
 
             {/* pagination */}
+            <InsuranceDebitNoteReviewDialog
+              row={debitNoteReviewRow}
+              onOpenChange={(open) => { if (!open) setDebitNoteReviewRow(null) }}
+              onCompleted={() => { setDebitNoteReviewRow(null); void loadData() }}
+            />
             {filteredLoanOfficeStageRows.length > 0 && (
               <div className="flex items-center justify-between border-t border-slate-100 px-5 py-2.5">
                 <span className="text-xs text-slate-400">Page {loanOfficePage} of {totalLoanOfficeStagePages}</span>
