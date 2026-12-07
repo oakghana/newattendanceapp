@@ -26,6 +26,10 @@ function schemaIssueResponse(error?: any) {
   )
 }
 
+// Roles that act as HOD for non-regional leave. Staff are linked to these
+// approvers through loan_hod_linkages, which is the scope check for them.
+const HOD_REVIEWER_ROLES = ["department_head", "hod", "transport_manager", "accounts_executive", "managing_director"]
+
 function normalizeDecision(action: string): LeavePlanReviewDecision | null {
   if (action === "approve") return "approved"
   if (action === "forward_to_regional_manager") return "recommend_change"
@@ -36,7 +40,7 @@ function normalizeDecision(action: string): LeavePlanReviewDecision | null {
 
 function normalizeReviewerRole(role: string) {
   if (role === "regional_manager" || role === "regional_manager_officer") return "regional_manager"
-  if (["department_head", "hod", "transport_manager", "manager_hr"].includes(role)) return "department_head"
+  if (HOD_REVIEWER_ROLES.includes(role) || role === "manager_hr") return "department_head"
   if (["regional_hr", "regional_hr_head", "regional_hr_office", "regional_hr_officer", "regional_hr_leave_office", "regional_leave_office", "hr", "hr_office", "hr_leave_office", "leave_loan_officer", "hr_executive", "director_hr"].includes(role)) {
     return "regional_hr_office"
   }
@@ -76,7 +80,7 @@ export async function POST(request: NextRequest) {
 
     const isAdmin = role === "admin" || role === "administrator"
 
-    if (!["admin", "administrator", "district_officer", "regional_manager", "regional_manager_officer", "department_head", "hod", "transport_manager", "hr", "hr_office", "hr_leave_office", "leave_loan_officer", "hr_executive", "manager_hr", "director_hr", "regional_hr", "regional_hr_head", "regional_hr_office", "regional_hr_officer", "regional_hr_leave_office", "regional_leave_office"].includes(role)) {
+    if (!["admin", "administrator", "district_officer", "regional_manager", "regional_manager_officer", "department_head", "hod", "transport_manager", "accounts_executive", "managing_director", "hr", "hr_office", "hr_leave_office", "leave_loan_officer", "hr_executive", "manager_hr", "director_hr", "regional_hr", "regional_hr_head", "regional_hr_office", "regional_hr_officer", "regional_hr_leave_office", "regional_leave_office"].includes(role)) {
       return NextResponse.json({ error: "Only regional managers and department heads can review this request." }, { status: 403 })
     }
 
@@ -144,7 +148,7 @@ export async function POST(request: NextRequest) {
     const isRegionalRequest = action === "forward_to_regional_manager"
       || String(workflowRequest.workflow_route || "").toLowerCase() === "regional"
     const requestUserProfile = Array.isArray((workflowRequest as any).user_profiles) ? (workflowRequest as any).user_profiles[0] : (workflowRequest as any).user_profiles
-    if (isHodExemptRole(requestUserProfile?.role) && !isAdmin && !isRegionalRequest && ["department_head", "hod", "transport_manager"].includes(role)) {
+    if (isHodExemptRole(requestUserProfile?.role) && !isAdmin && !isRegionalRequest && HOD_REVIEWER_ROLES.includes(role)) {
       return NextResponse.json({ error: "NSP and Intern leave requests do not require HOD review." }, { status: 403 })
     }
     // A staff member can be linked to more than one HOD/Regional HR/Regional
@@ -203,7 +207,7 @@ export async function POST(request: NextRequest) {
     if (reviewError || !reviews || reviews.length === 0) {
       const isRegionalHr = ["hr", "hr_office", "hr_leave_office", "leave_loan_officer", "regional_hr", "regional_hr_head", "regional_hr_office", "regional_hr_officer", "regional_hr_leave_office", "regional_leave_office"].includes(role)
       const isRegionalManager = isRegionalManagerReviewer
-      const isDepartmentHeadReviewer = ["department_head", "hod", "transport_manager"].includes(role)
+      const isDepartmentHeadReviewer = HOD_REVIEWER_ROLES.includes(role)
       const isHrExecutiveReviewer = ["hr_executive", "manager_hr", "director_hr"].includes(role)
       const isAdminReviewer = isAdmin
       // Older/forwarded requests can be visible in a manager's queue without
@@ -319,7 +323,7 @@ export async function POST(request: NextRequest) {
     // Cross-route guard: HOD Review, HR Leave Office, and HR Executive never
     // touch regional requests, and Regional HR/Regional Manager actions never
     // touch non-regional requests. Each route runs its own separate pipeline.
-    if (!isAdmin && ["department_head", "hod", "transport_manager"].includes(role) && !canNonRegionalPipelineAct((leavePlan as any).workflow_route)) {
+    if (!isAdmin && HOD_REVIEWER_ROLES.includes(role) && !canNonRegionalPipelineAct((leavePlan as any).workflow_route)) {
       return NextResponse.json({ error: "Regional leave requests do not go through HOD Review." }, { status: 403 })
     }
     if (!isAdmin && (isRegionalForward || isRegionalManagerApproval) && !canRegionalPipelineAct((leavePlan as any).workflow_route)) {
