@@ -2684,7 +2684,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
     finally { setDistrictSaving(null) }
   }
 
-  const saveRegionalOriginalDates = async (requestId: string, start: string, end: string) => {
+  const saveOriginalLeaveDates = async (requestId: string, start: string, end: string) => {
     const reason = String(officeReason[requestId] || "").trim()
     if (!start || !end) {
       toast({ title: "Dates required", description: "Enter both the original start and end dates.", variant: "destructive" })
@@ -4650,14 +4650,14 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
 
                         {isExpanded && (
                           <div className="mt-4 space-y-4 border-t pt-4">
-                            {isRegionalHr && (REGIONAL_DATE_EDIT_STATUSES as string[]).includes(String(req.status || "")) && (
+                            {isAnnualRow && isHrOffice && (isRegionalHr ? REGIONAL_DATE_EDIT_STATUSES : HR_OFFICE_DATE_EDIT_STATUSES).includes(String(req.status || "")) && (
                               <OriginalDatesEditor
                                 key={req.id}
                                 requestId={req.id}
                                 initialStart={String(req.preferred_start_date || "")}
                                 initialEnd={String(req.preferred_end_date || "")}
                                 saving={officeSubmitting === req.id}
-                                onSave={(start, end) => saveRegionalOriginalDates(req.id, start, end)}
+                                onSave={(start, end) => saveOriginalLeaveDates(req.id, start, end)}
                               />
                             )}
                             {/* Leave history for this staff member — supports informed HR decisions */}

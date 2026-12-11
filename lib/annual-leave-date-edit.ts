@@ -15,8 +15,10 @@ export function isRegionalHrRole(role: string | null | undefined): boolean {
   return REGIONAL_HR_ROLES.includes(normalizeRoleKey(role))
 }
 
+const NON_REGIONAL_HR_LEAVE_OFFICE_ROLES = ["hr_leave_office", "leave_loan_officer", "hr_office"]
+
 export function isNonRegionalHrLeaveOfficeRole(role: string | null | undefined): boolean {
-  return normalizeRoleKey(role) === "hr_leave_office"
+  return NON_REGIONAL_HR_LEAVE_OFFICE_ROLES.includes(normalizeRoleKey(role))
 }
 
 /** Non-regional annual leave: HR Leave Office may change dates until HR Executive approves. */
