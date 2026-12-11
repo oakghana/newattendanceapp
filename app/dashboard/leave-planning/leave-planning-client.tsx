@@ -30,6 +30,7 @@ import { HODResumptionConfirmations } from "@/components/leave/hod-resumption-co
 import { YetToApplyList } from "@/components/leave/yet-to-apply-list"
 import { DepartmentDateConflictNotice } from "@/components/leave/department-date-conflict-notice"
 import { AnnualDateEditNote } from "@/components/leave/annual-date-edit-note"
+import { OriginalDatesEditor } from "@/components/leave/original-dates-editor"
 import { HR_OFFICE_DATE_EDIT_STATUSES, REGIONAL_DATE_EDIT_STATUSES } from "@/lib/annual-leave-date-edit"
 import { TrackedMemoEditor } from "@/components/memo/tracked-memo-editor"
 import {
@@ -1394,7 +1395,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
   const [selectedHrExecutive, setSelectedHrExecutive] = useState<Record<string, string>>({})
   const [loadingHrExecutives, setLoadingHrExecutives] = useState(false)
 
-  // ── HR Approver ──────────────────������─────────────────���────────────────
+  // ── HR Approver ──────────────────�������─────────────────���────────────────
   const [hrNote, setHrNote] = useState<Record<string, string>>({})
   const [hrSigMode, setHrSigMode] = useState<SignatureMode>("typed")
   const [hrSigTyped, setHrSigTyped] = useState("")
@@ -2681,6 +2682,34 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       await loadData()
     } catch (error) { toast({ title: "Date update failed", description: error instanceof Error ? error.message : "Could not save adjusted dates", variant: "destructive" }) }
     finally { setDistrictSaving(null) }
+  }
+
+  const saveRegionalOriginalDates = async (requestId: string, start: string, end: string) => {
+    const reason = String(officeReason[requestId] || "").trim()
+    if (!start || !end) {
+      toast({ title: "Dates required", description: "Enter both the original start and end dates.", variant: "destructive" })
+      return
+    }
+    if (reason.length < 5) {
+      toast({ title: "Reason required", description: "Enter the reason for changing the dates in the adjustment reason field (at least 5 characters).", variant: "destructive" })
+      return
+    }
+    setOfficeSubmitting(requestId)
+    try {
+      const res = await fetch("/api/leave/annual-dates", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ leave_plan_request_id: requestId, adjusted_start_date: start, adjusted_end_date: end, reason }),
+      })
+      const payload = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(payload.error || "Could not update the original dates")
+      toast({ title: "Original dates updated", description: "The staff member has been notified." })
+      await loadData()
+    } catch (error) {
+      toast({ title: "Date update failed", description: error instanceof Error ? error.message : "Could not update the original dates", variant: "destructive" })
+    } finally {
+      setOfficeSubmitting(null)
+    }
   }
 
   const submitHrOfficeReview = async (requestId: string, forwardToHrExecutiveId?: string) => {
@@ -4621,6 +4650,16 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
 
                         {isExpanded && (
                           <div className="mt-4 space-y-4 border-t pt-4">
+                            {isRegionalHr && (REGIONAL_DATE_EDIT_STATUSES as string[]).includes(String(req.status || "")) && (
+                              <OriginalDatesEditor
+                                key={req.id}
+                                requestId={req.id}
+                                initialStart={String(req.preferred_start_date || "")}
+                                initialEnd={String(req.preferred_end_date || "")}
+                                saving={officeSubmitting === req.id}
+                                onSave={(start, end) => saveRegionalOriginalDates(req.id, start, end)}
+                              />
+                            )}
                             {/* Leave history for this staff member — supports informed HR decisions */}
                             <StaffLeaveHistory
                               userId={String(req.user_id || req.user?.id || "")}
