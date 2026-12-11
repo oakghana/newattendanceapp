@@ -156,7 +156,7 @@ async function findYearlyDuplicateLoanRequest(
     }
   }
 
-  const openRow = rows.find((row: any) => !["hod_rejected", "rejected_fd", "committee_rejected", "director_rejected"].includes(String(row.status || "")))
+  const openRow = rows.find((row: any) => !["hod_rejected", "rejected_fd", "fd_rejected", "committee_rejected", "director_rejected"].includes(String(row.status || "")))
   if (openRow) {
     return {
       error:

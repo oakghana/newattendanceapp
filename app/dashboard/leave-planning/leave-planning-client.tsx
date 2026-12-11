@@ -29,6 +29,9 @@ import { StaffLeaveHistory } from "@/components/leave/staff-leave-history"
 import { HODResumptionConfirmations } from "@/components/leave/hod-resumption-confirmations"
 import { YetToApplyList } from "@/components/leave/yet-to-apply-list"
 import { DepartmentDateConflictNotice } from "@/components/leave/department-date-conflict-notice"
+import { AnnualDateEditNote } from "@/components/leave/annual-date-edit-note"
+import { OriginalDatesEditor } from "@/components/leave/original-dates-editor"
+import { HR_OFFICE_DATE_EDIT_STATUSES, REGIONAL_DATE_EDIT_STATUSES } from "@/lib/annual-leave-date-edit"
 import { TrackedMemoEditor } from "@/components/memo/tracked-memo-editor"
 import {
   isHrApproverRole,
@@ -1262,7 +1265,6 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
   const [hrOfficeAutoRefresh, setHrOfficeAutoRefresh] = useState(true)
   const [hrOfficeLastRefresh, setHrOfficeLastRefresh] = useState<string | null>(null)
   const [hrOfficeControlsExpanded, setHrOfficeControlsExpanded] = useState(false)
-  const [annualAdjustmentNotice, setAnnualAdjustmentNotice] = useState<{ startDate: string; availableDate: string } | null>(null)
   const [allRequestsSearch, setAllRequestsSearch] = useState("")
   const [allRequestsStatusFilter, setAllRequestsStatusFilter] = useState("all")
   const [allRequestsLocationFilter, setAllRequestsLocationFilter] = useState("all")
@@ -1393,7 +1395,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
   const [selectedHrExecutive, setSelectedHrExecutive] = useState<Record<string, string>>({})
   const [loadingHrExecutives, setLoadingHrExecutives] = useState(false)
 
-  // ── HR Approver ──────────────────������──────────────────────────────────
+  // ── HR Approver ──────────────────�������─────────────────���────────────────
   const [hrNote, setHrNote] = useState<Record<string, string>>({})
   const [hrSigMode, setHrSigMode] = useState<SignatureMode>("typed")
   const [hrSigTyped, setHrSigTyped] = useState("")
@@ -2274,10 +2276,11 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       const isRegionalActionableStatus = status === "pending_regional_hr_office_review" || status === "pending_regional_hr_review"
       const isRegionalStaffSubmission = workflow.route === "regional" && ["pending_hod_review", "pending_hod", "submitted", "pending_review"].includes(status)
       const isForwardedToHrExecutive = status.toLowerCase() === "hr_office_forwarded"
-      if (!((HR_OFFICE_PENDING_STATUSES as string[]).includes(status) || isForwardedToHrExecutive || (isRegionalHr && workflow.route === "regional" && (isRegionalActionableStatus || isRegionalStaffSubmission)))) return false
+      const isRegionalDateEditable = (REGIONAL_DATE_EDIT_STATUSES as string[]).includes(status)
+      if (!((HR_OFFICE_PENDING_STATUSES as string[]).includes(status) || isForwardedToHrExecutive || (isRegionalHr && workflow.route === "regional" && (isRegionalActionableStatus || isRegionalStaffSubmission || isRegionalDateEditable)))) return false
       // Regional HR reviews submitted regional requests. Once forwarded, the
       // request leaves this actionable queue and belongs to the Regional Manager.
-      if (isRegionalHr && (workflow.route !== "regional" || !(isRegionalActionableStatus || isRegionalStaffSubmission))) return false
+      if (isRegionalHr && (workflow.route !== "regional" || !(isRegionalActionableStatus || isRegionalStaffSubmission || isRegionalDateEditable))) return false
       return true
     })
     
@@ -2681,6 +2684,34 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
     finally { setDistrictSaving(null) }
   }
 
+  const saveOriginalLeaveDates = async (requestId: string, start: string, end: string) => {
+    const reason = String(officeReason[requestId] || "").trim()
+    if (!start || !end) {
+      toast({ title: "Dates required", description: "Enter both the original start and end dates.", variant: "destructive" })
+      return
+    }
+    if (reason.length < 5) {
+      toast({ title: "Reason required", description: "Enter the reason for changing the dates in the adjustment reason field (at least 5 characters).", variant: "destructive" })
+      return
+    }
+    setOfficeSubmitting(requestId)
+    try {
+      const res = await fetch("/api/leave/annual-dates", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ leave_plan_request_id: requestId, adjusted_start_date: start, adjusted_end_date: end, reason }),
+      })
+      const payload = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(payload.error || "Could not update the original dates")
+      toast({ title: "Original dates updated", description: "The staff member has been notified." })
+      await loadData()
+    } catch (error) {
+      toast({ title: "Date update failed", description: error instanceof Error ? error.message : "Could not update the original dates", variant: "destructive" })
+    } finally {
+      setOfficeSubmitting(null)
+    }
+  }
+
   const submitHrOfficeReview = async (requestId: string, forwardToHrExecutiveId?: string) => {
     const adjStart = officeAdjStart[requestId]
     const rsn = officeReason[requestId]
@@ -2727,6 +2758,32 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       )
       if (!continueWithoutReason) return
     }
+
+  if (isRegionalHr && request?.status === "pending_regional_manager_approval") {
+    setOfficeSubmitting(requestId)
+    try {
+      const res = await fetch("/api/leave/annual-dates", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          leave_plan_request_id: requestId,
+          adjusted_start_date: adjStart,
+          adjusted_end_date: adjEnd,
+          reason: annualAdjustmentRemark,
+        }),
+      })
+      const payload = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(payload.error || "Could not update the leave dates")
+      toast({ title: "Leave dates updated", description: "The Regional Manager and the staff member now see the new dates." })
+      setOfficeExpanded(null)
+      await loadData()
+    } catch (error) {
+      toast({ title: "Date update failed", description: error instanceof Error ? error.message : "Could not update the leave dates", variant: "destructive" })
+    } finally {
+      setOfficeSubmitting(null)
+    }
+    return
+  }
 
   if (isRegionalHr) {
     // The official memo reference is optional at Regional HR forwarding stage.
@@ -3701,6 +3758,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
 
           {/* HR Leave Office ───────────────────────────────────────── */}
           {activeTab === "hr-office" && <div>
+            <AnnualDateEditNote variant={isRegionalHr ? "regional" : "hr-office"} />
             {/* Tabs moved to top for easy access */}
             <Tabs value={hrOfficeTab} onValueChange={setHrOfficeTab} className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
@@ -4528,26 +4586,8 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                           )}
                         </div>
                         <Button size="sm" variant="outline"
-                          disabled={!((HR_OFFICE_PENDING_STATUSES as string[]).includes(String(req.status || "")) || (isRegionalHr && ["pending_regional_hr_office_review", "pending_regional_hr_review"].includes(String(req.status || ""))))}
+                          disabled={!(isRegionalHr ? REGIONAL_DATE_EDIT_STATUSES : HR_OFFICE_DATE_EDIT_STATUSES).includes(String(req.status || ""))}
                           onClick={async () => {
-                            const requestLeaveType = String(req.leave_type_key || req.leave_type || req.leave_type_name || "").toLowerCase()
-                            const isAnnualRequest = requestLeaveType === "annual" || requestLeaveType.includes("annual")
-                            if (!isExpanded && isHrOffice && !isRegionalHr && isAnnualRequest) {
-                              const startDate = String(req.preferred_start_date || req.original_start_date || req.start_date || "")
-                              const parsedStart = startDate ? new Date(`${startDate}T00:00:00`) : null
-                              if (parsedStart && !Number.isNaN(parsedStart.getTime())) {
-                                const availableDate = new Date(parsedStart.getFullYear(), parsedStart.getMonth() - 1, 1)
-                                const now = new Date()
-                                const isAvailableMonth = now.getFullYear() === availableDate.getFullYear() && now.getMonth() === availableDate.getMonth()
-                                if (!isAvailableMonth) {
-                                  setAnnualAdjustmentNotice({
-                                    startDate,
-                                    availableDate: availableDate.toLocaleDateString("en-GB", { month: "long", year: "numeric" }),
-                                  })
-                                  return
-                                }
-                              }
-                            }
                             setOfficeExpanded(isExpanded ? null : req.id)
                             if (!isExpanded) {
                               const matchingTemplate = templateOptions.find((template) => template.template_key === getDefaultMemoTemplateKey(String(req.leave_type_key || "annual"))) || templateOptions.find((template) => {
@@ -4596,7 +4636,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                             }
                           }}
                           className="text-xs h-8 border-blue-300 text-blue-700 hover:bg-blue-50 disabled:opacity-50 disabled:cursor-not-allowed">
-                          {isExpanded ? "▲ Collapse" : isRegionalHr ? "▼ Adjust Dates & Forward to Regional Manager" : "▼ Adjust & Forward"}
+                          {isExpanded ? "▲ Collapse" : req.status === "pending_regional_manager_approval" || req.status === "hr_office_forwarded" ? "▼ Edit Dates" : isRegionalHr ? "▼ Adjust Dates & Forward to Regional Manager" : "▼ Adjust & Forward"}
                         </Button>
                         <Button
                           size="sm"
@@ -4610,6 +4650,16 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
 
                         {isExpanded && (
                           <div className="mt-4 space-y-4 border-t pt-4">
+                            {isAnnualRow && isHrOffice && (isRegionalHr ? REGIONAL_DATE_EDIT_STATUSES : HR_OFFICE_DATE_EDIT_STATUSES).includes(String(req.status || "")) && (
+                              <OriginalDatesEditor
+                                key={req.id}
+                                requestId={req.id}
+                                initialStart={String(req.preferred_start_date || "")}
+                                initialEnd={String(req.preferred_end_date || "")}
+                                saving={officeSubmitting === req.id}
+                                onSave={(start, end) => saveOriginalLeaveDates(req.id, start, end)}
+                              />
+                            )}
                             {/* Leave history for this staff member — supports informed HR decisions */}
                             <StaffLeaveHistory
                               userId={String(req.user_id || req.user?.id || "")}
@@ -4901,7 +4951,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                             }}
                               disabled={officeSubmitting === req.id || (!isRegionalHr && !selectedHrExecutive[req.id])}
                               className="w-full bg-blue-700 hover:bg-blue-800 text-white disabled:opacity-60">
-                              {officeSubmitting === req.id ? "Forwarding…" : isRegionalHr ? "Adjust & Forward to Regional Manager →" : "Forward to HR Approvers →"}
+                              {officeSubmitting === req.id ? "Forwarding…" : req.status === "pending_regional_manager_approval" ? "Save Dates" : isRegionalHr ? "Adjust & Forward to Regional Manager →" : "Forward to HR Approvers →"}
                             </Button>
                           </div>
                         )}
@@ -5853,30 +5903,6 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
 
       )}
 
-      <Dialog open={annualAdjustmentNotice !== null} onOpenChange={(open) => { if (!open) setAnnualAdjustmentNotice(null) }}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>Annual leave adjustment not yet available</DialogTitle>
-            <DialogDescription>
-              Annual leave requests may only be adjusted and forwarded during the month immediately before the leave begins.
-            </DialogDescription>
-          </DialogHeader>
-          {annualAdjustmentNotice && (
-            <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
-              <p>
-                This request starts on <strong>{fmtDate(annualAdjustmentNotice.startDate)}</strong>.
-                Regional HR and Head Office HR may work on it from <strong>{annualAdjustmentNotice.availableDate}</strong>.
-              </p>
-              <p className="mt-2 text-xs text-amber-800">
-                For example, a January 2027 annual leave request can be adjusted in December 2026.
-              </p>
-            </div>
-          )}
-          <DialogFooter>
-            <Button type="button" onClick={() => setAnnualAdjustmentNotice(null)}>Understood</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </div>
   )
 }
