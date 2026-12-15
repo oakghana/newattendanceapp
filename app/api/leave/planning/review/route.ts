@@ -4,7 +4,7 @@ import { createAdminClient, createClient } from "@/lib/supabase/server"
 import { calculateRequestedDays, summarizeManagerReviewStatus, type LeavePlanReviewDecision } from "@/lib/leave-planning"
 import { isAnnualLeave, canNonRegionalPipelineAct, canRegionalPipelineAct, isHodExemptRole, isSelfLeaveWorkflowRoute, resolveStaffAssignments } from "@/lib/hr-workflow"
 import { isManagerLeaveCategory } from "@/lib/leave-memo-access"
-import { isRegionalManagerScopeMatch, resolveOwnedLocationIdsForRegionalOffice } from "@/lib/regional-manager-scope"
+import { isRegionalManagerScopeMatch, resolveOwnedLocationIdsForRegionalManager, resolveOwnedLocationIdsForRegionalOffice } from "@/lib/regional-manager-scope"
 
 function isSchemaIssue(error: any) {
   const code = error?.code || ""
@@ -93,9 +93,11 @@ export async function POST(request: NextRequest) {
 
     const isRegionalManagerReviewer = ["regional_manager", "regional_manager_officer"].includes(role)
     const isRegionalHr = ["hr", "hr_office", "hr_leave_office", "leave_loan_officer", "regional_hr", "regional_hr_head", "regional_hr_office", "regional_hr_officer", "regional_hr_leave_office", "regional_leave_office"].includes(role)
-    const regionalOwnedLocationIds = (isRegionalManagerReviewer || isRegionalHr)
-      ? await resolveOwnedLocationIdsForRegionalOffice(admin, profile.assigned_location_id, profile.region_id)
-      : []
+    const regionalOwnedLocationIds = isRegionalManagerReviewer
+      ? await resolveOwnedLocationIdsForRegionalManager(admin, user.id, profile.assigned_location_id, profile.region_id)
+      : isRegionalHr
+        ? await resolveOwnedLocationIdsForRegionalOffice(admin, profile.assigned_location_id, profile.region_id)
+        : []
     const isRegionalForward = action === "forward_to_regional_manager"
     if (isRegionalForward && !isRegionalHr && !isAdmin) {
       return NextResponse.json({ error: "Only the assigned Regional HR Office can forward a regional leave request to the Regional Manager." }, { status: 403 })
@@ -134,17 +136,6 @@ export async function POST(request: NextRequest) {
 
     const isRegionalManagerApproval = isRegionalManagerReviewer
     const isAdminApproval = isAdmin
-    const isAnnualRegionalManagerApprovalBlocked =
-      isRegionalManagerApproval &&
-      String((workflowRequest as any).workflow_route || "").toLowerCase() === "regional" &&
-      isAnnualLeave(String((workflowRequest as any).leave_type_key || "")) &&
-      new Date().getFullYear() < 2027
-    if (isAnnualRegionalManagerApprovalBlocked) {
-      return NextResponse.json(
-        { error: "Regional Managers cannot approve annual leave until 2027. Annual leave approvals may resume from 1 January 2027.", code: "REGIONAL_MANAGER_ANNUAL_APPROVAL_LOCKED" },
-        { status: 423 },
-      )
-    }
     const isRegionalRequest = action === "forward_to_regional_manager"
       || String(workflowRequest.workflow_route || "").toLowerCase() === "regional"
     const requestUserProfile = Array.isArray((workflowRequest as any).user_profiles) ? (workflowRequest as any).user_profiles[0] : (workflowRequest as any).user_profiles

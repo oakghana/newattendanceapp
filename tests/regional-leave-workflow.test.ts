@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { REGIONAL_LEAVE_STAGES, SELF_LEAVE_STAGES, getLeaveWorkflowView, isHodExemptRole, resolveSelfLeaveRoute, routeLeave } from "../lib/hr-workflow"
-import { HR_OFFICE_PENDING_STATUSES, getStatusLabel, isRegionalHrOfficerRole } from "../lib/leave-planning"
+import { HR_APPROVER_PENDING_STATUSES, HR_OFFICE_PENDING_STATUSES, HOD_PENDING_STATUSES, getStatusLabel, isRegionalHrOfficerRole } from "../lib/leave-planning"
 
 describe("regional self-leave workflow", () => {
   it("routes every Regional Manager leave type directly to HR Leave Office", () => {
@@ -42,6 +42,13 @@ describe("regional self-leave workflow", () => {
   it("does not put Regional HR into the self-leave route", () => {
     const route = resolveSelfLeaveRoute({ role: "regional_manager", locationName: "Kumasi Regional Office" })
     expect(route.reason).toContain("bypasses endorsement and Regional HR")
+  })
+})
+
+describe("annual leave approval handoff queues", () => {
+  it("queues forwarded regional requests for Regional Manager and forwarded non-regional requests for HR Executive", () => {
+    expect(HOD_PENDING_STATUSES).toContain("pending_regional_manager_approval")
+    expect(HR_APPROVER_PENDING_STATUSES).toContain("hr_office_forwarded")
   })
 })
 

@@ -726,7 +726,7 @@ export function LeaveManagementClient({
 
   const handleApprove = async (notificationId: string) => {
     const normalized = String(userRole || "").toLowerCase().replace(/[\s-]+/g, "_")
-    const canManageLeave = isAssignedHod || ["admin", "department_head", "accounts_executive", "regional_manager", "hr_officer", "manager_hr", "director_hr", "hr_director", "hr_leave_office", "leave_loan_officer", "regional_hr", "regional_hr_leave_office", "regional_leave_office"].includes(normalized)
+    const canManageLeave = isAssignedHod || ["admin", "department_head", "accounts_executive", "regional_manager", "regional_manager_officer", "hr_officer", "manager_hr", "director_hr", "hr_director", "hr_leave_office", "leave_loan_officer", "regional_hr", "regional_hr_leave_office", "regional_leave_office"].includes(normalized)
     if (!canManageLeave) {
       showUnderReviewToast()
       return
@@ -736,17 +736,6 @@ export function LeaveManagementClient({
     const requestId = String(notification?.leave_plan_request_id || notification?.leave_requests?.id || "")
     if (!requestId) {
       toast({ title: "Missing assignment", description: "Leave planning request id was not found.", variant: "destructive" })
-      return
-    }
-
-    const isRegionalManager = normalized === "regional_manager"
-    const isAnnualLeave = String(notification?.leave_requests?.leave_type || notification?.leave_type_key || "").toLowerCase().includes("annual")
-    if (isRegionalManager && isAnnualLeave && new Date().getFullYear() < 2027) {
-      toast({
-        title: "Annual leave approval unavailable",
-        description: "Regional Managers cannot approve annual leave until 2027. Annual leave approvals may resume from 1 January 2027.",
-        variant: "destructive",
-      })
       return
     }
 
@@ -782,7 +771,7 @@ export function LeaveManagementClient({
 
   const handleDismiss = async (notificationId: string, reason: string) => {
     const normalized = String(userRole || "").toLowerCase().replace(/[\s-]+/g, "_")
-    const canManageLeave = isAssignedHod || ["admin", "department_head", "accounts_executive", "regional_manager", "hr_officer", "manager_hr", "director_hr", "hr_director", "hr_leave_office", "leave_loan_officer", "regional_hr", "regional_hr_leave_office", "regional_leave_office"].includes(normalized)
+    const canManageLeave = isAssignedHod || ["admin", "department_head", "accounts_executive", "regional_manager", "regional_manager_officer", "hr_officer", "manager_hr", "director_hr", "hr_director", "hr_leave_office", "leave_loan_officer", "regional_hr", "regional_hr_leave_office", "regional_leave_office"].includes(normalized)
     if (!canManageLeave) {
       showUnderReviewToast()
       return
@@ -1038,7 +1027,7 @@ export function LeaveManagementClient({
   // Fetch approved memos for HOD/RM/HR staff
   useEffect(() => {
     const normalizedRole = String(userRole || "").toLowerCase().replace(/[-\s]+/g, "_")
-    const isManagerRole = ["department_head", "regional_manager", "admin", "director_hr", "manager_hr", "hr_officer", "hr_leave_office", "leave_loan_officer", "hr_office", "hr"].includes(normalizedRole)
+    const isManagerRole = ["department_head", "regional_manager", "regional_manager_officer", "admin", "director_hr", "manager_hr", "hr_officer", "hr_leave_office", "leave_loan_officer", "hr_office", "hr"].includes(normalizedRole)
     if (isManagerRole) {
       fetchStaffApprovedMemos()
     }

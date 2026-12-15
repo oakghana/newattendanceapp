@@ -89,6 +89,37 @@ export function isRegionalManagerLocationMatch(
   return eligible.includes(managerLoc)
 }
 
+/**
+ * Resolve the locations a Regional Manager may review using both their profile
+ * scope and the admin-managed Regional HR Office assignment map.
+ */
+export async function resolveOwnedLocationIdsForRegionalManager(
+  admin: SupabaseClient,
+  regionalManagerUserId: string,
+  assignedLocationId: string | null | undefined,
+  regionId?: string | null,
+): Promise<string[]> {
+  const ids = new Set(await resolveOwnedLocationIdsForRegionalOffice(admin, assignedLocationId, regionId))
+  const { data: assignments, error } = await admin
+    .from("regional_hr_office_locations")
+    .select("location_id, region_id")
+    .eq("regional_manager_user_id", regionalManagerUserId)
+    .eq("is_active", true)
+  if (error) throw error
+
+  for (const assignment of assignments || []) {
+    const assignedLocationIds = await resolveOwnedLocationIdsForRegionalOffice(
+      admin,
+      assignment.location_id,
+      assignment.region_id,
+    )
+    for (const id of assignedLocationIds) ids.add(id)
+  }
+
+  return Array.from(ids)
+}
+
+
 export async function loadLocationHierarchyMap(
   admin: SupabaseClient,
   locationIds: Array<string | null | undefined>,

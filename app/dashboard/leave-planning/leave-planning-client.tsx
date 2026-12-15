@@ -2622,14 +2622,13 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       toast({ title: "Adjusted dates required", variant: "destructive" }); return
     }
     const requestForReview = (data?.requests || []).find((request: any) => request.id === requestId)
-    const isRegionalManagerReview = normalizedRole === "regional_manager" && String(requestForReview?.workflow_route || "").toLowerCase() === "regional"
     const reviewMemoReference = String(hodMemoReference[reviewId] || requestForReview?.memo_reference || requestForReview?.reference_number || "").trim()
 
     // Only pre-check the signature client-side when we actually have a user id
     // to check. Without it, the request would 404/undefined and incorrectly
     // block approval even when a signature is saved. The API route performs
     // the authoritative check server-side regardless of this pre-check.
-    if (action === "approve" && normalizedRole === "regional_manager" && profile.id) {
+    if (action === "approve" && ["regional_manager", "regional_manager_officer"].includes(normalizedRole) && profile.id) {
       try {
         const signatureCheck = await fetch(`/api/user/signature-check/${profile.id}`, { cache: "no-store" })
         const signatureStatus = await signatureCheck.json()
@@ -3498,8 +3497,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                   const effectiveEnd = req.adjusted_end_date || req.preferred_end_date
                   const effectiveDays = req.adjusted_days ?? req.requested_days
                   const isRegionalRoute = String(req.workflow_route || "").toLowerCase() === "regional"
-                  const annualRegionalManagerHold = normalizedRole === "regional_manager" && isRegionalRoute && ["annual", "annual_leave"].includes(String(req.leave_type_key || "").toLowerCase())
-                  const canAct = !isRegionalRoute || normalizedRole === "regional_manager"
+                  const canAct = !isRegionalRoute || ["regional_manager", "regional_manager_officer"].includes(normalizedRole)
                   return (
                     <Card key={rId} className="border shadow-sm">
                       <CardContent className="p-5">
@@ -3530,7 +3528,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                             <strong>Reason:</strong> {req.reason}
                           </p>
                         )}
-                        {normalizedRole === "regional_manager" && String(req.workflow_route || "").toLowerCase() === "regional" && (
+                        {["regional_manager", "regional_manager_officer"].includes(normalizedRole) && String(req.workflow_route || "").toLowerCase() === "regional" && (
                           <div className="mb-4 space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3">
                             <Label className="text-xs font-semibold text-amber-900">Official leave memo reference</Label>
                             <Input
@@ -3546,11 +3544,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                           history={staffHistoryByUser[String(req.user?.id || "")] || []}
                           currentRequestId={req.id}
                         />
-                        {annualRegionalManagerHold ? (
-                          <p className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
-                            Annual leave endorsement and approval by Regional Managers is disabled until January 2027. The request remains read-only for now.
-                          </p>
-                        ) : canAct ? (
+                        {canAct ? (
                         <div className="space-y-3">
                           <div className="flex gap-2 flex-wrap">
                             {(["approve", "recommend_change", "reject"] as const).map((act) => (

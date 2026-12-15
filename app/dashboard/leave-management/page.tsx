@@ -3,6 +3,7 @@ import { LeaveManagementModuleClient } from "./leave-management-module-client"
 import { LeaveManagementPageWrapper } from "@/components/leave/leave-management-page-wrapper"
 import { isExcludedLocation, resolveSelfLeaveRoute } from "@/lib/hr-workflow"
 import { hasAssignedReviewer } from "@/lib/reviewer-linkage"
+import { resolveOwnedLocationIdsForRegionalManager } from "@/lib/regional-manager-scope"
 import { Suspense } from "react"
 
 export default async function LeaveManagementPage() {
@@ -213,21 +214,45 @@ export default async function LeaveManagementPage() {
       }
     }
 
-    if ((isRegionalHr || isRegionalManager || isItAdmin) && (locationId || (profile as any)?.region_id)) {
-      const staffQuery = admin
-        .from("user_profiles")
-        .select("id")
-        .neq("id", user.id)
-      const { data: locationStaff } = locationId
-        ? await staffQuery.eq("assigned_location_id", locationId)
-        : { data: [] }
-      const { data: regionStaff } = (profile as any)?.region_id
-        ? await admin
+    if ((isRegionalHr || isRegionalManager || isItAdmin) && (isRegionalManager || locationId || (profile as any)?.region_id)) {
+      let locationStaff: any[] = []
+      let regionStaff: any[] = []
+
+      if (isRegionalManager) {
+        const ownedLocationIds = await resolveOwnedLocationIdsForRegionalManager(
+          admin,
+          user.id,
+          locationId,
+          (profile as any)?.region_id,
+        )
+        if (ownedLocationIds.length > 0) {
+          const { data, error } = await admin
             .from("user_profiles")
             .select("id")
-            .eq("region_id", (profile as any).region_id)
+            .in("assigned_location_id", ownedLocationIds)
             .neq("id", user.id)
-        : { data: [] }
+          if (error) throw error
+          locationStaff = data || []
+        }
+      } else {
+        const staffQuery = admin
+          .from("user_profiles")
+          .select("id")
+          .neq("id", user.id)
+        const locationResult = locationId
+          ? await staffQuery.eq("assigned_location_id", locationId)
+          : { data: [] }
+        const regionResult = (profile as any)?.region_id
+          ? await admin
+              .from("user_profiles")
+              .select("id")
+              .eq("region_id", (profile as any).region_id)
+              .neq("id", user.id)
+          : { data: [] }
+        locationStaff = locationResult.data || []
+        regionStaff = regionResult.data || []
+      }
+
       const regionalStaffIds = Array.from(new Set([...(locationStaff || []), ...(regionStaff || [])].map((row: any) => row.id).filter(Boolean)))
       if (regionalStaffIds.length > 0) {
         const { data: regionalRequests } = await admin
