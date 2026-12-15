@@ -100,18 +100,30 @@ export async function resolveOwnedLocationIdsForRegionalManager(
   regionId?: string | null,
 ): Promise<string[]> {
   const ids = new Set(await resolveOwnedLocationIdsForRegionalOffice(admin, assignedLocationId, regionId))
-  const { data: assignments, error } = await admin
-    .from("regional_hr_office_locations")
-    .select("location_id, region_id")
-    .eq("regional_manager_user_id", regionalManagerUserId)
-    .eq("is_active", true)
-  if (error) throw error
+  const [officeAssignmentResult, managerAssignmentResult] = await Promise.all([
+    admin
+      .from("regional_hr_office_locations")
+      .select("location_id, region_id")
+      .eq("regional_manager_user_id", regionalManagerUserId)
+      .eq("is_active", true),
+    admin
+      .from("regional_manager_locations")
+      .select("location_id")
+      .eq("regional_manager_id", regionalManagerUserId)
+      .eq("is_active", true),
+  ])
+  if (officeAssignmentResult.error) throw officeAssignmentResult.error
+  if (managerAssignmentResult.error) throw managerAssignmentResult.error
 
-  for (const assignment of assignments || []) {
+  const mappedAssignments = [
+    ...(officeAssignmentResult.data || []),
+    ...(managerAssignmentResult.data || []).map((row: any) => ({ location_id: row.location_id, region_id: null })),
+  ]
+  for (const assignment of mappedAssignments) {
     const assignedLocationIds = await resolveOwnedLocationIdsForRegionalOffice(
       admin,
       assignment.location_id,
-      assignment.region_id,
+      assignment.region_id || regionId,
     )
     for (const id of assignedLocationIds) ids.add(id)
   }
