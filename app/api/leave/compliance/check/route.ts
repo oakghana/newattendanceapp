@@ -1,5 +1,6 @@
-import { NextRequest, NextResponse } from 'next/server'
+import { NextResponse } from 'next/server'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
+import { getAnnualLeaveWindowState, readAnnualLeaveWindowSettings } from '@/lib/annual-leave-window'
 import {
   getAnnualLeaveReminders,
   checkLeaveCompliance,
@@ -13,7 +14,7 @@ import {
  * Check annual leave compliance status for current user
  * Returns reminders, locking status, and grant awareness messaging
  */
-export async function GET(request: NextRequest) {
+export async function GET() {
   try {
     const supabase = await createClient()
     const admin = await createAdminClient()
@@ -65,8 +66,22 @@ export async function GET(request: NextRequest) {
       await escalateOverdueEndorsements(admin)
     }
 
+    let annualWindowSettings: unknown = {}
+    try {
+      annualWindowSettings = await readAnnualLeaveWindowSettings(admin)
+    } catch (windowError) {
+      console.error("[leave/compliance/check] Annual leave window status unavailable:", windowError)
+    }
+    const annualSubmissionWindow = getAnnualLeaveWindowState(annualWindowSettings)
+
     return NextResponse.json({
       compliance,
+      annualSubmissionWindow: {
+        leaveYear: annualSubmissionWindow.leaveYear,
+        deadline: annualSubmissionWindow.deadline,
+        deadlinePassed: annualSubmissionWindow.deadlinePassed,
+        isOpen: annualSubmissionWindow.isOpen,
+      },
       reminders,
       escalations,
       daysLeft,

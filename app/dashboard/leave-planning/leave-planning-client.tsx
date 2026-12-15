@@ -31,6 +31,7 @@ import { YetToApplyList } from "@/components/leave/yet-to-apply-list"
 import { DepartmentDateConflictNotice } from "@/components/leave/department-date-conflict-notice"
 import { AnnualDateEditNote } from "@/components/leave/annual-date-edit-note"
 import { OriginalDatesEditor } from "@/components/leave/original-dates-editor"
+import { AnnualLeaveWindowAdminControl } from "@/components/leave/annual-leave-window-admin-control"
 import { HR_OFFICE_DATE_EDIT_STATUSES, REGIONAL_DATE_EDIT_STATUSES } from "@/lib/annual-leave-date-edit"
 import { TrackedMemoEditor } from "@/components/memo/tracked-memo-editor"
 import {
@@ -1225,7 +1226,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
   const isRegionalHr = ["regional_hr", "regional_hr_officer", "regional_hr_office", "regional_hr_leave_office", "regional_leave_office"].includes(normalizedRole) || (normalizedRole.includes("regional") && normalizedRole.includes("hr"))
   const isHrOffice = isHrLeaveOfficeRole(normalizedRole) || isRegionalHr
   const isHrApprover = isHrApproverRole(normalizedRole, profile.departmentName, profile.departmentCode) && !isHrOffice
-  const isAdmin = normalizedRole === "admin"
+  const isAdmin = ["admin", "administrator"].includes(normalizedRole)
   const isDistrictOfficer = normalizedRole === "district_officer"
   const canViewLeaveAnalytics = isHrApprover || isHrOffice || isAdmin
   const isNationwideAnnualLeaveViewer = ["hr_leave_office", "hr_office", "leave_loan_officer", "loan_officer", "hr_loan_office"].includes(normalizedRole)
@@ -3048,6 +3049,8 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
           ))}
         </div>
       </div>
+
+      {isAdmin && <AnnualLeaveWindowAdminControl />}
 
   <Dialog open={Boolean(error)} onOpenChange={(open) => { if (!open) setError(null) }}>
   <DialogContent className="max-w-md overflow-hidden rounded-2xl border border-red-100 bg-white p-0 shadow-2xl">
