@@ -10,7 +10,7 @@ type EligibilityResult =
   | { eligible: true }
   | { eligible: false; reason: string; conflict: Record<string, unknown> }
 
-const REJECTED_STATUSES = new Set(["hod_rejected", "rejected_fd", "committee_rejected", "director_rejected", "cancelled", "withdrawn"])
+const REJECTED_STATUSES = new Set(["hod_rejected", "rejected_fd", "fd_rejected", "committee_rejected", "director_rejected", "cancelled", "withdrawn"])
 const CONFIRMED_REPAYMENT_STATUSES = new Set(["completed", "fully_repaid", "repaid"])
 
 function normalized(value: unknown) {

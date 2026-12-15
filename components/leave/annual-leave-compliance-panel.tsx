@@ -23,6 +23,12 @@ interface ComplianceData {
   escalations: any[]
   daysLeft: number
   isReminderPeriod: boolean
+  annualSubmissionWindow?: {
+    leaveYear: string
+    deadline: string
+    deadlinePassed: boolean
+    isOpen: boolean
+  }
 }
 
 export function AnnualLeaveCompliancePanel() {
@@ -106,8 +112,35 @@ export function AnnualLeaveCompliancePanel() {
         </Alert>
       )}
 
+      {data.annualSubmissionWindow?.deadlinePassed && (
+        <Alert className={data.annualSubmissionWindow.isOpen ? "border-primary bg-primary/5 shadow-sm" : "border-border bg-muted/50 shadow-sm"}>
+          {data.annualSubmissionWindow.isOpen ? <Info className="h-5 w-5 text-primary" /> : <Lock className="h-5 w-5 text-muted-foreground" />}
+          <AlertTitle className="font-semibold text-foreground">
+            {compliance.hasSubmitted
+              ? "2027 Annual Leave request already submitted"
+              : data.annualSubmissionWindow.isOpen
+                ? "2027 Annual Leave submissions reopened"
+                : "2027 Annual Leave submission window closed"}
+          </AlertTitle>
+          <AlertDescription className="mt-1 text-muted-foreground">
+            {compliance.hasSubmitted
+              ? `Your request is ${submissionStatusLabel}. The window status does not change existing requests.`
+              : data.annualSubmissionWindow.isOpen
+                ? "An administrator has reopened the window. Staff who have not submitted their 2027 annual leave dates can submit now."
+                : "The December 14, 2026 deadline has passed. Contact the administrator if you still need to submit your 2027 annual leave dates."}
+            {data.annualSubmissionWindow.isOpen && !compliance.hasSubmitted && (
+              <div className="mt-3">
+                <Button asChild size="sm">
+                  <Link href="/dashboard/leave-management?tab=leave-planning">Submit Annual Leave Dates</Link>
+                </Button>
+              </div>
+            )}
+          </AlertDescription>
+        </Alert>
+      )}
+
       {/* Annual Leave Locked Banner */}
-      {compliance.isLocked && !compliance.hasSubmitted && (
+      {!data.annualSubmissionWindow?.deadlinePassed && compliance.isLocked && !compliance.hasSubmitted && (
         <Alert className="border-red-300 bg-red-50">
           <Lock className="h-5 w-5 text-red-600" />
           <AlertTitle className="text-red-900 font-semibold">

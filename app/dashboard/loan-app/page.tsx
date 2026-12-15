@@ -43,6 +43,8 @@ import { InsuranceDebitNoteReviewDialog, type InsuranceDebitNoteRow } from "@/co
 import { useToast } from "@/hooks/use-toast"
 import { validateMeaningfulText } from "@/lib/meaningful-text"
 import { GOOD_FD_THRESHOLD, canEnterFdScore as canEnterFdScoreForRole, isPoorFdScore } from "@/lib/loan-workflow"
+import { isFdRejectionMemoRow } from "@/lib/loan-fd-rejections"
+import { FdRejectionMemoMonitor } from "@/components/loan/fd-rejection-memo-monitor"
 import { generateProfessionalMemoPDF, downloadMemoPDF } from "@/lib/professional-memo-generator"
 import {
   Activity,
@@ -1601,6 +1603,11 @@ export default function LoanAppPage() {
         key: "fd-completed",
         label: "FD Completed/Archived",
       })
+    }
+
+    if (isAdminUser) {
+      const fdRejectionCount = (data?.inbox?.allLoans || []).filter(isFdRejectionMemoRow).length
+      tabs.push({ key: "fd-rejections", label: `FD Rejections (${fdRejectionCount})` })
     }
 
     // Loan Office tab: ONLY for HR department loan office staff to process HOD-approved loans and perform FD checks
@@ -3217,6 +3224,11 @@ const bucketRows = loanOfficeStageBuckets[loanOfficeStageTab as keyof typeof loa
       return approvedByCurrentReviewer && hasMemoCopy
     })
   }, [data?.myTasks, data?.profile?.id])
+
+  const fdRejectionMemoRows = useMemo(
+    () => (data?.inbox?.allLoans || []).filter(isFdRejectionMemoRow),
+    [data?.inbox?.allLoans],
+  )
 
   const getStaffMemoOpenedAt = (loanId: string) => {
     const localOpenedAt = staffMemoOpenedAt[loanId]
@@ -6554,6 +6566,9 @@ const bucketRows = loanOfficeStageBuckets[loanOfficeStageTab as keyof typeof loa
         </TabsContent>
 
         {/* ── FD Approval Tab (Accounts Executive) ── */}
+        <TabsContent value="fd-rejections" className="space-y-4">
+          <FdRejectionMemoMonitor rows={fdRejectionMemoRows} threshold={GOOD_FD_THRESHOLD} onOpenMemo={openSecureMemo} />
+        </TabsContent>
         <TabsContent value="fd-approval" className="space-y-4">
           <AccountsExecutiveFDDashboard
             userId={data?.profile?.id || ""}

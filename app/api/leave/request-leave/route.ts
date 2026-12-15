@@ -7,6 +7,7 @@ import { calculateAnnualLeaveBreakdown } from "@/lib/annual-leave-calculator"
 import { getAssignmentGuidance, isRegionalHrLeaveOfficeRole, resolveRegionalHrOffice, resolveSelfLeaveRoute, resolveStaffAssignments, routeLeave } from "@/lib/hr-workflow"
 import { hasAssignedReviewer, REVIEWER_LINKAGE_REQUIRED_MESSAGE } from "@/lib/reviewer-linkage"
 import { sendWebPushToUsers } from "@/lib/web-push"
+import { isAnnualLeaveDeadlinePassed, isAnnualLeaveSubmissionAllowed, isTargetAnnualLeaveSubmission, readAnnualLeaveWindowSettings } from "@/lib/annual-leave-window"
 
 const LEAVE_TYPE_DISPLAY_NAME: Record<string, string> = {
   annual: "Annual",
@@ -133,7 +134,21 @@ export async function POST(request: NextRequest) {
       .maybeSingle()
 
     const normalizedRole = String((roleProfile as any)?.role || "").toLowerCase().trim().replace(/[-\s]+/g, "_")
-  const admin = await createAdminClient()
+    const admin = await createAdminClient()
+    if (["annual", "annual_leave"].includes(leaveTypeKey) && isAnnualLeaveDeadlinePassed() && isTargetAnnualLeaveSubmission(leave_year_period, start_date)) {
+      try {
+        const windowSettings = await readAnnualLeaveWindowSettings(admin)
+        if (!isAnnualLeaveSubmissionAllowed(windowSettings, leave_year_period, start_date)) {
+          return NextResponse.json(
+            { error: "The 2027 annual leave submission deadline has passed. An administrator must reopen the submission window before staff can submit this request.", code: "ANNUAL_LEAVE_WINDOW_CLOSED", leaveYear: "2027" },
+            { status: 423 },
+          )
+        }
+      } catch (windowError) {
+        console.error("[leave-request] Annual submission window could not be verified:", windowError)
+        return NextResponse.json({ error: "Annual leave submissions are temporarily unavailable while the submission window is verified." }, { status: 503 })
+      }
+    }
 
   // Managing Director sits above every HOD, so a linkage is optional for them.
   if (!["admin", "managing_director"].includes(normalizedRole)) {

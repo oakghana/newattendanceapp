@@ -21,6 +21,7 @@ import { isHodExemptRole, resolveRegionalHrOffice, resolveSelfLeaveRoute, routeL
 import { resolveOwnedLocationIdsForRegionalOffice } from "@/lib/regional-manager-scope"
 import { hasAssignedReviewer, REVIEWER_LINKAGE_REQUIRED_MESSAGE } from "@/lib/reviewer-linkage"
 import { isManagerLeaveCategory } from "@/lib/leave-memo-access"
+import { isAnnualLeaveDeadlinePassed, isAnnualLeaveSubmissionAllowed, isTargetAnnualLeaveSubmission, readAnnualLeaveWindowSettings } from "@/lib/annual-leave-window"
 
 function getActiveLeaveYearPeriod(referenceDate: Date = new Date()) {
   return String(referenceDate.getFullYear())
@@ -1823,6 +1824,20 @@ export async function POST(request: NextRequest) {
   
   const leaveTypeKey = String(leave_type || "annual").toLowerCase().replace(/[-\s]+/g, "_")
   const annualPlanningYear = new Date().getFullYear() + 1
+  if (["annual", "annual_leave"].includes(leaveTypeKey) && isAnnualLeaveDeadlinePassed() && isTargetAnnualLeaveSubmission(selectedLeaveYearPeriod, preferred_start_date)) {
+    try {
+      const windowSettings = await readAnnualLeaveWindowSettings(admin)
+      if (!isAnnualLeaveSubmissionAllowed(windowSettings, selectedLeaveYearPeriod, preferred_start_date)) {
+        return NextResponse.json(
+          { error: "The 2027 annual leave submission deadline has passed. An administrator must reopen the submission window before staff can submit this plan.", code: "ANNUAL_LEAVE_WINDOW_CLOSED", leaveYear: "2027" },
+          { status: 423 },
+        )
+      }
+    } catch (windowError) {
+      console.error("[leave-planning] Annual submission window could not be verified:", windowError)
+      return NextResponse.json({ error: "Annual leave submissions are temporarily unavailable while the submission window is verified." }, { status: 503 })
+    }
+  }
   if (leaveTypeKey === "annual") {
     const annualStart = `${annualPlanningYear}-01-01`
     const annualEnd = `${annualPlanningYear}-12-31`

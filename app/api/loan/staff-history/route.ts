@@ -6,7 +6,7 @@ import { NextRequest, NextResponse } from "next/server"
 // Used by HR/Loan Office reviewers to see a staff member's full loan history —
 // what has already been approved or denied — before deciding on a new request.
 const APPROVED_STATUSES = new Set(["approved_director", "director_approved", "md_approved", "disbursed", "completed"])
-const REJECTED_STATUSES = new Set(["hod_rejected", "rejected_fd", "committee_rejected", "director_rejected", "cancelled", "withdrawn"])
+const REJECTED_STATUSES = new Set(["hod_rejected", "rejected_fd", "fd_rejected", "committee_rejected", "director_rejected", "cancelled", "withdrawn"])
 const PENDING_STATUSES = new Set([
   "pending_hod",
   "pending_loan_office",
