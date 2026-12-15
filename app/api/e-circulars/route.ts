@@ -46,10 +46,11 @@ export async function GET() {
   const role = String(current.profile.role)
   const publishedByIds = Array.from(new Set((data || []).map((item: any) => item.published_by).filter(Boolean)))
   const visibleIds = (data || []).map((item: any) => item.id)
-  const [{ data: publishers }, { data: reads }] = await Promise.all([
+  const [{ data: publishers }, { data: reads, error: readStateError }] = await Promise.all([
     publishedByIds.length ? current.admin.from("user_profiles").select("id,first_name,last_name,role,position").in("id", publishedByIds) : Promise.resolve({ data: [] }),
-    visibleIds.length ? current.admin.from("e_circular_reads").select("circular_id").eq("user_id", current.user.id).in("circular_id", visibleIds) : Promise.resolve({ data: [] }),
+    visibleIds.length ? current.admin.from("e_circular_reads").select("circular_id").eq("user_id", current.user.id).in("circular_id", visibleIds) : Promise.resolve({ data: [], error: null }),
   ])
+  if (readStateError) console.error("[e-circulars] Read receipts unavailable:", readStateError.message)
   const publisherMap = new Map((publishers || []).map((publisher: any) => [publisher.id, publisher]))
   const includeUploader = ADMINISTRATORS.has(role)
   const enriched = (data || []).map((item: any) => {
@@ -65,7 +66,7 @@ export async function GET() {
     return false
   })
   const pendingApprovals = ADMINISTRATORS.has(role) ? await loadPendingApprovals(current.admin) : []
-  return NextResponse.json({ circulars: visible, pendingApprovals, readCircularIds: (reads || []).map((read: any) => read.circular_id), canPublish: PUBLISHERS.has(role), canManage: ADMINISTRATORS.has(role), canViewAnalytics: ANALYSTS.has(role) })
+  return NextResponse.json({ circulars: visible, pendingApprovals, readCircularIds: (reads || []).map((read: any) => read.circular_id), readStateAvailable: !readStateError, canPublish: PUBLISHERS.has(role), canManage: ADMINISTRATORS.has(role), canViewAnalytics: ANALYSTS.has(role) })
 }
 
 export async function PUT(request: Request) {
