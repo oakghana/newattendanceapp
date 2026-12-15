@@ -21,7 +21,12 @@ export const SELF_LEAVE_STAGES = {
 
 export function normalizeWorkflowRole(role: string | null | undefined) {
   return String(role || "").toLowerCase().trim().replace(/[\s-]+/g, "_")
+  }
+
+export function hasReviewerActedOnLeaveStage(decision: string | null | undefined): boolean {
+  return ["approved", "rejected", "changes_requested"].includes(normalizeWorkflowRole(decision))
 }
+
 
 export function isRegionalManagerRole(role: string | null | undefined) {
   return normalizeWorkflowRole(role) === "regional_manager"

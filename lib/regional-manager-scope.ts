@@ -120,10 +120,20 @@ export async function resolveOwnedLocationIdsForRegionalManager(
     ...(managerAssignmentResult.data || []).map((row: any) => ({ location_id: row.location_id, region_id: null })),
   ]
   for (const assignment of mappedAssignments) {
+    let assignedRegionId = assignment.region_id || regionId || null
+    if (assignment.region_id) {
+      const { data: district, error: districtError } = await admin
+        .from("districts")
+        .select("region_id")
+        .eq("id", assignment.region_id)
+        .maybeSingle()
+      if (districtError) throw districtError
+      assignedRegionId = district?.region_id || assignment.region_id
+    }
     const assignedLocationIds = await resolveOwnedLocationIdsForRegionalOffice(
       admin,
       assignment.location_id,
-      assignment.region_id || regionId,
+      assignedRegionId,
     )
     for (const id of assignedLocationIds) ids.add(id)
   }
@@ -131,6 +141,84 @@ export async function resolveOwnedLocationIdsForRegionalManager(
   return Array.from(ids)
 }
 
+
+export async function findRegionalManagerReviewersForStaff(
+  admin: SupabaseClient,
+  staffUserId: string,
+): Promise<Array<{ id: string; role: string }>> {
+  const { data: staff, error: staffError } = await admin
+    .from("user_profiles")
+    .select("assigned_location_id, region_id")
+    .eq("id", staffUserId)
+    .maybeSingle()
+  if (staffError) throw staffError
+  const staffLocationId = String(staff?.assigned_location_id || "")
+  const staffRegionId = String(staff?.region_id || "")
+  if (!staffLocationId && !staffRegionId) return []
+
+  const locationMap = await loadLocationHierarchyMap(admin, staffLocationId ? [staffLocationId] : [])
+  const staffLocation = locationMap.get(staffLocationId) || (staffLocationId ? { id: staffLocationId } : null)
+  if (staffLocationId && isNonRegionalLocation(staffLocation?.name)) return []
+
+  const eligibleLocationIds = staffLocation ? regionalManagerEligibleLocationIds(staffLocation, locationMap) : []
+  const regionIds = Array.from(new Set([
+    staffRegionId,
+    ...Array.from(locationMap.values()).map((location) => String(location.district_id || "")),
+  ].filter(Boolean)))
+  if (!eligibleLocationIds.length && !regionIds.length) return []
+
+  const [linkedReviewers, officeAssignments, managerAssignments, locationProfiles, regionalProfiles] = await Promise.all([
+    admin.from("loan_hod_linkages").select("hod_user_id").eq("staff_user_id", staffUserId),
+    eligibleLocationIds.length
+      ? admin.from("regional_hr_office_locations").select("regional_manager_user_id").in("location_id", eligibleLocationIds).eq("is_active", true)
+      : Promise.resolve({ data: [], error: null }),
+    eligibleLocationIds.length
+      ? admin.from("regional_manager_locations").select("regional_manager_id").in("location_id", eligibleLocationIds).eq("is_active", true)
+      : Promise.resolve({ data: [], error: null }),
+    eligibleLocationIds.length
+      ? admin.from("user_profiles").select("id, role").in("assigned_location_id", eligibleLocationIds).eq("is_active", true)
+      : Promise.resolve({ data: [], error: null }),
+    staffRegionId
+      ? admin.from("user_profiles").select("id, role").eq("region_id", staffRegionId).eq("is_active", true)
+      : Promise.resolve({ data: [], error: null }),
+  ])
+  for (const result of [linkedReviewers, officeAssignments, managerAssignments, locationProfiles, regionalProfiles]) {
+    if (result.error) throw result.error
+  }
+
+  const mappedRegionIds = regionIds
+  const regionalOfficeAssignments = mappedRegionIds.length
+    ? await admin.from("regional_hr_office_locations").select("regional_manager_user_id").in("region_id", mappedRegionIds).eq("is_active", true)
+    : { data: [], error: null }
+  if (regionalOfficeAssignments.error) throw regionalOfficeAssignments.error
+
+  const candidateIds = new Set<string>()
+  for (const row of linkedReviewers.data || []) if (row.hod_user_id) candidateIds.add(String(row.hod_user_id))
+  for (const row of officeAssignments.data || []) if (row.regional_manager_user_id) candidateIds.add(String(row.regional_manager_user_id))
+  for (const row of managerAssignments.data || []) if (row.regional_manager_id) candidateIds.add(String(row.regional_manager_id))
+  for (const row of regionalOfficeAssignments.data || []) if (row.regional_manager_user_id) candidateIds.add(String(row.regional_manager_user_id))
+  const managerRole = (role: string | null | undefined) =>
+    ["regional_manager", "regional_manager_officer", "regional_manager_office", "regionalmanager"].includes(
+      String(role || "").toLowerCase().trim().replace(/[\s-]+/g, "_"),
+    )
+  for (const row of locationProfiles.data || []) {
+    if (managerRole(row.role)) candidateIds.add(String(row.id))
+  }
+  for (const row of regionalProfiles.data || []) {
+    if (managerRole(row.role)) candidateIds.add(String(row.id))
+  }
+  if (!candidateIds.size) return []
+
+  const { data: profiles, error: profilesError } = await admin
+    .from("user_profiles")
+    .select("id, role, is_active")
+    .in("id", Array.from(candidateIds))
+  if (profilesError) throw profilesError
+
+  return (profiles || [])
+    .filter((profile: any) => profile.is_active && managerRole(profile.role))
+    .map((profile: any) => ({ id: String(profile.id), role: String(profile.role || "regional_manager") }))
+}
 
 export async function loadLocationHierarchyMap(
   admin: SupabaseClient,

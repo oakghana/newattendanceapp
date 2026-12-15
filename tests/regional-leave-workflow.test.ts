@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { REGIONAL_LEAVE_STAGES, SELF_LEAVE_STAGES, getLeaveWorkflowView, isHodExemptRole, resolveSelfLeaveRoute, routeLeave } from "../lib/hr-workflow"
+import { REGIONAL_LEAVE_STAGES, SELF_LEAVE_STAGES, getLeaveWorkflowView, hasReviewerActedOnLeaveStage, isHodExemptRole, resolveSelfLeaveRoute, routeLeave } from "../lib/hr-workflow"
 import { HR_APPROVER_PENDING_STATUSES, HR_OFFICE_PENDING_STATUSES, HOD_PENDING_STATUSES, getStatusLabel, isRegionalHrOfficerRole } from "../lib/leave-planning"
 
 describe("regional self-leave workflow", () => {
@@ -49,6 +49,14 @@ describe("annual leave approval handoff queues", () => {
   it("queues forwarded regional requests for Regional Manager and forwarded non-regional requests for HR Executive", () => {
     expect(HOD_PENDING_STATUSES).toContain("pending_regional_manager_approval")
     expect(HR_APPROVER_PENDING_STATUSES).toContain("hr_office_forwarded")
+  })
+
+  it("treats the first approved, rejected, or changes-requested decision as a locked stage", () => {
+    for (const decision of ["approved", "rejected", "changes_requested"]) {
+      expect(hasReviewerActedOnLeaveStage(decision)).toBe(true)
+    }
+    expect(hasReviewerActedOnLeaveStage("pending")).toBe(false)
+    expect(hasReviewerActedOnLeaveStage(null)).toBe(false)
   })
 })
 

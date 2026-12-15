@@ -2161,15 +2161,21 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
     if (!data) return []
     if (!Array.isArray(data.reviews)) return []
     return (data.reviews || []).filter((r: any) => {
-      const status = String(r?.leave_plan_request?.status || "")
-      return r?.leave_plan_request && (HOD_PENDING_STATUSES as string[]).includes(status) && r.decision === "pending"
+      const request = r?.leave_plan_request
+      const status = String(request?.status || "")
+      const stageDecision = String(request?.hod_decision || "").toLowerCase()
+      const stageAlreadyActioned = ["approved", "rejected", "changes_requested"].includes(stageDecision)
+      return request && (HOD_PENDING_STATUSES as string[]).includes(status) && r.decision === "pending" && !stageAlreadyActioned
     })
   }, [data])
 
   const hodWorkedOnReviews: any[] = useMemo(() => {
     return hodAssignedReviews.filter((r: any) => {
-      const status = String(r?.leave_plan_request?.status || "")
-      return r.decision !== "pending" || !(HOD_PENDING_STATUSES as string[]).includes(status)
+      const request = r?.leave_plan_request
+      const status = String(request?.status || "")
+      const stageDecision = String(request?.hod_decision || "").toLowerCase()
+      const stageAlreadyActioned = ["approved", "rejected", "changes_requested"].includes(stageDecision)
+      return r.decision !== "pending" || stageAlreadyActioned || !(HOD_PENDING_STATUSES as string[]).includes(status)
     })
   }, [hodAssignedReviews])
 
@@ -3620,9 +3626,11 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                               </div>
                               <Badge className={`text-xs border ${getStatusColor(req.status)}`}>{getStatusLabel(req.status)}</Badge>
                             </div>
-                            {review.recommendation && (
+                            {review.decision === "pending" && ["approved", "rejected", "changes_requested"].includes(String(req.hod_decision || "").toLowerCase()) ? (
+                              <p className="mt-2 text-xs text-muted-foreground">This request was actioned by another linked reviewer. No further action is available at this stage.</p>
+                            ) : review.recommendation ? (
                               <p className="mt-2 text-xs text-slate-600"><strong>Your note:</strong> {review.recommendation}</p>
-                            )}
+                            ) : null}
                           </div>
                         )
                       })}

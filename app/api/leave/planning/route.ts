@@ -331,7 +331,8 @@ async function resolveManagerReviewers(admin: any, userId: string, departmentId:
 }
 
 async function syncManagerReviews(admin: any, leavePlanRequestId: string, reviewers: Array<{ id: string; role: string }>) {
-  await admin.from("leave_plan_reviews").delete().eq("leave_plan_request_id", leavePlanRequestId)
+  const { error: deleteError } = await admin.from("leave_plan_reviews").delete().eq("leave_plan_request_id", leavePlanRequestId)
+  if (deleteError) throw deleteError
   if (reviewers.length === 0) return
 
   const reviewRows = reviewers.map((reviewer) => ({
@@ -341,7 +342,8 @@ async function syncManagerReviews(admin: any, leavePlanRequestId: string, review
     decision: "pending",
   }))
 
-  await admin.from("leave_plan_reviews").insert(reviewRows)
+  const { error: insertError } = await admin.from("leave_plan_reviews").insert(reviewRows)
+  if (insertError) throw insertError
 }
 
 async function resolveEntitlementDays(admin: any, leaveTypeKey: string, leaveYearPeriod: string) {
@@ -1276,6 +1278,17 @@ export async function GET(request: NextRequest) {
       const regionalManagerOwnedLocationIds = isRegionalManagerReviewer
         ? await resolveOwnedLocationIdsForRegionalManager(admin, user.id, profile.assigned_location_id, profile.region_id)
         : []
+      const regionalManagerLinkedStaffIds = new Set<string>()
+      if (isRegionalManagerReviewer) {
+        const { data: linkedStaffRows, error: linkedStaffError } = await admin
+          .from("loan_hod_linkages")
+          .select("staff_user_id")
+          .eq("hod_user_id", user.id)
+        if (linkedStaffError) throw linkedStaffError
+        for (const row of linkedStaffRows || []) {
+          if (row.staff_user_id) regionalManagerLinkedStaffIds.add(String(row.staff_user_id))
+        }
+      }
 
       // Admin sees ALL pending HOD requests nationwide (directly from leave_plan_requests)
       if (isAdmin) {
@@ -1297,10 +1310,11 @@ export async function GET(request: NextRequest) {
               requested_days,
               reason,
               status,
+              hod_decision,
               memo_reference,
-            is_archived,
-            submitted_at,
-            hod_reviewer_name,
+              is_archived,
+              submitted_at,
+              hod_reviewer_name,
             hod_reviewed_at,
             user:user_profiles!leave_plan_requests_user_id_fkey (
               id,
@@ -1351,6 +1365,7 @@ export async function GET(request: NextRequest) {
               requested_days,
               reason,
               status,
+              hod_decision,
               is_archived,
               submitted_at,
               user:user_profiles!leave_plan_requests_user_id_fkey (
@@ -1384,7 +1399,10 @@ export async function GET(request: NextRequest) {
           if (!isRegionalManagerReviewer) return true
           const staffLocationId = String(request.user?.assigned_location_id || "")
           const staffRegionId = String(request.user?.region_id || "")
+          const staffId = String(request.user?.id || "")
+          const explicitlyLinked = regionalManagerLinkedStaffIds.has(staffId)
           return String(request.workflow_route || "").toLowerCase() === "regional" && (
+            explicitlyLinked ||
             (staffLocationId && regionalManagerOwnedLocationIds.includes(staffLocationId)) ||
             (profile.region_id && staffRegionId === String(profile.region_id))
           )
@@ -1413,6 +1431,7 @@ export async function GET(request: NextRequest) {
               workflow_route,
               workflow_stage,
               memo_reference,
+              hod_decision,
               is_archived,
               submitted_at,
               manager_recommendation,
@@ -1450,6 +1469,7 @@ export async function GET(request: NextRequest) {
             if (scopedStaffError) throw scopedStaffError
             scopedStaffIds = (scopedStaff || []).map((row: any) => String(row.id)).filter(Boolean)
           }
+          scopedStaffIds = Array.from(new Set([...scopedStaffIds, ...regionalManagerLinkedStaffIds]))
           regionalPendingQuery = regionalPendingQuery.in(
             "user_id",
             scopedStaffIds.length ? scopedStaffIds : ["00000000-0000-0000-0000-000000000000"],
@@ -2432,6 +2452,7 @@ export async function PUT(request: NextRequest) {
         ? exemptWorkflowRoute === "regional" ? "pending_regional_hr_review" : "pending_hr_leave_processing"
         : "pending_manager_review",
       manager_recommendation: null,
+      hod_decision: null,
       ...(exemptHodRole ? {
         workflow_route: exemptWorkflowRoute,
         workflow_stage: exemptWorkflowRoute === "regional" ? "regional_hr_review" : "hr_leave_office",
