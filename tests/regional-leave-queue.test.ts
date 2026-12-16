@@ -65,6 +65,20 @@ describe("regional annual leave queue stages", () => {
     expect(isRegionalAnnualReadyForApproval(request)).toBe(true)
   })
 
+  it("keeps manager-requested regional annual corrections in the forwarded HR-edit queue", () => {
+    const request = {
+      leave_type_key: "annual",
+      workflow_route: "regional",
+      workflow_stage: "pending_regional_manager_approval",
+      status: "hod_changes_requested",
+      hod_decision: "changes_requested",
+    }
+
+    expect(isRegionalManagerForwardedRequest(request)).toBe(true)
+    expect(isRegionalAnnualMissingReferenceReview(request)).toBe(true)
+    expect(isRegionalAnnualReadyForApproval(request)).toBe(false)
+  })
+
   it("routes forwarded annual requests without a saved reference to the missing-reference tab", () => {
     const request = {
       leave_type_key: "annual",

@@ -5682,6 +5682,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                             const status = String(request.status || "").toLowerCase().replace(/[-\s]+/g, "_")
                             const isUnapprovedManagerRequest = isRegionalManagerForwardedRequest(request) && !isRegionalManagerApprovalFinalized(request)
                             const missingRegionalReference = isUnapprovedManagerRequest && !getSavedRegionalReference(request)
+                            const isEditingForwardedRequest = regionalForwardedEditingId === String(request.id)
                             const label = missingRegionalReference
                               ? "Needs Regional HR Reference"
                               : decision === "rejected"
