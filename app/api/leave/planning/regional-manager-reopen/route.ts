@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server"
 import { createAdminClient, createClient } from "@/lib/supabase/server"
 import { findRegionalManagerReviewersForStaff, isRegionalManagerScopeMatch, resolveOwnedLocationIdsForRegionalManager } from "@/lib/regional-manager-scope"
+import { getSavedRegionalReference } from "@/lib/regional-leave-queue"
 
 export const dynamic = "force-dynamic"
 
@@ -41,7 +42,7 @@ export async function POST(request: Request) {
     const { data: leaveRequest, error: requestError } = await admin
       .from("leave_plan_requests")
       .select(`
-        id, user_id, leave_type_key, workflow_route, workflow_stage, status, is_archived,
+        id, user_id, leave_type_key, workflow_route, workflow_stage, status, is_archived, memo_reference, reference_number,
         regional_manager_user_id, regional_manager_id, regional_manager_approved_at,
         payment_memo_forwarded_to_accounts, accounts_acknowledgment_at, memo_reference_locked,
         regional_manager_approval_note,
@@ -86,12 +87,15 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "This request does not have a recorded Regional Manager approval to reopen." }, { status: 409 })
     }
 
+    const hasReference = Boolean(getSavedRegionalReference(leaveRequest))
+    const reopenStatus = hasReference ? "pending_regional_manager_approval" : "pending_regional_hr_review"
+    const reopenStage = hasReference ? "pending_regional_manager_approval" : "regional_hr_review"
     const updatedAt = new Date().toISOString()
     const { data: updated, error: updateError } = await admin
       .from("leave_plan_requests")
       .update({
-        status: "pending_regional_manager_approval",
-        workflow_stage: "pending_regional_manager_approval",
+        status: reopenStatus,
+        workflow_stage: reopenStage,
         hod_decision: null,
         manager_recommendation: reason,
         regional_manager_id: null,
@@ -123,25 +127,27 @@ export async function POST(request: Request) {
     if (!updated) return NextResponse.json({ error: "Another reviewer changed this request. Refresh and try again." }, { status: 409 })
 
     let reviewerAssignmentsUpdated = true
-    try {
-      const reviewers = await findRegionalManagerReviewersForStaff(admin, String(leaveRequest.user_id))
-      const reviewerIds = new Set([user.id, ...reviewers.map((reviewer) => reviewer.id)])
-      const reviewRows = Array.from(reviewerIds).map((reviewerId) => ({
-        leave_plan_request_id: requestId,
-        reviewer_id: reviewerId,
-        reviewer_role: "regional_manager",
-        decision: "pending",
-        recommendation: reason,
-        reviewed_at: null,
-        updated_at: updatedAt,
-      }))
-      const { error: resetError } = await admin
-        .from("leave_plan_reviews")
-        .upsert(reviewRows, { onConflict: "leave_plan_request_id,reviewer_id" })
-      if (resetError) throw resetError
-    } catch (resetError) {
-      reviewerAssignmentsUpdated = false
-      console.error("[regional-manager-reopen] Request reopened, but reviewer rows will be recovered from the active stage:", resetError)
+    if (hasReference) {
+      try {
+        const reviewers = await findRegionalManagerReviewersForStaff(admin, String(leaveRequest.user_id))
+        const reviewerIds = new Set([user.id, ...reviewers.map((reviewer) => reviewer.id)])
+        const reviewRows = Array.from(reviewerIds).map((reviewerId) => ({
+          leave_plan_request_id: requestId,
+          reviewer_id: reviewerId,
+          reviewer_role: "regional_manager",
+          decision: "pending",
+          recommendation: reason,
+          reviewed_at: null,
+          updated_at: updatedAt,
+        }))
+        const { error: resetError } = await admin
+          .from("leave_plan_reviews")
+          .upsert(reviewRows, { onConflict: "leave_plan_request_id,reviewer_id" })
+        if (resetError) throw resetError
+      } catch (resetError) {
+        reviewerAssignmentsUpdated = false
+        console.error("[regional-manager-reopen] Request reopened, but reviewer rows will be recovered from the active stage:", resetError)
+      }
     }
 
     const { error: auditError } = await admin.from("leave_workflow_audit_events").insert({
@@ -149,9 +155,10 @@ export async function POST(request: Request) {
       actor_user_id: user.id,
       event_type: "regional_manager_disapproved_annual_leave",
       from_status: leaveRequest.status,
-      to_status: "pending_regional_manager_approval",
+      to_status: reopenStatus,
       metadata: {
         reason,
+        returned_to_regional_hr_for_reference: !hasReference,
         previous_regional_manager_id: leaveRequest.regional_manager_id || null,
         previous_approved_at: leaveRequest.regional_manager_approved_at || null,
       },
@@ -163,16 +170,19 @@ export async function POST(request: Request) {
       sender_id: user.id,
       sender_role: String(profile.role || "regional_manager").slice(0, 50),
       sender_label: "Regional Manager",
-      message: `Your approved regional annual leave was returned to the Regional Manager approval queue. Reason: ${reason}`,
+      message: hasReference
+        ? `Your approved regional annual leave was returned to the Regional Manager approval queue. Reason: ${reason}`
+        : `Your approved regional annual leave was returned to Regional HR because its official reference is missing. Regional HR must add the reference and forward it again. Reason: ${reason}`,
       notification_type: "regional_annual_leave_reopened",
       is_read: false,
       action_url: "/dashboard/leave-planning",
-      data: { leave_plan_request_id: requestId, status: "pending_regional_manager_approval", reason },
+      data: { leave_plan_request_id: requestId, status: reopenStatus, returned_to_regional_hr_for_reference: !hasReference, reason },
     })
     if (notificationError) console.error("[regional-manager-reopen] Staff notification failed:", notificationError.message)
 
     return NextResponse.json({
       success: true,
+      returnedToRegionalHr: !hasReference,
       reviewerAssignmentsUpdated,
       auditRecorded: !auditError,
       staffNotified: !notificationError,

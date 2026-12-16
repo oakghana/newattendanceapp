@@ -50,7 +50,7 @@ import {
   calculateWorkingDays,
 } from "@/lib/leave-planning"
 import { getLeaveWorkflowView } from "@/lib/hr-workflow"
-import { isRegionalAnnualApprovedReview, isRegionalAnnualReadyForApproval, isRegionalManagerForwardedRequest } from "@/lib/regional-leave-queue"
+import { getSavedRegionalReference, isRegionalAnnualApprovedReview, isRegionalAnnualReadyForApproval, isRegionalManagerForwardedRequest } from "@/lib/regional-leave-queue"
 import { computeLeaveDays, computeReturnToWorkDate, getMaternityEntitlementDays, getMaternityEntitlementWeeks } from "@/lib/leave-policy"
 import { calculateAnnualLeaveMemoBreakdown, addAnnualLeaveWorkingDays } from "@/lib/annual-leave-calculator"
 import { useToast } from "@/hooks/use-toast"
@@ -1398,7 +1398,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
   const [hodMemoReference, setHodMemoReference] = useState<Record<string, string>>({})
   const [hodSubmitting, setHodSubmitting] = useState<string | null>(null)
 
-  // ── HR Leave Office ──────────────��──────────���──────────────����────────
+  // ── HR Leave Office ──────────────���──────────���──────────────����────────
   const [officeExpanded, setOfficeExpanded] = useState<string | null>(null)
   const [officeAdjStart, setOfficeAdjStart] = useState<Record<string, string>>({})
   const [officeAdjEnd, setOfficeAdjEnd] = useState<Record<string, string>>({})
@@ -2289,11 +2289,12 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
     return hodAssignedReviews.filter((r: any) => {
       const request = r?.leave_plan_request
       const status = String(request?.status || "")
+      if (isRegionalManager && String(request?.workflow_route || "").toLowerCase() === "regional" && !isRegionalManagerForwardedRequest(request)) return false
       const stageDecision = String(request?.hod_decision || "").toLowerCase()
       const stageAlreadyActioned = ["approved", "rejected", "changes_requested"].includes(stageDecision)
       return String(r.decision || "pending").toLowerCase() !== "pending" || stageAlreadyActioned || !(HOD_PENDING_STATUSES as string[]).includes(status)
     })
-  }, [hodAssignedReviews])
+  }, [hodAssignedReviews, isRegionalManager])
 
   const hodPendingReviewsFiltered: any[] = useMemo(() => {
     let rows = [...hodPendingOtherReviews]
@@ -2317,6 +2318,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
   const hodAllReviewsFiltered: any[] = useMemo(() => {
     return hodAssignedReviews.filter((r: any) => {
       if (!r?.leave_plan_request) return false
+      if (isRegionalManager && String(r.leave_plan_request.workflow_route || "").toLowerCase() === "regional" && !isRegionalManagerForwardedRequest(r)) return false
       if (isRegionalManager && isRegionalAnnualReadyForApproval(r)) return false
       const u = r.leave_plan_request.user || r.user
       const loc = String(u?.geofence_locations?.name || u?.location_name || "")
@@ -2793,7 +2795,17 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       toast({ title: "Adjusted dates required", variant: "destructive" }); return
     }
     const requestForReview = (data?.requests || []).find((request: any) => request.id === requestId)
-    const reviewMemoReference = String(hodMemoReference[reviewId] || requestForReview?.memo_reference || requestForReview?.reference_number || "").trim()
+      || hodAssignedReviews.find((review: any) => String(review?.id || "") === reviewId)?.leave_plan_request
+    const isRegionalAnnualRequest = String(requestForReview?.workflow_route || "").toLowerCase() === "regional"
+      && ["annual", "annual_leave"].includes(String(requestForReview?.leave_type_key || "").toLowerCase())
+    const persistedMemoReference = getSavedRegionalReference(requestForReview)
+    const reviewMemoReference = isRegionalManager && isRegionalAnnualRequest
+      ? persistedMemoReference
+      : String(hodMemoReference[reviewId] || persistedMemoReference).trim()
+    if (isRegionalManager && isRegionalAnnualRequest && (action === "approve" || action === "approve_adjusted") && !reviewMemoReference) {
+      toast({ title: "Regional HR reference required", description: "Ask Regional HR to save the official reference before approving this annual leave.", variant: "destructive" })
+      return
+    }
 
     // Only pre-check the signature client-side when we actually have a user id
     // to check. Without it, the request would 404/undefined and incorrectly
@@ -2860,13 +2872,16 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       const result = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(result.error || "Could not reopen the approved leave request.")
 
+      const returnedToRegionalHr = Boolean(result.returnedToRegionalHr)
       toast({
-        title: "Approval reopened",
-        description: "The request is back in Ready for Approval with its adjusted dates and HR reference preserved.",
+        title: returnedToRegionalHr ? "Returned to Regional HR" : "Approval reopened",
+        description: returnedToRegionalHr
+          ? "The official reference is missing. Regional HR must add it and forward the request before it can return to Ready for Approval."
+          : "The request is back in Ready for Approval with its adjusted dates and HR reference preserved.",
       })
       setRegionalManagerDisapprovalReview(null)
       setRegionalManagerDisapprovalReason("")
-      setHodReviewView("ready")
+      setHodReviewView(returnedToRegionalHr ? "approved" : "ready")
       setRegionalManagerReadyPage(1)
       await loadData()
     } catch (error) {
@@ -3009,7 +3024,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
     ).trim()
 
     if (!adjStart || !adjEnd) { toast({ title: "Adjusted dates required", variant: "destructive" }); return }
-    if (isRegionalHr && !regionalMemoReference) {
+    if (isRegionalHr && !getSavedRegionalReference({ memo_reference: regionalMemoReference })) {
       toast({ title: "Regional HR reference required", description: "Enter the official Regional HR reference number before forwarding to the Regional Manager.", variant: "destructive" })
       return
     }
@@ -3774,7 +3789,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                                 </div>
                                 <p className="text-xs text-muted-foreground">{user?.employee_id || "No employee ID"} · {user?.geofence_locations?.name || user?.location_name || "Location not set"}</p>
                                 <p className="mt-2 text-sm text-muted-foreground">Annual leave · {fmtDate(startDate)} to {fmtDate(endDate)} · {Number(request.adjusted_days ?? request.requested_days ?? 0)} day(s)</p>
-                                <p className="mt-1 text-xs text-muted-foreground">Memo reference: {request.memo_reference || "Not recorded"} · Approved {fmtDate(request.regional_manager_approved_at || review.reviewed_at || request.updated_at)}</p>
+                                <p className="mt-1 text-xs text-muted-foreground">Memo reference: {getSavedRegionalReference(request) || "Not recorded"} · Approved {fmtDate(request.regional_manager_approved_at || review.reviewed_at || request.updated_at)}</p>
                               </div>
                               <Button
                                 variant="destructive"
@@ -3810,7 +3825,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                       <DialogHeader>
                         <DialogTitle>Disapprove and reopen this annual leave?</DialogTitle>
                         <DialogDescription>
-                          The current approval and memo access will be revoked. The request returns to Ready for Approval with its HR-adjusted dates and reference preserved. This is blocked after the payment advice has been sent to Accounts.
+                          The current approval and memo access will be revoked. If the HR reference exists, the request returns to Ready for Approval; if it is missing, it returns to Regional HR for correction before forwarding again. Reopening is blocked after the payment advice has been sent to Accounts.
                         </DialogDescription>
                       </DialogHeader>
                       <div className="space-y-2">
@@ -3949,12 +3964,12 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                           <div className="mb-4 space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3">
                             <Label className="text-xs font-semibold text-amber-900">Official leave memo reference</Label>
                             <Input
-                              value={hodMemoReference[rId] || req.memo_reference || req.reference_number || ""}
-                              onChange={(e) => setHodMemoReference((p) => ({ ...p, [rId]: e.target.value }))}
-                              placeholder="Regional HR reference required before approval"
-                              className="h-9 bg-white font-mono text-sm"
+                              value={getSavedRegionalReference(req)}
+                              readOnly
+                              placeholder="Awaiting Regional HR reference"
+                              className="h-9 bg-white font-mono text-sm read-only:bg-muted/60"
                             />
-                            <p className="text-[10px] text-amber-800">Regional HR Office is expected to enter this before forwarding. Use this field only to correct a missing reference before approval.</p>
+                            <p className="text-[10px] text-amber-800">This value must be saved by Regional HR before forwarding. Managers cannot substitute their own reference; ask HR to complete it if blank.</p>
                           </div>
                         )}
                         <StaffHistoryPanel
@@ -5302,14 +5317,14 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
 
                               {isRegionalHr && String(req.workflow_route || "").toLowerCase() === "regional" ? (
                                 <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3">
-                                  <Label className="text-xs font-semibold text-amber-900">Official leave memo reference <span className="font-normal text-amber-700">(optional)</span></Label>
+                                  <Label className="text-xs font-semibold text-amber-900">Official Regional HR reference <span className="text-red-600">(required before forwarding)</span></Label>
                                   <Input
                                     value={officeRefNumber[req.id] || req.memo_reference || req.reference_number || ""}
                                     onChange={(e) => setOfficeRefNumber((p) => ({ ...p, [req.id]: e.target.value }))}
                                     placeholder="Enter the official leave memo number"
                                     className="h-9 bg-white font-mono text-sm"
                                   />
-                                  <p className="text-[10px] text-amber-800">Enter the official reference when available. You may leave this blank and continue the workflow; HR Records can complete it later.</p>
+                                  <p className="text-[10px] text-amber-800">Regional HR must save this reference before forwarding. The Regional Manager cannot approve the annual request until the saved reference is present.</p>
                                 </div>
                               ) : (
                                 <div className="space-y-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3">
@@ -5521,7 +5536,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                                     <p className="font-semibold text-foreground">{fmtName(request.user)}</p>
                                     <p className="text-xs text-muted-foreground">{request.user?.employee_id || "No employee ID"} · {request.user?.geofence_locations?.name || request.user?.location_name || "Location not set"}</p>
                                     <p className="mt-2 text-sm text-muted-foreground">Annual leave · {fmtDate(startDate)} to {fmtDate(endDate)} · {Number(request.adjusted_days ?? request.requested_days ?? 0)} day(s)</p>
-                                    <p className="mt-1 text-xs text-muted-foreground">Forwarded {fmtDate(request.hr_office_reviewed_at || request.updated_at)} · Memo reference: {request.memo_reference || "Not recorded"}</p>
+                                    <p className="mt-1 text-xs text-muted-foreground">Forwarded {fmtDate(request.hr_office_reviewed_at || request.updated_at)} · Memo reference: {getSavedRegionalReference(request) || "Not recorded"}</p>
                                   </div>
                                   <Badge variant={decision === "rejected" || decision === "changes_requested" ? "outline" : "secondary"}>{label}</Badge>
                                 </CardContent>

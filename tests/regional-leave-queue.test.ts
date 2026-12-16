@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
 import {
+  getSavedRegionalReference,
   isRegionalAnnualApprovedReview,
   isRegionalAnnualReadyForApproval,
   isRegionalManagerApprovalStageOpen,
@@ -7,6 +8,13 @@ import {
 } from "../lib/regional-leave-queue"
 
 describe("regional annual leave queue stages", () => {
+  it("uses either saved reference field but never invents one", () => {
+    expect(getSavedRegionalReference({ memo_reference: "  REG-2027-005  " })).toBe("REG-2027-005")
+    expect(getSavedRegionalReference({ reference_number: "REG-2027-006" })).toBe("REG-2027-006")
+    expect(getSavedRegionalReference({ memo_reference: "  " })).toBe("")
+    expect(getSavedRegionalReference({ memo_reference: "Not Recorded" })).toBe("")
+    expect(getSavedRegionalReference({ reference_number: "N/A" })).toBe("")
+  })
   it("recognizes forwarded annual requests as ready for the assigned manager", () => {
     const review = {
       decision: "pending",

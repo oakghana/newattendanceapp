@@ -14,6 +14,13 @@ function normalizeStatus(value: unknown): string {
   return String(value || "").toLowerCase().trim().replace(/[-\s]+/g, "_")
 }
 
+export function getSavedRegionalReference(row: any): string {
+  const request = requestFromReview(row)
+  const reference = String(request?.memo_reference || request?.reference_number || "").trim()
+  if (!reference || /^(?:n\/?a|not[\s-]?recorded|none|pending|awaiting(?:\s+.*)?|[-–—]+)$/i.test(reference)) return ""
+  return reference
+}
+
 function requestFromReview(row: any): any {
   return row?.leave_plan_request || row
 }

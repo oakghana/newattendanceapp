@@ -5,7 +5,7 @@ import { calculateRequestedDays, summarizeManagerReviewStatus, type LeavePlanRev
 import { hasReviewerActedOnLeaveStage, isAnnualLeave, canNonRegionalPipelineAct, canRegionalPipelineAct, isHodExemptRole, isSelfLeaveWorkflowRoute } from "@/lib/hr-workflow"
 import { isManagerLeaveCategory } from "@/lib/leave-memo-access"
 import { findRegionalManagerReviewersForStaff, isRegionalManagerScopeMatch, resolveOwnedLocationIdsForRegionalManager, resolveOwnedLocationIdsForRegionalOffice } from "@/lib/regional-manager-scope"
-import { isRegionalManagerApprovalStageOpen } from "@/lib/regional-leave-queue"
+import { getSavedRegionalReference, isRegionalManagerApprovalStageOpen } from "@/lib/regional-leave-queue"
 
 function isSchemaIssue(error: any) {
   const code = error?.code || ""
@@ -124,9 +124,6 @@ export async function POST(request: NextRequest) {
     }
 
     const suppliedMemoReference = String(memo_reference || "").trim()
-    if (isRegionalForward && !suppliedMemoReference) {
-      return NextResponse.json({ error: "The Regional HR Office reference number is required before forwarding this regional leave request to the Regional Manager." }, { status: 400 })
-    }
 
     // Resolve the workflow and the authoritative memo reference from the
     // persisted request. Recovered/older review cards may not carry the memo
@@ -136,14 +133,13 @@ export async function POST(request: NextRequest) {
     // not authoritative and older review cards do not include workflow_route.
     const { data: workflowRequest, error: workflowRequestError } = await admin
       .from("leave_plan_requests")
-      .select("user_id, workflow_route, leave_type_key, memo_reference, status, hod_decision, preferred_start_date, staff_category, user_profiles:user_id(role, staff_category, position)")
+      .select("user_id, workflow_route, leave_type_key, memo_reference, reference_number, status, hod_decision, preferred_start_date, staff_category, user_profiles:user_id(role, staff_category, position)")
       .eq("id", leave_plan_request_id)
       .maybeSingle()
     if (workflowRequestError && isSchemaIssue(workflowRequestError)) return schemaIssueResponse(workflowRequestError)
     if (workflowRequestError || !workflowRequest) return NextResponse.json({ error: "Leave request not found." }, { status: 404 })
 
-    const persistedMemoReference = String((workflowRequest as any).memo_reference || "").trim()
-    const normalizedMemoReference = persistedMemoReference || suppliedMemoReference
+    const persistedMemoReference = getSavedRegionalReference(workflowRequest)
     let isExplicitlyLinkedRegionalManager = false
     if (isRegionalManagerReviewer) {
       const { data: regionalManagerLink, error: regionalManagerLinkError } = await admin
@@ -160,7 +156,16 @@ export async function POST(request: NextRequest) {
     const isAdminApproval = isAdmin
     const isRegionalRequest = action === "forward_to_regional_manager"
       || String(workflowRequest.workflow_route || "").toLowerCase() === "regional"
-    if (isRegionalManagerReviewer && isRegionalRequest && isAnnualLeave(String(workflowRequest.leave_type_key || "")) && !normalizedMemoReference) {
+    const suppliedSavedReference = getSavedRegionalReference({ memo_reference: suppliedMemoReference })
+    const normalizedMemoReference = isRegionalForward
+      ? (suppliedSavedReference || persistedMemoReference)
+      : isRegionalRequest
+        ? persistedMemoReference
+        : (persistedMemoReference || suppliedSavedReference)
+    if (isRegionalForward && !normalizedMemoReference) {
+      return NextResponse.json({ error: "The Regional HR Office reference number is required before forwarding this regional leave request to the Regional Manager." }, { status: 400 })
+    }
+    if ((isRegionalManagerReviewer || isAdmin) && isRegionalRequest && decision === "approved" && isAnnualLeave(String(workflowRequest.leave_type_key || "")) && !normalizedMemoReference) {
       return NextResponse.json({ error: "The Regional HR reference number is required before final Regional Manager approval." }, { status: 400 })
     }
     if (isRegionalManagerAdjustedApproval && (!isRegionalManagerReviewer || !isRegionalRequest)) {
