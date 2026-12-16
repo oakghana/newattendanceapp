@@ -843,7 +843,9 @@ export async function GET(
     const usableDraftBody = leaveTypeKey === "annual" && !regionalManagerMemoDraft ? "" : safeDraftBody
 
     // Subject (use memo_draft_subject override if present, else per-type heading)
-    const memoYear = leaveTypeKey === "annual" ? String(new Date().getFullYear() + 1) : String(lr.leave_year_period || "").split("/")[0]
+    const memoYear = leaveTypeKey === "annual"
+      ? String(effectiveStart || "").slice(0, 4) || String(new Date().getFullYear() + 1)
+      : String(lr.leave_year_period || "").split("/")[0]
     const subject = getMemoSubject(leaveTypeKey, memoYear, safeDraftSubject, regionalManagerMemoDraft)
 
     // Body paragraphs

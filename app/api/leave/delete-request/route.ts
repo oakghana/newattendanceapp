@@ -103,7 +103,12 @@ export async function DELETE(request: NextRequest) {
       .or('is_archived.is.null,is_archived.eq.false')
       .is('hr_approved_at', null)
       .is('regional_manager_approved_at', null)
+      .is('memo_generated_at', null)
+      .is('memo_token', null)
     updateQuery = leaveRequest.status == null ? updateQuery.is('status', null) : updateQuery.eq('status', leaveRequest.status)
+    updateQuery = leaveRequest.memo_generated == null
+      ? updateQuery.is('memo_generated', null)
+      : updateQuery.eq('memo_generated', false)
     const { data: archivedRequest, error: archiveError } = await updateQuery.select('id').maybeSingle()
     if (archiveError) {
       return NextResponse.json({ error: 'Could not remove the leave request from active records.' }, { status: 500 })

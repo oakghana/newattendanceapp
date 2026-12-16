@@ -467,7 +467,9 @@ function buildMemoTemplateData(req: any): Record<string, string> {
     approved_months_text: `${approvedMonths} (${approvedMonths}) month${approvedMonths === 1 ? "" : "s"}`,
     return_to_work_date: returnDateIso ? fmtLongDate(returnDateIso) : "—",
     return_to_work_date_formal: returnDateIso ? fmtFormalDateWithWeekday(returnDateIso) : "—",
-    leave_year_period: req.leave_type_key === "annual" ? String(new Date().getFullYear() + 1) : String(req.leave_year_period || getActiveLeaveYearPeriod()).split("/")[0],
+    leave_year_period: req.leave_type_key === "annual"
+      ? String(req.adjusted_start_date || req.preferred_start_date || "").slice(0, 4) || String(new Date().getFullYear() + 1)
+      : String(req.leave_year_period || getActiveLeaveYearPeriod()).split("/")[0],
     outstanding_leave_days: String(outstandingLeaveDays),
     travelling_days_balance_sentence: travellingDays > 0 ? ` plus ${travellingDays} travelling day(s)` : "",
     staff_name: String(req.staff_name || ""),
@@ -3209,9 +3211,16 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       breakdown.outstandingDays > 0 ? `${breakdown.outstandingDays} outstanding day(s) added to entitlement` : "",
     ].filter(Boolean).join("; ") || "No day adjustment applied"
     const savedTable = request.adjustment_breakdown?.regional_manager_memo_table
-    const useSavedTable = Boolean(savedTable) && isRegionalManagerMemoTableSourceCurrent(request)
-    const tableEntitledDays = useSavedTable ? Number(savedTable.entitled_days) : defaultEntitledDays
-    const tableGrantedDays = useSavedTable ? Number(savedTable.granted_days) : breakdown.grantedDays
+    const savedTableEntitledDays = Number(savedTable?.entitled_days)
+    const savedTableGrantedDays = Number(savedTable?.granted_days)
+    const useSavedTable = Boolean(savedTable)
+      && isRegionalManagerMemoTableSourceCurrent(request)
+      && String(savedTable.start_date || "") === effectiveStart
+      && Boolean(savedTable.end_date)
+      && Number.isInteger(savedTableEntitledDays) && savedTableEntitledDays >= 0 && savedTableEntitledDays <= 365
+      && Number.isInteger(savedTableGrantedDays) && savedTableGrantedDays >= 1 && savedTableGrantedDays <= 365
+    const tableEntitledDays = useSavedTable ? savedTableEntitledDays : defaultEntitledDays
+    const tableGrantedDays = useSavedTable ? savedTableGrantedDays : breakdown.grantedDays
     const tableStartDate = String(useSavedTable ? savedTable.start_date || effectiveStart : effectiveStart)
     const tableDateCalculation = tableStartDate
       ? calculateAnnualLeaveMemoDates({
@@ -3240,7 +3249,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       memo_preview_remarks: remarks,
       memo_preview_return_date: previewResume,
     }
-    const annualYear = String(new Date().getFullYear())
+    const annualYear = String(tableStartDate).match(/^\d{4}/)?.[0] || String(new Date().getFullYear() + 1)
     const defaultMemo = {
       subject: `ANNUAL LEAVE ADVICE FOR ${annualYear}`,
       body: [
@@ -3257,7 +3266,9 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
     const containsInterimWorkflowText = /leave request received|workflow review|current stage\s*:/i.test(`${savedSubject}\n${savedBody}`)
     const useSavedDraft = isManagerDraft && !containsInterimWorkflowText
     const original = {
-      subject: useSavedDraft && savedSubject ? savedSubject : defaultMemo.subject,
+      subject: useSavedDraft && savedSubject
+        ? savedSubject.replace(/(annual leave advice for\s+)\d{4}/i, `$1${annualYear}`)
+        : defaultMemo.subject,
       body: useSavedDraft && savedBody ? savedBody : defaultMemo.body,
       cc: getAdditionalLeaveMemoCc(useSavedDraft ? request.memo_draft_cc || defaultMemo.cc : defaultMemo.cc),
     }
@@ -3270,7 +3281,8 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       end: previewEnd,
       days: tableGrantedDays,
     })
-    const completeMemoBody = ensureAnnualLeavePeriodSentence(synchronizedBody, tableStartDate, previewEnd)
+    const annualYearBody = synchronizedBody.replace(/(respect of the year January to December\s+)\d{4}/i, `$1${annualYear}`)
+    const completeMemoBody = ensureAnnualLeavePeriodSentence(annualYearBody, tableStartDate, previewEnd)
 
     setRegionalManagerMemoTable({
       entitledDays: String(tableEntitledDays),
@@ -4811,7 +4823,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                   const approvedDays = Number(regionalManagerMemoTable.grantedDays || memoRequest.memo_preview_days || memoRequest.adjusted_days || memoRequest.requested_days || 0)
                   const entitledDays = Number(regionalManagerMemoTable.entitledDays || memoRequest.entitlement_days || memoRequest.annual_leave_days || approvedDays)
                   const entitledLabel = `${entitledDays} day(s)`
-                  const memoRemarks = String(regionalManagerMemoTable.remarks || memoRequest.memo_preview_remarks || memoRequest.adjustment_reason || "No day adjustment applied")
+                  const memoRemarks = regionalManagerMemoTable.remarks.trim() || "No day adjustment applied"
                   const reference = getSavedRegionalReference(memoRequest)
                   const approvalOpensOn = getRegionalManagerApprovalOpensOn(memoRequest)
                   const approvalWindowOpen = isRegionalManagerApprovalWindowOpen(memoRequest)

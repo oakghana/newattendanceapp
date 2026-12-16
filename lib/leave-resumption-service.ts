@@ -429,9 +429,9 @@ export function getResumptionEscalationLevel(
   daysOverdue: number,
   currentStatus: LeaveResumptionRecord['status']
 ): 'warning' | 'letter' | 'memo' | null {
-  if (daysOverdue >= 10 && !['memo_sent'].includes(currentStatus)) return 'memo'
-  if (daysOverdue >= 5 && !['warning_sent', 'memo_sent'].includes(currentStatus)) return 'warning'
-  return null
+  if (daysOverdue >= 10 && currentStatus !== 'memo_sent') return 'memo'
+  if (daysOverdue >= 5 && !['letter_sent', 'memo_sent'].includes(currentStatus)) return 'letter'
+  if (daysOverdue >= 2 && !['warning_sent', 'letter_sent', 'memo_sent'].includes(currentStatus)) return 'warning'
   return null
 }
 

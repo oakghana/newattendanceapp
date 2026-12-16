@@ -202,7 +202,7 @@ export async function GET(request: NextRequest) {
 
     // Fetch all HOD reviewers for these requests
     const requestIds = (requests || []).map((r: any) => r.id).filter(Boolean)
-    let hodReviewersMap: Record<string, string[]> = {}
+    const hodReviewersMap: Record<string, string[]> = {}
     if (requestIds.length > 0) {
       const { data: reviewRows } = await admin
         .from("leave_plan_reviews")
@@ -229,7 +229,7 @@ export async function GET(request: NextRequest) {
     // Fetch resumption confirmation data from leave_resumption_notifications
     // Match by user_id + leave_end_date to link to leave_plan_requests
     const userIds = [...new Set((requests || []).map((r: any) => r.user_id).filter(Boolean))]
-    let resumptionMap: Record<string, { staffConfirmed: boolean; hodConfirmed: boolean }> = {}
+    const resumptionMap: Record<string, { staffConfirmed: boolean; hodConfirmed: boolean }> = {}
     if (userIds.length > 0) {
       const { data: resumptions } = await admin
         .from("leave_resumption_notifications")
@@ -248,7 +248,7 @@ export async function GET(request: NextRequest) {
 
     // Fetch existing resumption memos by staff_user_id + leave_end_date
     // (only needed for rows where both confirmations exist)
-    let memoMap: Record<string, string> = {} // key: userId::endDate -> memoId
+    const memoMap: Record<string, string> = {} // key: userId::endDate -> memoId
     if (userIds.length > 0) {
       const { data: memos } = await admin
         .from("leave_resumption_memos")

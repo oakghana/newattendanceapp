@@ -1055,10 +1055,12 @@ export async function GET(request: NextRequest) {
       // Fetch staff leave history so HR office can review prior leave taken
       const requestUserIds = Array.from(new Set((requests || []).map((r: any) => String(r.user_id || r.user?.id || "")).filter(Boolean)))
       let staffHistoryByUser: Record<string, any[]> = {}
-      try {
-        staffHistoryByUser = await fetchStaffLeaveHistory(admin, requestUserIds)
-      } catch (historyError) {
-        console.error("[v0] Leave planning staff history unavailable; continuing without history", historyError)
+      if (!isAdmin) {
+        try {
+          staffHistoryByUser = await fetchStaffLeaveHistory(admin, requestUserIds)
+        } catch (historyError) {
+          console.error("[v0] Leave planning staff history unavailable; continuing without history", historyError)
+        }
       }
 
       // Fetch outstanding leave balances for all staff with pending requests

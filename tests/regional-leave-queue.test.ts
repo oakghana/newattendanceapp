@@ -7,6 +7,7 @@ import {
   isRegionalManagerApprovalStageOpen,
   isRegionalManagerApprovalWindowOpen,
   getRegionalManagerApprovalOpensOn,
+  isRegionalManagerMemoTableSourceCurrent,
   isRegionalManagerForwardedRequest,
 } from "../lib/regional-leave-queue"
 
@@ -164,6 +165,42 @@ describe("regional annual leave queue stages", () => {
     expect(isRegionalManagerApprovalWindowOpen(request, today)).toBe(true)
     expect(isRegionalManagerApprovalWindowOpen(laterRequest, today)).toBe(false)
     expect(getRegionalManagerApprovalOpensOn(laterRequest)).toBe("2027-01-29")
+  })
+
+  it("ignores an obsolete memo table window after Regional HR changes the dates", () => {
+    const today = new Date(2026, 11, 16)
+    const request = {
+      leave_type_key: "annual",
+      workflow_route: "regional",
+      status: "pending_regional_manager_approval",
+      adjusted_start_date: "2027-03-29",
+      adjusted_end_date: "2027-05-21",
+      adjustment_breakdown: {
+        regional_manager_memo_table: {
+          start_date: "2027-01-29",
+          end_date: "2027-03-17",
+          source_start_date: "2027-01-29",
+          source_end_date: "2027-03-17",
+        },
+      },
+    }
+
+    expect(isRegionalManagerMemoTableSourceCurrent(request)).toBe(false)
+    expect(isRegionalManagerApprovalWindowOpen(request, today)).toBe(false)
+  })
+
+  it("supports manager notification rows with legacy leave date fields", () => {
+    const today = new Date(2026, 11, 16)
+    expect(isRegionalManagerApprovalWindowOpen({
+      workflow_route: "regional",
+      leave_type: "Annual",
+      start_date: "2027-01-29",
+    }, today)).toBe(true)
+    expect(isRegionalManagerApprovalWindowOpen({
+      workflow_route: "regional",
+      leave_type: "Annual",
+      start_date: "2027-03-29",
+    }, today)).toBe(false)
   })
 
   it("keeps past or invalid annual start dates outside the approval window", () => {
