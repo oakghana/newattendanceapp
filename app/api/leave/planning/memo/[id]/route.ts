@@ -114,6 +114,21 @@ function renderMemoTemplate(template: string, data: Record<string, any>) {
   return rendered.replace(/[ \t]+\n/g, "\n").trim()
 }
 
+function syncAnnualMemoDraftDates(body: string, data: Record<string, any>) {
+  const dateToken = String.raw`(?:\d{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]+\s*,?\s+\d{4}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4})`
+  let synchronized = String(body || "")
+  synchronized = synchronized.replace(
+    new RegExp(`(with effect from\\s+)${dateToken}(\\s+to\\s+)${dateToken}`, "i"),
+    `$1${String(data.leave_start_date || "")}$2${String(data.leave_end_date || "")}`,
+  )
+  synchronized = synchronized.replace(
+    new RegExp(`(resume\\s+(?:duty\\s+)?on\\s+)${dateToken}`, "i"),
+    `$1${String(data.return_to_work_date || "")}`,
+  )
+  synchronized = synchronized.replace(/(covers\s+)\d+(?=\s+working day\(s\))/i, `$1${String(data.approved_days || "0")}`)
+  return synchronized
+}
+
 function leaveReferenceCode(leaveTypeKey: string) {
   const map: Record<string, string> = {
     annual: "AL",
@@ -798,7 +813,10 @@ export async function GET(
       submitted_date: fmtFormalDate(lr.submitted_at || lr.created_at),
       return_to_work_date: fmtFormalDateWithWeekday(returnDateIso),
     }
-    const draftBody = renderMemoTemplate(safeDraftBody, templateData)
+    const renderedDraftBody = renderMemoTemplate(safeDraftBody, templateData)
+    const draftBody = leaveTypeKey === "annual"
+      ? syncAnnualMemoDraftDates(renderedDraftBody, templateData)
+      : renderedDraftBody
 
     let paragraphs: string[]
     let closingLine: string
@@ -806,10 +824,16 @@ export async function GET(
     let tableEntitlement = 0
     let tableTravellingDays = 0
 
-    // Annual leave ALWAYS uses the official COCOBOD table format (Entitled/Granted/From/To/Remarks).
-    // Ignore any stored plain-paragraph memo_draft_body (e.g. from the generic
-    // "Leave Period:/Approved Days:" template) so the format never regresses for annual leave.
-    if (leaveTypeKey !== "annual" && draftBody) {
+    if (leaveTypeKey === "annual") {
+      const built = buildBuiltinBody(lr, effectiveStart, adjustedEffectiveEnd, isCalendarLeave ? calendarEffectiveDays : effectiveDays, returnDateIso, holidayDatesForMemo)
+      paragraphs = draftBody
+        ? draftBody.split(/\n{2,}/).map((paragraph) => paragraph.trim()).filter(Boolean)
+        : built.paragraphs
+      closingLine = draftBody ? "" : built.closing
+      useTable = built.useTable
+      tableEntitlement = built.tableEntitlement ?? 0
+      tableTravellingDays = built.tableTravellingDays ?? 0
+    } else if (draftBody) {
       paragraphs = draftBody
         .split(/\n{2,}/)
         .map((paragraph) => paragraph.trim())
@@ -818,13 +842,10 @@ export async function GET(
       useTable = false
     } else {
       const built = buildBuiltinBody(lr, effectiveStart, adjustedEffectiveEnd, isCalendarLeave ? calendarEffectiveDays : effectiveDays, returnDateIso, holidayDatesForMemo)
-      paragraphs          = built.paragraphs
-      closingLine         = built.closing
-      // HARD SAFETY GUARD: table format is EXCLUSIVELY for annual leave.
-      // Even if buildBuiltinBody returns useTable=true for another type, we override it.
-      useTable            = leaveTypeKey === "annual" ? built.useTable : false
-      tableEntitlement    = built.tableEntitlement    ?? 0
-      tableTravellingDays = built.tableTravellingDays ?? 0
+      paragraphs = built.paragraphs
+      closingLine = built.closing
+      // The official leave-period table is exclusively for annual leave.
+      useTable = false
     }
 
     // ─── Generate PDF ────────────────────────────────────────────────

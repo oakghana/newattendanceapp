@@ -83,6 +83,8 @@ import {
   Users,
   LayoutList,
   Info,
+  FileText,
+  Save,
 } from "lucide-react"
 
 const ANNUAL_START_MONTH_OPTIONS = [
@@ -1358,6 +1360,12 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
   const [regionalManagerDisapprovalReview, setRegionalManagerDisapprovalReview] = useState<any>(null)
   const [regionalManagerDisapprovalReason, setRegionalManagerDisapprovalReason] = useState("")
   const [regionalManagerDisapprovalSubmitting, setRegionalManagerDisapprovalSubmitting] = useState(false)
+  const [regionalManagerMemoReview, setRegionalManagerMemoReview] = useState<any>(null)
+  const [regionalManagerMemoBase, setRegionalManagerMemoBase] = useState({ subject: "", body: "", cc: "" })
+  const [regionalManagerMemoSubject, setRegionalManagerMemoSubject] = useState("")
+  const [regionalManagerMemoBody, setRegionalManagerMemoBody] = useState("")
+  const [regionalManagerMemoCc, setRegionalManagerMemoCc] = useState("")
+  const [regionalManagerMemoSaving, setRegionalManagerMemoSaving] = useState(false)
   const [missingReferenceReturnIds, setMissingReferenceReturnIds] = useState<string[]>([])
   const [missingReferenceReturnReason, setMissingReferenceReturnReason] = useState("")
   const [missingReferenceReturnSubmitting, setMissingReferenceReturnSubmitting] = useState(false)
@@ -3083,6 +3091,95 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
     }
   }
 
+  const openRegionalManagerMemoReview = (review: any) => {
+    const request = review?.leave_plan_request
+    if (!request) return
+    const effectiveStart = String(request.adjusted_start_date || request.preferred_start_date || "")
+    const effectiveEnd = String(request.adjusted_end_date || request.preferred_end_date || "")
+    const effectiveDays = Number(request.adjusted_days ?? request.requested_days ?? 0)
+    const template = buildMemoTemplate({
+      ...request,
+      adjusted_start_date: effectiveStart,
+      adjusted_end_date: effectiveEnd,
+      adjusted_days: effectiveDays,
+      requested_days: effectiveDays,
+    })
+    const original = {
+      subject: String(request.memo_draft_subject || template.subject || "ANNUAL LEAVE ADVICE"),
+      body: String(request.memo_draft_body || template.body || ""),
+      cc: getAdditionalLeaveMemoCc(request.memo_draft_cc || template.cc || ""),
+    }
+    const synchronizedBody = syncMemoLeaveDates(original.body, {
+      start: effectiveStart,
+      end: effectiveEnd,
+      days: effectiveDays,
+    }, {
+      start: effectiveStart,
+      end: effectiveEnd,
+      days: effectiveDays,
+    })
+
+    setRegionalManagerMemoReview(review)
+    setRegionalManagerMemoBase(original)
+    setRegionalManagerMemoSubject(original.subject)
+    setRegionalManagerMemoBody(synchronizedBody)
+    setRegionalManagerMemoCc(original.cc)
+  }
+
+  const saveRegionalManagerMemoDraft = async (): Promise<boolean> => {
+    const request = regionalManagerMemoReview?.leave_plan_request
+    const memoSubject = regionalManagerMemoSubject.trim()
+    const memoBody = regionalManagerMemoBody.trim()
+    const memoCc = buildLeaveMemoCc(regionalManagerMemoCc)
+    if (!request?.id) return false
+    if (!memoSubject || !memoBody) {
+      toast({ title: "Memo details required", description: "Enter a subject and memo body before saving the draft.", variant: "destructive" })
+      return false
+    }
+
+    setRegionalManagerMemoSaving(true)
+    try {
+      const response = await fetch("/api/leave/planning/memo-draft", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          leave_plan_request_id: request.id,
+          memo_draft_subject: memoSubject,
+          memo_draft_body: memoBody,
+          memo_draft_cc: memoCc,
+        }),
+      })
+      const result = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(result.error || "Could not save the memo draft.")
+
+      const savedMemo = { subject: memoSubject, body: memoBody, cc: getAdditionalLeaveMemoCc(memoCc) }
+      setRegionalManagerMemoBase(savedMemo)
+      setRegionalManagerMemoSubject(savedMemo.subject)
+      setRegionalManagerMemoBody(savedMemo.body)
+      setRegionalManagerMemoCc(savedMemo.cc)
+      setRegionalManagerMemoReview((current: any) => current?.leave_plan_request
+        ? {
+            ...current,
+            leave_plan_request: {
+              ...current.leave_plan_request,
+              memo_draft_subject: memoSubject,
+              memo_draft_body: memoBody,
+              memo_draft_cc: memoCc,
+              memo_draft_last_edited_at: result.savedAt || new Date().toISOString(),
+            },
+          }
+        : current)
+      toast({ title: "Memo draft saved", description: "The draft is saved without approving or signing the leave." })
+      await loadData()
+      return true
+    } catch (error) {
+      toast({ title: "Could not save memo draft", description: error instanceof Error ? error.message : "Please try again.", variant: "destructive" })
+      return false
+    } finally {
+      setRegionalManagerMemoSaving(false)
+    }
+  }
+
   const saveDistrictDates = async (requestId: string) => {
     const start = districtStart[requestId]
     const end = districtEnd[requestId]
@@ -4334,6 +4431,17 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                             />
                             <p className="text-[10px] text-amber-800">This value must be saved by Regional HR before forwarding. Managers cannot substitute their own reference; ask HR to complete it if blank.</p>
                           </div>
+                        )}
+                        {isRegionalAnnualManagerRequest && getSavedRegionalReference(req) && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="mb-4 border-blue-300 text-blue-800 hover:bg-blue-50"
+                            onClick={() => openRegionalManagerMemoReview(review)}
+                          >
+                            <FileText className="mr-1.5 h-4 w-4" /> Preview / edit memo
+                            {req.memo_draft_last_edited_at && <span className="ml-1 text-[10px] text-emerald-700">Draft saved</span>}
+                          </Button>
                         )}
                         <StaffHistoryPanel
                           history={staffHistoryByUser[String(req.user?.id || "")] || []}
