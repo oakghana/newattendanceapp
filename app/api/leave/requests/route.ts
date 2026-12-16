@@ -27,9 +27,6 @@ export async function GET(request: NextRequest) {
     if (requestedUserId && requestedUserId !== user.id && !canViewAll) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 })
     }
-    if (!requestedUserId && !canViewAll) {
-      // Staff may use this endpoint for their own history only.
-    }
     const userId = requestedUserId || (canViewAll ? null : user.id)
     const status = searchParams.get("status")
     const rawSearch = String(searchParams.get("search") || "").trim()
