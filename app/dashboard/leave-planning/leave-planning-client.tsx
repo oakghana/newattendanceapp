@@ -1346,6 +1346,9 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
   const [regionalForwardedSearch, setRegionalForwardedSearch] = useState("")
   const [regionalForwardedPage, setRegionalForwardedPage] = useState(1)
   const [regionalForwardedEditingId, setRegionalForwardedEditingId] = useState<string | null>(null)
+  const [regionalReferenceEditingId, setRegionalReferenceEditingId] = useState<string | null>(null)
+  const [regionalReferenceValue, setRegionalReferenceValue] = useState("")
+  const [regionalReferenceReason, setRegionalReferenceReason] = useState("")
   const [hrOfficeControlsExpanded, setHrOfficeControlsExpanded] = useState(false)
   const [allRequestsSearch, setAllRequestsSearch] = useState("")
   const [allRequestsStatusFilter, setAllRequestsStatusFilter] = useState("all")
@@ -2107,7 +2110,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
     setNewLeaveTypeDays("")
   }, [leaveTypes, newLeaveTypeDays, newLeaveTypeKey, newLeaveTypeLabel, saveLeaveTypePolicy, toast])
 
-  // ���── Holiday CRUD Functions ───────����────���────────������───────────────────
+  // ���── Holiday CRUD Functions ───────����────���────────������───────────��───────
   const [holidayDrafts, setHolidayDrafts] = useState<Record<string, { date: string; name: string }>>({})
   const [newHolidayDate, setNewHolidayDate] = useState("")
   const [newHolidayName, setNewHolidayName] = useState("")
@@ -2600,7 +2603,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       if (regionalForwardedMonthFilter !== "all" && startDate.slice(5, 7) !== regionalForwardedMonthFilter) return false
       if (!search) return true
       const user = request?.user || {}
-      const haystack = [fmtName(user), user.employee_id, request.leave_type_key, getStatusLabel(String(request.status || ""))]
+      const haystack = [fmtName(user), user.employee_id, request.leave_type_key, request.memo_reference, getStatusLabel(String(request.status || ""))]
         .map((value) => String(value || "").toLowerCase())
       return haystack.some((value) => value.includes(search))
     }).sort((left: any, right: any) => {
@@ -2855,7 +2858,8 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
         const empId = String(r?.user?.employee_id || "").toLowerCase()
         const lt = String(r?.leave_type_key || "").replace(/_/g, " ").toLowerCase()
         const st = String(r?.status || "").replace(/_/g, " ").toLowerCase()
-        return name.includes(search) || empId.includes(search) || lt.includes(search) || st.includes(search)
+        const reference = String(r?.memo_reference || r?.reference_number || "").toLowerCase()
+        return name.includes(search) || empId.includes(search) || lt.includes(search) || st.includes(search) || reference.includes(search)
       })
     }
     if (allRequestsLocationFilter !== "all") {
@@ -3531,6 +3535,48 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       await loadData()
     } catch (error) {
       toast({ title: "Date update failed", description: error instanceof Error ? error.message : "Could not save the adjusted dates.", variant: "destructive" })
+    } finally {
+      setOfficeSubmitting(null)
+    }
+  }
+
+  const saveForwardedRegionalReference = async (requestId: string) => {
+    const request = regionalForwardedRequests.find((row: any) => String(row.id) === requestId)
+    const memoReference = getSavedRegionalReference({ memo_reference: regionalReferenceValue })
+    const reason = regionalReferenceReason.trim()
+    if (!isRegionalHr || !request || !isRegionalManagerForwardedRequest(request) || isRegionalManagerApprovalFinalized(request)) {
+      toast({ title: "This request is no longer awaiting Regional Manager approval.", variant: "destructive" })
+      return
+    }
+    if (!memoReference) {
+      toast({ title: "Official reference required", description: "Enter a valid Regional HR memo reference.", variant: "destructive" })
+      return
+    }
+    if (reason.length < 5) {
+      toast({ title: "Correction reason required", description: "Explain the reference correction in at least 5 characters.", variant: "destructive" })
+      return
+    }
+
+    setOfficeSubmitting(requestId)
+    try {
+      const response = await fetch("/api/leave/regional-reference", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ leave_plan_request_id: requestId, memo_reference: memoReference, reason }),
+      })
+      const result = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(result.error || "Could not correct the official memo reference.")
+      toast({
+        title: result.changed === false ? "Reference unchanged" : "Official memo reference corrected",
+        description: result.changed === false
+          ? "The saved reference is already current."
+          : "The updated reference is now shared by Regional HR, manager review, and the memo download.",
+      })
+      setRegionalReferenceEditingId(null)
+      setRegionalReferenceReason("")
+      await loadData()
+    } catch (error) {
+      toast({ title: "Reference correction failed", description: error instanceof Error ? error.message : "Please try again.", variant: "destructive" })
     } finally {
       setOfficeSubmitting(null)
     }
@@ -4681,7 +4727,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                               placeholder="Awaiting Regional HR reference"
                               className="h-9 bg-white font-mono text-sm read-only:bg-muted/60"
                             />
-                            <p className="text-[10px] text-amber-800">This value must be saved by Regional HR before forwarding. Managers cannot substitute their own reference; ask HR to complete it if blank.</p>
+                            <p className="text-[10px] text-amber-800">Regional HR can correct this in Leave Office → Forwarded to Manager. Saving updates the shared reference used by review and memo views; managers cannot change it.</p>
                           </div>
                         )}
                         {isRegionalAnnualManagerRequest && getSavedRegionalReference(req) && (
@@ -6553,6 +6599,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                                               setRegionalForwardedEditingId(null)
                                               return
                                             }
+                                            setRegionalReferenceEditingId(null)
                                             setRegionalForwardedEditingId(String(request.id))
                                             setOfficeAdjStart((current) => ({ ...current, [request.id]: String(request.adjusted_start_date || request.preferred_start_date || "") }))
                                             setOfficeAdjEnd((current) => ({ ...current, [request.id]: String(request.adjusted_end_date || request.preferred_end_date || "") }))
@@ -6560,7 +6607,25 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                                             setOfficeReason((current) => ({ ...current, [request.id]: "" }))
                                           }}
                                         >
-                                          {isEditingForwardedRequest ? "Cancel edit" : "Edit dates / reference"}
+                                          {isEditingForwardedRequest ? "Cancel edit" : "Edit dates"}
+                                        </Button>
+                                      )}
+                                      {isRegionalHr && isUnapprovedManagerRequest && (
+                                        <Button
+                                          size="sm"
+                                          variant="outline"
+                                          onClick={() => {
+                                            if (regionalReferenceEditingId === String(request.id)) {
+                                              setRegionalReferenceEditingId(null)
+                                              return
+                                            }
+                                            setRegionalForwardedEditingId(null)
+                                            setRegionalReferenceEditingId(String(request.id))
+                                            setRegionalReferenceValue(getSavedRegionalReference(request))
+                                            setRegionalReferenceReason("")
+                                          }}
+                                        >
+                                          {regionalReferenceEditingId === String(request.id) ? "Cancel correction" : "Correct memo reference"}
                                         </Button>
                                       )}
                                     </div>
@@ -6586,6 +6651,24 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                                       <div className="flex justify-end sm:col-span-2">
                                         <Button size="sm" disabled={officeSubmitting === String(request.id)} onClick={() => saveForwardedRegionalChanges(String(request.id))}>
                                           {officeSubmitting === String(request.id) ? "Saving…" : "Save forwarded changes"}
+                                        </Button>
+                                      </div>
+                                    </div>
+                                  )}
+                                  {regionalReferenceEditingId === String(request.id) && isRegionalHr && isUnapprovedManagerRequest && (
+                                    <div className="grid gap-3 rounded-lg border border-amber-200 bg-amber-50/50 p-3">
+                                      <p className="text-sm font-semibold text-amber-950">Correct official memo reference</p>
+                                      <div className="space-y-1">
+                                        <Label htmlFor={`correct-reference-${request.id}`}>Official Regional HR reference</Label>
+                                        <Input id={`correct-reference-${request.id}`} value={regionalReferenceValue} onChange={(event) => setRegionalReferenceValue(event.target.value)} maxLength={200} placeholder="Enter the corrected reference" />
+                                      </div>
+                                      <div className="space-y-1">
+                                        <Label htmlFor={`correct-reference-reason-${request.id}`}>Correction reason</Label>
+                                        <Textarea id={`correct-reference-reason-${request.id}`} value={regionalReferenceReason} onChange={(event) => setRegionalReferenceReason(event.target.value)} maxLength={1000} rows={2} placeholder="Explain why the reference is being corrected" />
+                                      </div>
+                                      <div className="flex justify-end">
+                                        <Button size="sm" disabled={officeSubmitting === String(request.id) || !getSavedRegionalReference({ memo_reference: regionalReferenceValue }) || regionalReferenceReason.trim().length < 5} onClick={() => void saveForwardedRegionalReference(String(request.id))}>
+                                          {officeSubmitting === String(request.id) ? "Saving…" : "Save reference correction"}
                                         </Button>
                                       </div>
                                     </div>
