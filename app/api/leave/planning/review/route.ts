@@ -140,11 +140,14 @@ export async function POST(request: NextRequest) {
     // not authoritative and older review cards do not include workflow_route.
     const { data: workflowRequest, error: workflowRequestError } = await admin
       .from("leave_plan_requests")
-      .select("user_id, workflow_route, workflow_stage, leave_type_key, memo_reference, status, hod_decision, preferred_start_date, adjusted_start_date, adjusted_end_date, staff_category, user_profiles:user_id(role, staff_category, position)")
+      .select("user_id, workflow_route, workflow_stage, leave_type_key, memo_reference, status, is_archived, hod_decision, preferred_start_date, adjusted_start_date, adjusted_end_date, staff_category, user_profiles:user_id(role, staff_category, position)")
       .eq("id", leave_plan_request_id)
       .maybeSingle()
     if (workflowRequestError && isSchemaIssue(workflowRequestError)) return schemaIssueResponse(workflowRequestError)
     if (workflowRequestError || !workflowRequest) return NextResponse.json({ error: "Leave request not found." }, { status: 404 })
+    if ((workflowRequest as any).is_archived) {
+      return NextResponse.json({ error: "This request was removed from active leave records and cannot be reviewed." }, { status: 409 })
+    }
 
     const persistedMemoReference = getSavedRegionalReference(workflowRequest)
     let isExplicitlyLinkedRegionalManager = false
@@ -482,6 +485,9 @@ export async function POST(request: NextRequest) {
         workflow_stage: "pending_regional_manager_approval",
         hod_decision: null,
         regional_hr_office_user_id: user.id,
+        hr_office_reviewer_id: user.id,
+        hr_office_reviewer_name: `${String((profile as any).first_name || "").trim()} ${String((profile as any).last_name || "").trim()}`.trim() || "Regional HR Office",
+        hr_office_reviewed_at: new Date().toISOString(),
         regional_manager_user_id: regionalManagerReviewers[0]?.id || null,
       } : {}),
       ...(isRegionalManagerApprovalComplete ? { workflow_stage: requiresMdApproval ? "md_approval_pending" : "completed", memo_generated: true, memo_generated_at: new Date().toISOString(), hr_approver_id: user.id } : {}),
@@ -510,7 +516,7 @@ export async function POST(request: NextRequest) {
       "memo_generated", "memo_generated_at", "hr_approver_id", "hod_reviewer_id", "hod_reviewed_at",
       "hod_decision", "preferred_start_date", "preferred_end_date", "requested_days", "adjusted_start_date", "adjusted_end_date", "adjusted_days",
       "hr_approver_name", "hr_signature_data_url", "hr_approved_at", "hr_approval_note",
-      "regional_hr_office_user_id", "regional_manager_user_id",
+      "regional_hr_office_user_id", "hr_office_reviewer_id", "hr_office_reviewer_name", "hr_office_reviewed_at", "regional_manager_user_id",
       "regional_manager_id", "regional_manager_name", "regional_manager_signature_data_url", "regional_manager_signature_text", "regional_manager_approved_at", "regional_manager_approval_note",
     ])
     for (const key of Object.keys(requestUpdatePayload)) {

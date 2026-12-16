@@ -1,24 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { createAdminClient, createClient } from '@/lib/supabase/server'
 import { normalizeAppRole } from '@/lib/role-capabilities'
 
-function getAdmin() {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY
-
-  if (!url || !serviceRoleKey) {
-    throw new Error('Supabase environment variables are not configured')
-  }
-
-  return createClient(url, serviceRoleKey)
-}
+const REQUEST_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
 /**
  * DELETE /api/leave/delete-request
  * 
- * Safely deletes a specific leave request from the database.
- * Only authorized users can delete leave requests.
- * Deletes related data in proper order to avoid foreign key violations.
+ * Removes a specific unapproved leave request from active views while retaining an audit record.
+ * Only administrators may remove requests; finalized or value-bearing requests are protected.
  */
 export async function DELETE(request: NextRequest) {
   try {
@@ -26,43 +16,48 @@ export async function DELETE(request: NextRequest) {
     const { searchParams } = new URL(request.url)
     const leaveRequestId = searchParams.get('id')
 
-    if (!leaveRequestId) {
+    if (!leaveRequestId || !REQUEST_ID_PATTERN.test(leaveRequestId)) {
       return NextResponse.json(
-        { error: 'Leave request ID is required' },
+        { error: 'A valid leave request ID is required' },
         { status: 400 }
       )
     }
 
+    const body = await request.json().catch(() => ({}))
+    const suppliedReason = String(body?.reason || '').trim()
+    const reason = suppliedReason || 'Administrator removed a pending request from All Requests.'
+    if (reason.length > 1000 || (suppliedReason && suppliedReason.length < 10)) {
+      return NextResponse.json({ error: 'Provide a deletion reason of 10 to 1,000 characters.' }, { status: 400 })
+    }
+
     // Authenticate from the Supabase session cookie and authorize administrators only.
     const supabase = await createClient()
+    const admin = await createAdminClient()
     const { data: { user }, error: authError } = await supabase.auth.getUser()
 
     if (authError || !user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    const { data: profile } = await getAdmin()
+    const { data: profile, error: profileError } = await admin
       .from('user_profiles')
       .select('role')
       .eq('id', user.id)
-      .single()
+      .maybeSingle()
 
-    if (!profile || normalizeAppRole(profile.role) !== 'admin') {
+    if (profileError || !profile || normalizeAppRole(profile.role) !== 'admin') {
       return NextResponse.json(
         { error: 'Forbidden - only administrators can delete leave requests' },
         { status: 403 }
       )
     }
 
-    const admin = getAdmin()
-
     // All Requests and the staff request tab use leave_plan_requests.
-    // Load the active workflow row before removing its dependent records.
     const { data: leaveRequest, error: fetchError } = await admin
       .from('leave_plan_requests')
-      .select('*')
+      .select('id, user_id, status, leave_type_key, leave_year_period, workflow_route, workflow_stage, preferred_start_date, preferred_end_date, adjusted_start_date, adjusted_end_date, is_archived, hr_approved_at, regional_manager_approved_at, memo_generated, memo_generated_at, memo_token')
       .eq('id', leaveRequestId)
-      .single()
+      .maybeSingle()
 
     if (fetchError || !leaveRequest) {
       return NextResponse.json(
@@ -71,54 +66,79 @@ export async function DELETE(request: NextRequest) {
       )
     }
 
-    console.log(`[v0] Admin ${user.id} is deleting leave request ${leaveRequestId}`)
-
-    // Delete related records in dependency order
-    // 1. Delete from leave_balance_transactions (if any)
-    const dependentDeletes = [
-      ['leave_balance_transactions', 'leave_request_id'],
-      ['leave_status', 'leave_request_id'],
-      ['leave_payment_memos', 'leave_plan_request_id'],
-      ['leave_notifications', 'leave_request_id'],
-      ['leave_archive_log', 'leave_request_id'],
-      ['leave_plan_reviews', 'leave_plan_request_id'],
-      ['leave_plan_stagger_requests', 'leave_plan_request_id'],
-      ['leave_office_work_log', 'leave_plan_request_id'],
-      ['leave_resumption_notifications', 'leave_request_id'],
-      ['leave_recall_requests', 'leave_plan_request_id'],
-    ] as const
-
-    for (const [table, column] of dependentDeletes) {
-      const { error } = await admin.from(table).delete().eq(column, leaveRequestId)
-      if (error && !error.message.includes('does not exist')) {
-        console.error(`[v0] Failed deleting ${table} for ${leaveRequestId}:`, error)
-        return NextResponse.json({ error: `Failed to delete related leave data: ${error.message}` }, { status: 500 })
-      }
+    if (leaveRequest.is_archived) {
+      return NextResponse.json({ error: 'This request has already been removed from active leave records.' }, { status: 409 })
     }
 
-    const { error: deleteError } = await admin
+    const finalizedStatuses = new Set(['approved', 'hr_approved', 'regional_manager_approved', 'md_approved'])
+    if (
+      finalizedStatuses.has(String(leaveRequest.status || '').toLowerCase())
+      || Boolean(leaveRequest.hr_approved_at || leaveRequest.regional_manager_approved_at)
+      || Boolean(leaveRequest.memo_generated || leaveRequest.memo_generated_at || leaveRequest.memo_token)
+    ) {
+      return NextResponse.json({ error: 'Finalized leave and issued memos are protected. Only unapproved requests can be removed here.' }, { status: 409 })
+    }
+
+    const dependentChecks = await Promise.all([
+      admin.from('leave_balance_transactions').select('id', { count: 'exact', head: true }).eq('leave_request_id', leaveRequestId),
+      admin.from('leave_payment_memos').select('id', { count: 'exact', head: true }).eq('leave_plan_request_id', leaveRequestId),
+      admin.from('leave_resumption_notifications').select('id', { count: 'exact', head: true }).eq('leave_request_id', leaveRequestId),
+      admin.from('leave_plan_stagger_requests').select('id', { count: 'exact', head: true }).eq('leave_plan_request_id', leaveRequestId),
+      admin.from('leave_deferment_requests').select('id', { count: 'exact', head: true }).eq('leave_plan_request_id', leaveRequestId),
+      admin.from('leave_recall_requests').select('id', { count: 'exact', head: true }).eq('leave_plan_request_id', leaveRequestId),
+    ])
+    const dependencyError = dependentChecks.find((result) => result.error)?.error
+    if (dependencyError) {
+      return NextResponse.json({ error: 'Unable to verify whether this request has downstream records.' }, { status: 500 })
+    }
+    if (dependentChecks.some((result) => Number(result.count || 0) > 0)) {
+      return NextResponse.json({ error: 'This request has a balance, payment, resumption, deferment, recall, or stagger record and cannot be removed safely.' }, { status: 409 })
+    }
+
+    const archivedAt = new Date().toISOString()
+    let updateQuery: any = admin
       .from('leave_plan_requests')
-      .delete()
+      .update({ is_archived: true, archived_at: archivedAt, archived_by_id: user.id, archive_reason: reason, updated_at: archivedAt })
       .eq('id', leaveRequestId)
-
-    if (deleteError) {
-      console.error(`[v0] Error deleting leave request ${leaveRequestId}:`, deleteError)
-      return NextResponse.json(
-        { error: `Failed to delete leave request: ${deleteError.message}` },
-        { status: 500 }
-      )
+      .or('is_archived.is.null,is_archived.eq.false')
+      .is('hr_approved_at', null)
+      .is('regional_manager_approved_at', null)
+    updateQuery = leaveRequest.status == null ? updateQuery.is('status', null) : updateQuery.eq('status', leaveRequest.status)
+    const { data: archivedRequest, error: archiveError } = await updateQuery.select('id').maybeSingle()
+    if (archiveError) {
+      return NextResponse.json({ error: 'Could not remove the leave request from active records.' }, { status: 500 })
+    }
+    if (!archivedRequest) {
+      return NextResponse.json({ error: 'The request changed while you were removing it. Refresh and try again.' }, { status: 409 })
     }
 
-    console.log(`[v0] Successfully deleted leave request ${leaveRequestId} and related records`)
+    const { error: logError } = await admin.from('leave_archive_log').insert({
+      leave_request_id: leaveRequestId,
+      archived_by_id: user.id,
+      archive_action: 'admin_deleted',
+      reason,
+      archived_at: archivedAt,
+    })
+    if (logError) {
+      await admin.from('leave_plan_requests')
+        .update({ is_archived: false, archived_at: null, archived_by_id: null, archive_reason: null, updated_at: new Date().toISOString() })
+        .eq('id', leaveRequestId)
+        .eq('archived_by_id', user.id)
+        .eq('archived_at', archivedAt)
+      return NextResponse.json({ error: 'The request could not be removed because its audit record failed to save.' }, { status: 500 })
+    }
+
+    await admin.from('leave_notifications').delete().eq('leave_request_id', leaveRequestId)
 
     return NextResponse.json({
       success: true,
-      message: `Leave request ${leaveRequestId} has been permanently deleted`,
+      message: 'The pending leave request was removed from active records. The staff member may submit a replacement request.',
       deletedRequest: {
         id: leaveRequest.id,
-        staffName: leaveRequest.staff_name,
+        userId: leaveRequest.user_id,
         status: leaveRequest.status,
-        startDate: leaveRequest.preferred_start_date,
+        startDate: leaveRequest.adjusted_start_date || leaveRequest.preferred_start_date,
+        archivedAt,
       },
     })
   } catch (error) {
@@ -137,71 +157,52 @@ export async function DELETE(request: NextRequest) {
  */
 export async function GET(request: NextRequest) {
   try {
-    const { searchParams } = new URL(request.url)
-    const leaveRequestId = searchParams.get('id')
-
-    if (!leaveRequestId) {
-      return NextResponse.json(
-        { error: 'Leave request ID is required' },
-        { status: 400 }
-      )
+    const leaveRequestId = new URL(request.url).searchParams.get('id')
+    if (!leaveRequestId || !REQUEST_ID_PATTERN.test(leaveRequestId)) {
+      return NextResponse.json({ error: 'A valid leave request ID is required' }, { status: 400 })
     }
 
-    // Check if the leave request exists
-    const { data: leaveRequest, error: fetchError } = await getAdmin()
+    const supabase = await createClient()
+    const { data: { user }, error: authError } = await supabase.auth.getUser()
+    if (authError || !user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+    const admin = await createAdminClient()
+    const { data: profile } = await admin.from('user_profiles').select('role').eq('id', user.id).maybeSingle()
+    if (!profile || normalizeAppRole(profile.role) !== 'admin') {
+      return NextResponse.json({ error: 'Forbidden - only administrators can inspect request deletion eligibility' }, { status: 403 })
+    }
+
+    const { data: leaveRequest, error: fetchError } = await admin
       .from('leave_plan_requests')
-      .select('id, user_id, status, preferred_start_date')
+      .select('id, user_id, status, leave_type_key, preferred_start_date, adjusted_start_date, is_archived, hr_approved_at, regional_manager_approved_at, memo_generated, memo_generated_at, memo_token')
       .eq('id', leaveRequestId)
-      .single()
+      .maybeSingle()
+    if (fetchError) return NextResponse.json({ error: 'Unable to inspect this request.' }, { status: 500 })
+    if (!leaveRequest) return NextResponse.json({ exists: false, error: 'Leave request not found' }, { status: 404 })
 
-    if (fetchError || !leaveRequest) {
-      return NextResponse.json(
-        { exists: false, error: 'Leave request not found' },
-        { status: 404 }
-      )
-    }
-
-    // Count related records
-    const [
-      { count: balanceCount },
-      { count: statusCount },
-      { count: memoCount },
-      { count: notificationCount },
-    ] = await Promise.all([
-      getAdmin()
-        .from('leave_balance_transactions')
-        .select('id', { count: 'exact', head: true })
-        .eq('leave_request_id', leaveRequestId),
-      getAdmin()
-        .from('leave_status')
-        .select('id', { count: 'exact', head: true })
-        .eq('leave_request_id', leaveRequestId),
-      getAdmin()
-        .from('leave_payment_memos')
-        .select('id', { count: 'exact', head: true })
-        .eq('leave_plan_request_id', leaveRequestId),
-      getAdmin()
-        .from('leave_notifications')
-        .select('id', { count: 'exact', head: true })
-        .eq('leave_request_id', leaveRequestId),
+    const checks = await Promise.all([
+      admin.from('leave_balance_transactions').select('id', { count: 'exact', head: true }).eq('leave_request_id', leaveRequestId),
+      admin.from('leave_payment_memos').select('id', { count: 'exact', head: true }).eq('leave_plan_request_id', leaveRequestId),
+      admin.from('leave_resumption_notifications').select('id', { count: 'exact', head: true }).eq('leave_request_id', leaveRequestId),
     ])
+    const hasProtectedDependencies = checks.some((result) => result.error || Number(result.count || 0) > 0)
+    const finalizedStatuses = new Set(['approved', 'hr_approved', 'regional_manager_approved', 'md_approved'])
+    const isFinalized = finalizedStatuses.has(String(leaveRequest.status || '').toLowerCase())
+      || Boolean(leaveRequest.hr_approved_at || leaveRequest.regional_manager_approved_at)
+      || Boolean(leaveRequest.memo_generated || leaveRequest.memo_generated_at || leaveRequest.memo_token)
 
     return NextResponse.json({
       exists: true,
-      request: leaveRequest,
-      relatedRecords: {
-        balanceTransactions: balanceCount || 0,
-        statuses: statusCount || 0,
-        memos: memoCount || 0,
-        notifications: notificationCount || 0,
+      request: {
+        id: leaveRequest.id,
+        user_id: leaveRequest.user_id,
+        status: leaveRequest.status,
+        start_date: leaveRequest.adjusted_start_date || leaveRequest.preferred_start_date,
       },
-      canDelete: true,
+      canDelete: !leaveRequest.is_archived && !isFinalized && !hasProtectedDependencies,
     })
   } catch (error) {
     console.error('[v0] Unexpected error in delete-request GET:', error)
-    return NextResponse.json(
-      { error: 'Internal server error' },
-      { status: 500 }
-    )
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
 }

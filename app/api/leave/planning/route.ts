@@ -944,6 +944,10 @@ export async function GET(request: NextRequest) {
         officeQuery = officeQuery.in("user_id", regionalScopedStaffIds.length ? regionalScopedStaffIds : ["00000000-0000-0000-0000-000000000000"])
       }
 
+      if (isAdmin && !includeArchived) {
+        officeQuery = officeQuery.in("status", HR_OFFICE_PENDING_STATUSES as string[])
+      }
+
       let requests: any[] | null = null
       let reqError: any = null
       try {
@@ -984,10 +988,9 @@ export async function GET(request: NextRequest) {
         }
       }
 
-      // Admins already received the complete request set from officeQuery.
-      // Re-fetching the same wide relation tree here doubled the Supabase
-      // payload and caused Leave Center to fail with `TypeError: fetch failed`.
-      let allRegionalRequests: any[] = isAdmin ? requests || [] : []
+      // Admin All Requests is loaded separately by month and page after the
+      // dashboard opens; keep the initial workflow response limited to queues.
+      let allRegionalRequests: any[] = []
       if (!isAdmin && isRegionalHr && regionalScopedStaffIds.length > 0) {
         const regionalChunks = await Promise.all(
           chunkArray(regionalScopedStaffIds, 150).map((ids) =>
@@ -1041,10 +1044,12 @@ export async function GET(request: NextRequest) {
         daily_leave_counts: [],
         monthly_leave_counts: [],
       }
-      try {
-        analytics = await fetchHrOfficeAnalytics(admin)
-      } catch (analyticsError) {
-        console.error("[v0] Leave planning analytics unavailable; continuing with empty analytics", analyticsError)
+      if (!isAdmin) {
+        try {
+          analytics = await fetchHrOfficeAnalytics(admin)
+        } catch (analyticsError) {
+          console.error("[v0] Leave planning analytics unavailable; continuing with empty analytics", analyticsError)
+        }
       }
 
       // Fetch staff leave history so HR office can review prior leave taken
@@ -1367,9 +1372,17 @@ export async function GET(request: NextRequest) {
               workflow_route,
               workflow_stage,
               regional_hr_office_user_id,
+              hr_office_reviewer_id,
+              hr_office_reviewer_name,
+              hr_office_reviewed_at,
+              hod_reviewer_id,
+              hod_reviewer_name,
+              hod_reviewed_at,
               regional_manager_user_id,
               regional_manager_id,
+              regional_manager_name,
               regional_manager_approved_at,
+              regional_manager_approval_note,
               memo_reference,
               memo_draft_subject,
               memo_draft_body,

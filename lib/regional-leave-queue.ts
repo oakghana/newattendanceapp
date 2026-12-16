@@ -54,9 +54,17 @@ function toLocalIsoDate(date: Date): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`
 }
 
+function regionalRequestStartDate(request: any): string {
+  return String(request?.adjusted_start_date || request?.preferred_start_date || request?.start_date || "")
+}
+
+function regionalRequestEndDate(request: any): string {
+  return String(request?.adjusted_end_date || request?.preferred_end_date || request?.end_date || "")
+}
+
 function regionalManagerEffectiveStartDate(request: any): string {
-  const requestStart = String(request?.adjusted_start_date || request?.preferred_start_date || "")
-  const requestEnd = String(request?.adjusted_end_date || request?.preferred_end_date || "")
+  const requestStart = regionalRequestStartDate(request)
+  const requestEnd = regionalRequestEndDate(request)
   const memoTable = request?.adjustment_breakdown?.regional_manager_memo_table
   const memoSourceMatches = memoTable
     && String(memoTable.source_start_date || "") === requestStart
@@ -70,13 +78,13 @@ export function isRegionalManagerMemoTableSourceCurrent(row: any): boolean {
   const request = requestFromReview(row)
   const memoTable = request?.adjustment_breakdown?.regional_manager_memo_table
   if (!memoTable) return true
-  return String(memoTable.source_start_date || "") === String(request?.adjusted_start_date || request?.preferred_start_date || "")
-    && String(memoTable.source_end_date || "") === String(request?.adjusted_end_date || request?.preferred_end_date || "")
+  return String(memoTable.source_start_date || "") === regionalRequestStartDate(request)
+    && String(memoTable.source_end_date || "") === regionalRequestEndDate(request)
 }
 
 export function getRegionalManagerApprovalOpensOn(row: any): string | null {
   const request = requestFromReview(row)
-  const leaveType = String(request?.leave_type_key || "").toLowerCase()
+  const leaveType = String(request?.leave_type_key || request?.leave_type || "").toLowerCase()
   if (String(request?.workflow_route || "").toLowerCase() !== "regional" || !ANNUAL_LEAVE_TYPES.has(leaveType)) return null
   const startDate = parseLocalIsoDate(regionalManagerEffectiveStartDate(request))
   return startDate ? toLocalIsoDate(shiftCalendarMonths(startDate, -2)) : null
@@ -84,7 +92,7 @@ export function getRegionalManagerApprovalOpensOn(row: any): string | null {
 
 export function isRegionalManagerApprovalWindowOpen(row: any, now: Date = new Date()): boolean {
   const request = requestFromReview(row)
-  const leaveType = String(request?.leave_type_key || "").toLowerCase()
+  const leaveType = String(request?.leave_type_key || request?.leave_type || "").toLowerCase()
   if (String(request?.workflow_route || "").toLowerCase() !== "regional" || !ANNUAL_LEAVE_TYPES.has(leaveType)) return false
   const startDate = parseLocalIsoDate(regionalManagerEffectiveStartDate(request))
   if (!startDate) return false

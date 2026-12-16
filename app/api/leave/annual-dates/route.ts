@@ -54,11 +54,12 @@ export async function PATCH(request: NextRequest) {
 
     const { data: leave, error: leaveError } = await admin
       .from("leave_plan_requests")
-      .select("id, user_id, status, workflow_stage, hod_decision, leave_type_key, workflow_route, regional_hr_office_user_id, regional_manager_id, regional_manager_approved_at, hr_approved_at, memo_reference_locked, memo_reference, preferred_start_date, preferred_end_date, adjusted_start_date, adjusted_end_date")
+      .select("id, user_id, status, workflow_stage, hod_decision, is_archived, leave_type_key, workflow_route, regional_hr_office_user_id, regional_manager_id, regional_manager_approved_at, hr_approved_at, memo_reference_locked, memo_reference, preferred_start_date, preferred_end_date, adjusted_start_date, adjusted_end_date")
       .eq("id", requestId)
       .maybeSingle()
     if (leaveError) throw leaveError
     if (!leave) return NextResponse.json({ error: "Leave request not found." }, { status: 404 })
+    if ((leave as any).is_archived) return NextResponse.json({ error: "This request was removed from active leave records." }, { status: 409 })
     if (!isAnnualLeaveType(leave.leave_type_key)) {
       return NextResponse.json({ error: "Only annual leave dates can be changed here." }, { status: 400 })
     }

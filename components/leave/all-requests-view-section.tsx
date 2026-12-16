@@ -168,7 +168,7 @@ export function AllRequestsViewSection() {
       const body = await response.json()
       if (!response.ok) throw new Error(body.error || 'Unable to delete leave request')
       setRequests((current) => current.filter((item) => item.id !== request.id))
-      toast({ title: 'Leave request deleted', description: 'The request was removed from the database and will no longer appear for the staff member.' })
+      toast({ title: 'Leave request removed', description: 'The unapproved request is no longer active, and the staff member may submit a replacement. Audit history is retained.' })
     } catch (error) {
       toast({ title: 'Delete failed', description: error instanceof Error ? error.message : 'Unable to delete leave request', variant: 'destructive' })
     } finally {

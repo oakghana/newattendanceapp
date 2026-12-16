@@ -1,6 +1,21 @@
 import { createAdminClient, createClient } from "@/lib/supabase/server"
 import { NextRequest, NextResponse } from "next/server"
 
+async function fetchAllRequestPages(
+  buildPage: (from: number, to: number) => PromiseLike<{ data: any[] | null; error: any }>,
+) {
+  const pageSize = 500
+  const rows: any[] = []
+  for (let from = 0; ; from += pageSize) {
+    const { data, error } = await buildPage(from, from + pageSize - 1)
+    if (error) throw error
+    const page = data || []
+    rows.push(...page)
+    if (page.length < pageSize) break
+  }
+  return rows
+}
+
 export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url)
@@ -26,6 +41,112 @@ export async function GET(request: NextRequest) {
     }
 
     const admin = await createAdminClient()
+
+    if (searchParams.get("view") === "admin-planning") {
+      if (!new Set(["admin", "administrator"]).has(roleStr)) {
+        return NextResponse.json({ error: "Forbidden — only administrators may search all leave requests." }, { status: 403 })
+      }
+
+      const month = searchParams.get("month") || "01"
+      const leaveYearPeriod = searchParams.get("leave_year_period") || "all"
+      const search = String(searchParams.get("search") || "").trim().toLowerCase().slice(0, 80)
+      const status = String(searchParams.get("status") || "all").trim().toLowerCase()
+      const department = String(searchParams.get("department") || "all").trim().toLowerCase()
+      const location = String(searchParams.get("location") || "all").trim().toLowerCase()
+      const page = Math.max(1, parseInt(searchParams.get("page") || "1", 10) || 1)
+      const pageSize = Math.min(100, Math.max(1, parseInt(searchParams.get("page_size") || "25", 10) || 25))
+      const monthNumber = month === "all" ? null : Number(month)
+      if (monthNumber !== null && (!Number.isInteger(monthNumber) || monthNumber < 1 || monthNumber > 12)) {
+        return NextResponse.json({ error: "Month must be all or a number from 1 to 12." }, { status: 400 })
+      }
+      if (leaveYearPeriod !== "all" && !/^\d{4}(?:\/\d{4})?$/.test(leaveYearPeriod)) {
+        return NextResponse.json({ error: "Leave year period is invalid." }, { status: 400 })
+      }
+      if (monthNumber !== null && leaveYearPeriod === "all") {
+        return NextResponse.json({ error: "Choose a leave year before filtering by month." }, { status: 400 })
+      }
+
+      const projection = `
+        id, user_id, leave_type_key, leave_year_period, workflow_route, workflow_stage,
+        preferred_start_date, preferred_end_date, adjusted_start_date, adjusted_end_date,
+        requested_days, adjusted_days, entitlement_days, status, reason, adjustment_reason,
+        adjustment_breakdown, memo_reference, memo_token, memo_generated,
+        memo_generated_at, hr_approved_at, regional_manager_approved_at, regional_manager_name,
+        regional_manager_approval_note, hr_office_reviewer_name, hr_office_reviewed_at,
+        hod_reviewer_name, hod_decision, submitted_at, created_at, updated_at, is_archived,
+        user_profiles!leave_plan_requests_user_id_fkey (
+          id, first_name, last_name, employee_id, email, position, department_id,
+          assigned_location_id, region_id, departments(name, code),
+          geofence_locations!user_profiles_assigned_location_id_fkey(name, address)
+        )
+      `
+      const buildPage = (from: number, to: number) => {
+        let query = admin.from("leave_plan_requests").select(projection)
+        query = searchParams.get("archived") === "true"
+          ? query.eq("is_archived", true)
+          : query.eq("is_archived", false)
+        if (leaveYearPeriod !== "all") query = query.eq("leave_year_period", leaveYearPeriod)
+        if (monthNumber !== null) {
+          const targetYear = Number(leaveYearPeriod.split("/").at(-1))
+          const rangeStart = `${targetYear}-${String(monthNumber).padStart(2, "0")}-01`
+          const rangeEnd = new Date(Date.UTC(targetYear, monthNumber, 1)).toISOString().slice(0, 10)
+          query = query
+            .in("leave_type_key", ["annual", "annual_leave"])
+            .or(`and(adjusted_start_date.gte.${rangeStart},adjusted_start_date.lt.${rangeEnd}),and(adjusted_start_date.is.null,preferred_start_date.gte.${rangeStart},preferred_start_date.lt.${rangeEnd})`)
+        }
+        return query.order("created_at", { ascending: false }).order("id", { ascending: true }).range(from, to)
+      }
+
+      let matchingRows: any[]
+      try {
+        matchingRows = await fetchAllRequestPages(buildPage)
+      } catch (queryError: any) {
+        console.error("[leave-admin-search] Could not load monthly request rows:", queryError?.message)
+        return NextResponse.json({ error: "Unable to load the selected leave requests." }, { status: 500 })
+      }
+      const filteredRows = matchingRows.filter((row: any) => {
+        const staff = row.user_profiles || {}
+        const staffName = `${staff.first_name || ""} ${staff.last_name || ""}`.trim().toLowerCase()
+        const employeeId = String(staff.employee_id || "").toLowerCase()
+        const leaveType = String(row.leave_type_key || "").replace(/_/g, " ").toLowerCase()
+        const rowStatus = String(row.status || "").replace(/_/g, " ").toLowerCase()
+        const locationName = String(staff.geofence_locations?.name || "").toLowerCase()
+        const departmentName = String(staff.departments?.name || "").toLowerCase()
+        const queryMatch = !search || [staffName, employeeId, leaveType, rowStatus, String(row.id || "").toLowerCase(), String(row.preferred_start_date || "")].some((value) => value.includes(search))
+        const statusMatch = status === "all" || String(row.status || "").toLowerCase() === status.replace(/\s+/g, "_")
+        const locationMatch = location === "all" || locationName === location
+        const departmentMatch = department === "all" || departmentName === department
+        return queryMatch && statusMatch && locationMatch && departmentMatch
+      })
+      const totalCount = filteredRows.length
+      const pageRows = filteredRows.slice((page - 1) * pageSize, page * pageSize)
+      const requestIds = pageRows.map((row: any) => String(row.id || "")).filter(Boolean)
+      const { data: reviewRows } = requestIds.length
+        ? await admin.from("leave_plan_reviews").select("leave_plan_request_id, reviewer_id").in("leave_plan_request_id", requestIds)
+        : { data: [] }
+      const reviewerIds = [...new Set((reviewRows || []).map((row: any) => String(row.reviewer_id || "")).filter(Boolean))]
+      const { data: reviewerProfiles } = reviewerIds.length
+        ? await admin.from("user_profiles").select("id, first_name, last_name").in("id", reviewerIds)
+        : { data: [] }
+      const reviewerNameById = new Map((reviewerProfiles || []).map((reviewer: any) => [String(reviewer.id), `${reviewer.first_name || ""} ${reviewer.last_name || ""}`.trim()]))
+      const reviewersByRequest: Record<string, string[]> = {}
+      for (const review of reviewRows || []) {
+        const requestId = String(review.leave_plan_request_id || "")
+        const name = reviewerNameById.get(String(review.reviewer_id || "")) || ""
+        if (requestId && name) (reviewersByRequest[requestId] ||= []).push(name)
+      }
+      const requests = pageRows.map((row: any) => ({
+        ...row,
+        user: row.user_profiles || null,
+        memo_reference: row.memo_reference || row.reference_number || "",
+        hod_reviewers: reviewersByRequest[String(row.id)] || [],
+      }))
+      return NextResponse.json({
+        success: true,
+        requests,
+        pagination: { page, pageSize, totalCount, totalPages: Math.ceil(totalCount / pageSize) },
+      })
+    }
 
     const statusParam = searchParams.get("status")
     const searchParam = searchParams.get("search")

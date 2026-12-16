@@ -44,7 +44,7 @@ import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { useToast } from "@/hooks/use-toast"
 import { placeholderDescriptions } from "@/lib/leave-templates"
-import { getSavedRegionalReference, getRegionalManagerApprovalOpensOn, isRegionalManagerApprovalWindowOpen } from "@/lib/regional-leave-queue"
+import { getSavedRegionalReference, getRegionalManagerApprovalOpensOn, isRegionalManagerApprovalWindowOpen, isRegionalManagerMemoTableSourceCurrent } from "@/lib/regional-leave-queue"
 
 interface LeaveRequest {
   id: string
@@ -1495,8 +1495,12 @@ export function LeaveManagementClient({
   const regionalManagerWindowOpen = !isRegionalAnnualNotification || isRegionalManagerApprovalWindowOpen({ ...leave, workflow_route: notificationWorkflowRoute })
   const regionalManagerOpensOn = isRegionalAnnualNotification ? getRegionalManagerApprovalOpensOn({ ...leave, workflow_route: notificationWorkflowRoute }) : null
   const regionalManagerApprovalTooEarly = regionalManagerReviewPending && isRegionalAnnualNotification && !regionalManagerWindowOpen
+  const regionalManagerMemoTableStale = regionalManagerReviewPending
+    && isRegionalAnnualNotification
+    && Boolean((leave as any).adjustment_breakdown?.regional_manager_memo_table)
+    && !isRegionalManagerMemoTableSourceCurrent(leave)
   const regionalHrActionAvailable = regionalHrMode && regionalHrReviewPending && notificationWorkflowRoute === "regional"
-  const approvalLocked = processingId === notification.id || (regionalHrReviewPending && !regionalHrActionAvailable) || regionalManagerReferenceMissing || regionalManagerApprovalTooEarly
+  const approvalLocked = processingId === notification.id || (regionalHrReviewPending && !regionalHrActionAvailable) || regionalManagerReferenceMissing || regionalManagerApprovalTooEarly || regionalManagerMemoTableStale
   const regionalManagerMode = isRegionalManager && regionalManagerReviewPending
                   return (
                     <tr key={notification.id} className="border-t border-slate-100 align-top">
@@ -1521,6 +1525,10 @@ export function LeaveManagementClient({
                           {regionalManagerReferenceMissing ? (
                             <p className="max-w-xs rounded border border-amber-200 bg-amber-50 px-2 py-1 text-xs text-amber-800">
                               Regional HR reference missing. Approval actions are hidden; use the Needs HR Reference tab to return this request.
+                            </p>
+                          ) : regionalManagerMemoTableStale ? (
+                            <p className="max-w-xs rounded border border-amber-200 bg-amber-50 px-2 py-1 text-xs text-amber-800">
+                              Regional HR changed the dates after this memo was saved. Refresh the memo draft before taking approval action.
                             </p>
                           ) : regionalManagerApprovalTooEarly ? (
                             <p className="max-w-xs rounded border border-amber-200 bg-amber-50 px-2 py-1 text-xs text-amber-800">

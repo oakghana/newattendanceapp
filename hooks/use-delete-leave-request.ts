@@ -33,7 +33,7 @@ export function useDeleteLeaveRequest(options: DeleteLeaveRequestOptions = {}) {
 
       toast({
         title: 'Leave request deleted',
-        description: `Successfully deleted leave request for ${staffName || 'staff member'}. All related records have been removed from the database.`,
+        description: `Removed the pending leave request for ${staffName || 'staff member'} from active records. Audit history is retained.`, 
         variant: 'default',
       })
 

@@ -7,6 +7,7 @@
 // ============================================================
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import useSWR from "swr"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
@@ -397,6 +398,15 @@ function ensureAnnualLeavePeriodSentence(body: string, start: string, end: strin
   }
   const period = `The approved annual leave period is from ${fmtLongDate(start)} to ${fmtLongDate(end)}.`
   return currentBody ? `${currentBody}\n\n${period}` : period
+}
+
+function useDebouncedValue<T>(value: T, delayMs: number): T {
+  const [debouncedValue, setDebouncedValue] = useState(value)
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedValue(value), delayMs)
+    return () => window.clearTimeout(timer)
+  }, [value, delayMs])
+  return debouncedValue
 }
 
 function renderMemoDraftTemplate(template: string, data: Record<string, string>) {
@@ -1306,6 +1316,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
   const annualPlanningYear = useMemo(() => new Date().getFullYear() + 1, [])
   const annualPlanningYearStart = `${annualPlanningYear}-01-01`
   const annualPlanningYearEnd = `${annualPlanningYear}-12-31`
+  const activeLeaveYearPeriod = useMemo(() => getActiveLeaveYearPeriod(), [])
   const canBackdateLeaveApplication = isHrOffice || ["regional_hr_leave_office", "regional_leave_office"].includes(normalizedRole)
   // Every authenticated role may submit a leave request. Role and location
   // continue to control the downstream review route and reviewer permissions.
@@ -1337,14 +1348,46 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
   const [allRequestsStatusFilter, setAllRequestsStatusFilter] = useState("all")
   const [allRequestsLocationFilter, setAllRequestsLocationFilter] = useState("all")
   const [allRequestsDeptFilter, setAllRequestsDeptFilter] = useState("all")
-  const [allRequestsAnnualMonthFilter, setAllRequestsAnnualMonthFilter] = useState("all")
+  const [allRequestsAnnualMonthFilter, setAllRequestsAnnualMonthFilter] = useState("01")
+  const [allRequestsYearFilter, setAllRequestsYearFilter] = useState("active")
   const [allRequestsPage, setAllRequestsPage] = useState(1)
-  const allRequestsSource: any[] = useMemo(() =>
-    (isAdmin || isHrOffice || isNationwideAnnualLeaveViewer)
-      ? (data?.allRequests || data?.requests || [])
-      : (data?.requests || []),
-    [data, isAdmin, isHrOffice, isNationwideAnnualLeaveViewer],
+  const [adminDeleteRequest, setAdminDeleteRequest] = useState<any>(null)
+  const [adminDeleteReason, setAdminDeleteReason] = useState("")
+  const [adminDeleteSubmitting, setAdminDeleteSubmitting] = useState(false)
+  const allRequestsPageSize = 25
+  const debouncedAllRequestsSearch = useDebouncedValue(allRequestsSearch, 300)
+  const adminAllRequestsUrl = isAdmin && activeTab === "all-requests"
+    ? (() => {
+        const params = new URLSearchParams({
+          view: "admin-planning",
+          month: allRequestsYearFilter === "all" ? "all" : allRequestsAnnualMonthFilter,
+          leave_year_period: allRequestsYearFilter === "all" ? "all" : String(annualPlanningYear),
+          search: debouncedAllRequestsSearch,
+          status: allRequestsStatusFilter,
+          department: allRequestsDeptFilter,
+          location: allRequestsLocationFilter,
+          page: String(allRequestsPage),
+          page_size: String(allRequestsPageSize),
+        })
+        return `/api/leave/all-requests?${params.toString()}`
+      })()
+    : null
+  const { data: adminAllRequestsData, error: adminAllRequestsError, isLoading: adminAllRequestsLoading, mutate: mutateAdminAllRequests } = useSWR(
+    adminAllRequestsUrl,
+    async (url: string) => {
+      const response = await fetch(url, { cache: "no-store" })
+      const result = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(result.error || "Unable to load All Requests")
+      return result
+    },
+    { keepPreviousData: true, revalidateOnFocus: false, shouldRetryOnError: false },
   )
+  const allRequestsSource: any[] = useMemo(() => {
+    if (isAdmin) return adminAllRequestsData?.requests || []
+    return (isHrOffice || isNationwideAnnualLeaveViewer)
+      ? (data?.allRequests || data?.requests || [])
+      : (data?.requests || [])
+  }, [adminAllRequestsData, data, isAdmin, isHrOffice, isNationwideAnnualLeaveViewer])
   const regionalForwardedRequests: any[] = useMemo(() => {
     if (!isRegionalHr) return []
     return allRequestsSource
@@ -1401,7 +1444,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
   const [hrApproverData, setHrApproverData] = useState<any>(null)
   const [hrApproverLoading, setHrApproverLoading] = useState(false)
 
-  // ── HR Approve sub-tab ���──────────────────────────────────────────────
+  // ── HR Approve sub-tab ���───────────────────────────────────────────��──
   const [hrApproveSubTab, setHrApproveSubTab] = useState<"pending" | "approved" | "deferments" | "recalls">("pending")
 
   // ── HR Executive Deferment / Recall ──────────────────────────────────
@@ -1557,8 +1600,6 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
     [leaveTypes],
   )
   
-  const activeLeaveYearPeriod = useMemo(() => getActiveLeaveYearPeriod(), [])
-
   // Auto-calculate end date when start date or leave type changes
   useEffect(() => {
     if (!startDate || !leaveType) {
@@ -1658,23 +1699,10 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       setData(json)
       setHrOfficeLastRefresh(new Date().toISOString())
       
-      // Fetch outstanding leave for annual leave requests in HR queue
-      const hrRequests = (json.requests || []).filter((r: any) => String(r.leave_type_key || "").toLowerCase() === "annual")
-      if (hrRequests.length > 0) {
-        const outstandingEntries = await Promise.all(hrRequests.map(async (req: any) => {
-          try {
-            const outRes = await fetch(`/api/leave/hr-admin/outstanding?userId=${String(req.user_id || req.user?.id || "")}&leaveYearPeriod=${req.leave_year_period || String(new Date().getFullYear() + 1)}`, { cache: "no-store" })
-            if (!outRes.ok) return null
-            const outJson = await outRes.json()
-            const records = Array.isArray(outJson.data) ? outJson.data : []
-            return records.length > 0 ? [req.id, String(Math.max(0, records[0].carryover_to_next_year || 0))] as const : null
-          } catch {
-            return null
-          }
-        }))
-        const outstandingMap = Object.fromEntries(outstandingEntries.filter((entry): entry is readonly [string, string] => entry !== null))
-        if (Object.keys(outstandingMap).length > 0) setOfficeOutstandingDays(outstandingMap)
-      }
+      const outstandingMap = json.outstandingLeaveMap && typeof json.outstandingLeaveMap === "object"
+        ? Object.fromEntries(Object.entries(json.outstandingLeaveMap).map(([userId, days]) => [userId, String(Math.max(0, Number(days) || 0))]))
+        : {}
+      if (Object.keys(outstandingMap).length > 0) setOfficeOutstandingDays((current) => ({ ...current, ...outstandingMap }))
     } catch (e) {
       console.error("[v0] Load data error:", e)
       setError(e instanceof Error ? e.message : "Failed to load data")
@@ -1682,6 +1710,35 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       setLoading(false)
     }
   }, [hrOfficeShowArchived])
+
+  const submitAdminDeleteRequest = async () => {
+    if (!isAdmin || !adminDeleteRequest?.id || adminDeleteSubmitting) return
+    const reason = adminDeleteReason.trim()
+    if (reason.length < 10) {
+      toast({ title: "Deletion reason required", description: "Explain why this pending request should be removed (at least 10 characters).", variant: "destructive" })
+      return
+    }
+    setAdminDeleteSubmitting(true)
+    try {
+      const response = await fetch(`/api/leave/delete-request?id=${encodeURIComponent(String(adminDeleteRequest.id))}`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason }),
+      })
+      const result = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(result.error || "Could not delete the leave request.")
+      toast({ title: "Leave request deleted", description: "The pending request was removed; staff may submit a replacement request." })
+      setAdminDeleteRequest(null)
+      setAdminDeleteReason("")
+      if (allRequestsFiltered.length <= 1 && allRequestsPage > 1) setAllRequestsPage((page) => Math.max(1, page - 1))
+      await mutateAdminAllRequests()
+      await loadData()
+    } catch (error) {
+      toast({ title: "Could not delete request", description: error instanceof Error ? error.message : "Please try again.", variant: "destructive" })
+    } finally {
+      setAdminDeleteSubmitting(false)
+    }
+  }
 
   const loadHodReview = useCallback(async () => {
     if (!isHrOffice || isHod) return // Only fetch for HR managers who are not also HODs
@@ -2157,10 +2214,8 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       void loadHrApproverData()
       void loadHrExecDeferRecallData()
     }
-    // For HOD/manager/admin users: backfill any missing leave_plan_reviews rows
-    // that were created before the user was linked as an HOD, then reload data
-    // so newly backfilled requests appear immediately without resubmission.
-    if (isHod || isAdmin || isHrApprover) {
+    // Backfill for assigned reviewers only; do not scan all pending requests on every admin portal open.
+    if (isHod || isHrApprover) {
       fetch("/api/leave/planning/backfill-reviewers", { method: "POST" })
         .then((r) => r.json())
         .then((result) => {
@@ -2170,7 +2225,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
         })
         .catch(() => {/* non-fatal */})
     }
-  }, [loadData, loadPolicy, loadTemplateOptions, isHrOffice, loadHrExecutives, isHod, isAdmin, isHrApprover, loadHodReview, loadHrApproverData, loadHrExecDeferRecallData])
+  }, [loadData, loadPolicy, loadTemplateOptions, isHrOffice, loadHrExecutives, isHod, isHrApprover, loadHodReview, loadHrApproverData, loadHrExecDeferRecallData])
 
   useEffect(() => {
     if (!isHrApprover && !isAdmin) return
@@ -2245,7 +2300,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
     if (!data) return []
     // For loan_office role, the backend now returns mode:"loan_office" with myRequests populated
     // with the user's own requests. Fall back to data.requests for backwards compatibility.
-    return data.myRequests || data.requests || []
+    return (data.myRequests || data.requests || []).filter((request: any) => request?.is_archived !== true)
   }, [data])
 
   const hodAssignedReviews: any[] = useMemo(() => {
@@ -2775,6 +2830,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
   }, [hrOfficeFilteredQueue.length, hrOfficePageSize])
 
   const allRequestsFiltered: any[] = useMemo(() => {
+  if (isAdmin) return allRequestsSource
   if (!data) return []
   let rows = allRequestsSource.map((r: any) => {
   const rawStatus = String(r?.status || "")
@@ -2817,14 +2873,15 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       })
     }
     return rows.sort((a: any, b: any) => new Date(String(b?.created_at || 0)).getTime() - new Date(String(a?.created_at || 0)).getTime())
-  }, [allRequestsSource, allRequestsSearch, allRequestsStatusFilter, allRequestsLocationFilter, allRequestsDeptFilter, allRequestsAnnualMonthFilter])
-
-  const allRequestsPageSize = 25
-  const allRequestsTotalPages = Math.max(1, Math.ceil(allRequestsFiltered.length / allRequestsPageSize))
-  const paginatedAllRequests = allRequestsFiltered.slice(
-    (allRequestsPage - 1) * allRequestsPageSize,
-    allRequestsPage * allRequestsPageSize,
-  )
+  }, [allRequestsSource, allRequestsSearch, allRequestsStatusFilter, allRequestsLocationFilter, allRequestsDeptFilter, allRequestsAnnualMonthFilter, isAdmin, data])
+  
+  const allRequestsTotalItems = isAdmin ? Number(adminAllRequestsData?.pagination?.totalCount || 0) : allRequestsFiltered.length
+  const allRequestsTotalPages = isAdmin
+    ? Math.max(1, Number(adminAllRequestsData?.pagination?.totalPages || 1))
+    : Math.max(1, Math.ceil(allRequestsFiltered.length / allRequestsPageSize))
+  const paginatedAllRequests = isAdmin
+    ? allRequestsFiltered
+    : allRequestsFiltered.slice((allRequestsPage - 1) * allRequestsPageSize, allRequestsPage * allRequestsPageSize)
 
   const hrOfficeAnalytics = useMemo(() => {
     if (analyticsData?.analytics) return analyticsData.analytics
@@ -3143,38 +3200,42 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       outstandingDays,
       travellingDays,
     })
-    const annualMemoDates = effectiveStart
-      ? calculateAnnualLeaveMemoDates({
-          startDate: effectiveStart,
-          entitlementDays: breakdown.baseEntitlementDays + breakdown.outstandingDays,
-          grantedDays: breakdown.grantedDays,
-          daysAlreadyEnjoyed: 0,
-          travellingDays: breakdown.travellingDays,
-        })
-      : null
-    const previewEnd = annualMemoDates?.endDate && !Number.isNaN(annualMemoDates.endDate.getTime())
-      ? annualMemoDates.endDate.toISOString().slice(0, 10)
-      : effectiveEnd
-    const previewResume = annualMemoDates?.resumptionDate && !Number.isNaN(annualMemoDates.resumptionDate.getTime())
-      ? annualMemoDates.resumptionDate.toISOString().slice(0, 10)
-      : nextBusinessDateIso(previewEnd) || ""
     const entitledBase = breakdown.baseEntitlementDays + breakdown.daysAlreadyEnjoyed
-    const entitledLabel = [
-      `${entitledBase} day${entitledBase === 1 ? "" : "s"}`,
-      breakdown.outstandingDays > 0 ? `${breakdown.outstandingDays} outstanding day${breakdown.outstandingDays === 1 ? "" : "s"}` : "",
-      breakdown.travellingDays > 0 ? `${breakdown.travellingDays} travelling day${breakdown.travellingDays === 1 ? "" : "s"}` : "",
-    ].filter(Boolean).join(" plus ")
-    const remarks = [
+    const defaultEntitledDays = entitledBase + breakdown.outstandingDays + breakdown.travellingDays
+    const defaultRemarks = [
       holidayDays > 0 ? `${holidayDays} public holiday day(s) deducted` : "",
       priorDays > 0 ? `${priorDays} day(s) given/already enjoyed deducted` : "",
       breakdown.travellingDays > 0 ? `${breakdown.travellingDays} travelling day(s) added` : "",
       breakdown.outstandingDays > 0 ? `${breakdown.outstandingDays} outstanding day(s) added to entitlement` : "",
     ].filter(Boolean).join("; ") || "No day adjustment applied"
+    const savedTable = request.adjustment_breakdown?.regional_manager_memo_table
+    const useSavedTable = Boolean(savedTable) && isRegionalManagerMemoTableSourceCurrent(request)
+    const tableEntitledDays = useSavedTable ? Number(savedTable.entitled_days) : defaultEntitledDays
+    const tableGrantedDays = useSavedTable ? Number(savedTable.granted_days) : breakdown.grantedDays
+    const tableStartDate = String(useSavedTable ? savedTable.start_date || effectiveStart : effectiveStart)
+    const tableDateCalculation = tableStartDate
+      ? calculateAnnualLeaveMemoDates({
+          startDate: tableStartDate,
+          entitlementDays: tableEntitledDays,
+          grantedDays: tableGrantedDays,
+          daysAlreadyEnjoyed: 0,
+          travellingDays: 0,
+        })
+      : null
+    const defaultPreviewEnd = tableDateCalculation?.endDate && !Number.isNaN(tableDateCalculation.endDate.getTime())
+      ? tableDateCalculation.endDate.toISOString().slice(0, 10)
+      : effectiveEnd
+    const previewEnd = String(useSavedTable ? savedTable.end_date || defaultPreviewEnd : defaultPreviewEnd)
+    const previewResume = tableDateCalculation?.resumptionDate && !Number.isNaN(tableDateCalculation.resumptionDate.getTime())
+      ? tableDateCalculation.resumptionDate.toISOString().slice(0, 10)
+      : nextBusinessDateIso(previewEnd) || ""
+    const entitledLabel = `${tableEntitledDays} day(s)`
+    const remarks = String(useSavedTable ? savedTable.remarks || defaultRemarks : defaultRemarks)
     const previewRequest = {
       ...request,
-      memo_preview_start_date: effectiveStart,
+      memo_preview_start_date: tableStartDate,
       memo_preview_end_date: previewEnd,
-      memo_preview_days: breakdown.grantedDays,
+      memo_preview_days: tableGrantedDays,
       memo_preview_entitled_label: entitledLabel,
       memo_preview_remarks: remarks,
       memo_preview_return_date: previewResume,
@@ -3183,7 +3244,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
     const defaultMemo = {
       subject: `ANNUAL LEAVE ADVICE FOR ${annualYear}`,
       body: [
-        `In accordance with COCOBOD's vacation leave policy, we wish to inform you that approval has been granted for you to proceed on your annual leave in respect of the year January to December ${annualYear}.`,
+        `In accordance with COCOBOD's vacation leave policy, we wish to inform you that approval has been granted for you to proceed on your annual leave in respect of the year January to December ${annualYear}, with effect from ${fmtLongDate(tableStartDate)} to ${fmtLongDate(previewEnd)}.`,
         "Your leave details are shown below.",
       ].join("\n\n"),
       cc: MANDATORY_LEAVE_MEMO_CC_TEXT,
@@ -3205,18 +3266,26 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       end: effectiveEnd,
       days: Number(request.adjusted_days ?? request.requested_days ?? 0),
     }, {
-      start: effectiveStart,
+      start: tableStartDate,
       end: previewEnd,
-      days: breakdown.grantedDays,
+      days: tableGrantedDays,
     })
+    const completeMemoBody = ensureAnnualLeavePeriodSentence(synchronizedBody, tableStartDate, previewEnd)
 
+    setRegionalManagerMemoTable({
+      entitledDays: String(tableEntitledDays),
+      grantedDays: String(tableGrantedDays),
+      startDate: tableStartDate,
+      endDate: previewEnd,
+      remarks,
+    })
     setRegionalManagerMemoReview({
       ...review,
       leave_plan_request: { ...previewRequest, memo_preview_has_saved_manager_draft: useSavedDraft },
     })
     setRegionalManagerMemoBase(original)
     setRegionalManagerMemoSubject(original.subject)
-    setRegionalManagerMemoBody(synchronizedBody)
+    setRegionalManagerMemoBody(completeMemoBody)
     setRegionalManagerMemoCc(original.cc)
   }
   const saveRegionalManagerMemoDraft = async (): Promise<boolean> => {
@@ -3227,6 +3296,20 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
     if (!request?.id) return false
     if (!memoSubject || !memoBody) {
       toast({ title: "Memo details required", description: "Enter a subject and memo body before saving the draft.", variant: "destructive" })
+      return false
+    }
+    const entitledDays = Number(regionalManagerMemoTable.entitledDays)
+    const grantedDays = Number(regionalManagerMemoTable.grantedDays)
+    if (!Number.isInteger(entitledDays) || entitledDays < 0 || entitledDays > 365) {
+      toast({ title: "Invalid entitlement figure", description: "Enter a whole number from 0 to 365 for entitled days.", variant: "destructive" })
+      return false
+    }
+    if (!Number.isInteger(grantedDays) || grantedDays < 1 || grantedDays > 365) {
+      toast({ title: "Invalid granted figure", description: "Enter a whole number from 1 to 365 for granted days.", variant: "destructive" })
+      return false
+    }
+    if (regionalManagerMemoTable.remarks.length > 1000) {
+      toast({ title: "Remarks too long", description: "Memo table remarks must be no more than 1,000 characters.", variant: "destructive" })
       return false
     }
 
@@ -3240,12 +3323,33 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
           memo_draft_subject: memoSubject,
           memo_draft_body: memoBody,
           memo_draft_cc: memoCc,
+          memo_draft_table: {
+            entitled_days: entitledDays,
+            granted_days: grantedDays,
+            remarks: regionalManagerMemoTable.remarks,
+          },
         }),
       })
       const result = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(result.error || "Could not save the memo draft.")
 
       const savedMemo = { subject: memoSubject, body: memoBody, cc: getAdditionalLeaveMemoCc(memoCc) }
+      const savedTable = result.memoTable || {
+        entitled_days: entitledDays,
+        granted_days: grantedDays,
+        remarks: regionalManagerMemoTable.remarks,
+        start_date: regionalManagerMemoTable.startDate,
+        end_date: regionalManagerMemoTable.endDate,
+        source_start_date: request.adjusted_start_date || request.preferred_start_date,
+        source_end_date: request.adjusted_end_date || request.preferred_end_date,
+      }
+      setRegionalManagerMemoTable({
+        entitledDays: String(savedTable.entitled_days),
+        grantedDays: String(savedTable.granted_days),
+        startDate: String(savedTable.start_date || regionalManagerMemoTable.startDate),
+        endDate: String(savedTable.end_date || regionalManagerMemoTable.endDate),
+        remarks: String(savedTable.remarks || ""),
+      })
       setRegionalManagerMemoBase(savedMemo)
       setRegionalManagerMemoSubject(savedMemo.subject)
       setRegionalManagerMemoBody(savedMemo.body)
@@ -3255,6 +3359,15 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
             ...current,
             leave_plan_request: {
               ...current.leave_plan_request,
+              adjustment_breakdown: {
+                ...(current.leave_plan_request.adjustment_breakdown || {}),
+                regional_manager_memo_table: savedTable,
+              },
+              memo_preview_start_date: String(savedTable.start_date || regionalManagerMemoTable.startDate),
+              memo_preview_end_date: String(savedTable.end_date || regionalManagerMemoTable.endDate),
+              memo_preview_days: Number(savedTable.granted_days),
+              memo_preview_entitled_label: `${Number(savedTable.entitled_days)} day(s)`,
+              memo_preview_remarks: String(savedTable.remarks || "No day adjustment applied"),
               memo_draft_subject: memoSubject,
               memo_draft_body: memoBody,
               memo_draft_cc: memoCc,
@@ -3321,7 +3434,11 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
     const nextMemoDates = { start, end, days: newDays }
     const memoRequest = request ? { ...request, adjusted_start_date: previousMemoDates.start, adjusted_end_date: previousMemoDates.end, adjusted_days: previousMemoDates.days, requested_days: previousMemoDates.days } : null
     const currentMemoBody = officeMemoBody[requestId] || (memoRequest ? buildMemoTemplate(memoRequest).body : "")
-    setOfficeMemoBody((current) => ({ ...current, [requestId]: syncMemoLeaveDates(currentMemoBody, previousMemoDates, nextMemoDates) }))
+    const synchronizedBody = syncMemoLeaveDates(currentMemoBody, previousMemoDates, nextMemoDates)
+    const completeMemoBody = ["annual", "annual_leave"].includes(String(request?.leave_type_key || "").toLowerCase())
+      ? ensureAnnualLeavePeriodSentence(synchronizedBody, start, end)
+      : synchronizedBody
+    setOfficeMemoBody((current) => ({ ...current, [requestId]: completeMemoBody }))
     setOfficeAdjStart((current) => ({ ...current, [requestId]: start }))
     setOfficeAdjEnd((current) => ({ ...current, [requestId]: end }))
     officeMemoDateSnapshots.current[requestId] = nextMemoDates
@@ -3669,7 +3786,10 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       requested_days: currentMemoDates.days,
     } : null
     const currentMemoBody = officeMemoBody[requestId] || (memoRequest ? buildMemoTemplate(memoRequest).body : "")
-    const memoDraftBodyForSave = syncMemoLeaveDates(currentMemoBody, previousMemoDates, currentMemoDates)
+    const synchronizedMemoBody = syncMemoLeaveDates(currentMemoBody, previousMemoDates, currentMemoDates)
+    const memoDraftBodyForSave = isAnnualLeave
+      ? ensureAnnualLeavePeriodSentence(synchronizedMemoBody, currentMemoDates.start, currentMemoDates.end)
+      : synchronizedMemoBody
     setOfficeMemoBody((current) => ({ ...current, [requestId]: memoDraftBodyForSave }))
     officeMemoDateSnapshots.current[requestId] = currentMemoDates
 
@@ -3806,9 +3926,9 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       t.push({ value: "hr-approve", label: "HR Approvals", Icon: ShieldCheck, count: hrApproverQueue.length + deferRecallPending })
     }
     if (isHrApprover || isAdmin) t.push({ value: "hr-approval-queue", label: "Approval Queue", Icon: ClipboardList, count: (hrApproverData?.requests || []).length })
-    if (canSeeAllRequests && !isRegionalHr) t.push({ value: "all-requests", label: "All Requests", Icon: LayoutList, count: allRequestsSource.length })
+    if (canSeeAllRequests && !isRegionalHr) t.push({ value: "all-requests", label: "All Requests", Icon: LayoutList, count: isAdmin ? allRequestsTotalItems : allRequestsSource.length })
     return t
-  }, [canSelfApply, isHod, isHrOffice, isHrApprover, isAdmin, isDistrictOfficer, canSeeAllRequests, editingId, myRequests.length, hodPendingReviews.length, hodReviewRequests.length, hrOfficeQueue.length, hrApproverQueue.length, allRequestsSource, normalizedRole])
+  }, [canSelfApply, isHod, isHrOffice, isHrApprover, isAdmin, isDistrictOfficer, canSeeAllRequests, editingId, myRequests.length, hodPendingReviews.length, hodReviewRequests.length, hrOfficeQueue.length, hrApproverQueue.length, allRequestsSource, allRequestsTotalItems, normalizedRole])
 
   // ── Render ────��──────��─────────────────���─────���────────────────������──��──
   return (
@@ -4479,11 +4599,13 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                   const isRegionalAnnualManagerRequest = isManagerStage && ["annual", "annual_leave"].includes(String(req.leave_type_key || "").toLowerCase())
                   const regionalApprovalWindowOpen = !isRegionalAnnualManagerRequest || isRegionalManagerApprovalWindowOpen(req)
                   const regionalApprovalOpensOn = isRegionalAnnualManagerRequest ? getRegionalManagerApprovalOpensOn(req) : null
+                  const hasSavedManagerMemoTable = Boolean(req.adjustment_breakdown?.regional_manager_memo_table)
+                  const staleManagerMemoTable = isRegionalAnnualManagerRequest && hasSavedManagerMemoTable && !isRegionalManagerMemoTableSourceCurrent(req)
                   const managerActionOptions = isRegionalAnnualManagerRequest
                     ? ["approve", "approve_adjusted", "recommend_change", "reject"] as const
                     : ["approve", "recommend_change", "reject"] as const
                   const displayStatus = isManagerStage ? "pending_regional_manager_approval" : req.status
-                  const canAct = (!isRegionalRoute || ["regional_manager", "regional_manager_officer"].includes(normalizedRole)) && regionalApprovalWindowOpen
+                  const canAct = (!isRegionalRoute || ["regional_manager", "regional_manager_officer"].includes(normalizedRole)) && regionalApprovalWindowOpen && !staleManagerMemoTable
                   return (
                     <Card key={rId} className="border shadow-sm">
                       <CardContent className="p-5">
@@ -4597,9 +4719,11 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                         </div>
                         ) : (
                           <p className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
-                            {isRegionalAnnualManagerRequest && !regionalApprovalWindowOpen
-                              ? `This annual leave remains visible, but Regional Manager actions unlock ${regionalApprovalOpensOn ? `on ${fmtDate(regionalApprovalOpensOn)}` : "within two months of its start date"}. The official reference is already on file.`
-                              : "Read-only view: only the assigned Regional Manager may approve, reject, return, or modify this regional request."}
+                            {staleManagerMemoTable
+                              ? "Regional HR changed the dates after this memo was saved. Reopen Preview / Edit Memo and save the refreshed table before taking approval action."
+                              : isRegionalAnnualManagerRequest && !regionalApprovalWindowOpen
+                                ? `This annual leave remains visible, but Regional Manager actions unlock ${regionalApprovalOpensOn ? `on ${fmtDate(regionalApprovalOpensOn)}` : "within two months of its start date"}. The official reference is already on file.`
+                                : "Read-only view: only the assigned Regional Manager may approve, reject, return, or modify this regional request."}
                           </p>
                         )}
                       </CardContent>
@@ -4682,16 +4806,18 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                 </DialogHeader>
                 {regionalManagerMemoReview?.leave_plan_request && (() => {
                   const memoRequest = regionalManagerMemoReview.leave_plan_request
-                  const startDate = String(memoRequest.memo_preview_start_date || memoRequest.adjusted_start_date || memoRequest.preferred_start_date || "")
-                  const endDate = String(memoRequest.memo_preview_end_date || memoRequest.adjusted_end_date || memoRequest.preferred_end_date || "")
-                  const approvedDays = Number(memoRequest.memo_preview_days ?? memoRequest.adjusted_days ?? memoRequest.requested_days ?? 0)
-                  const entitledLabel = String(memoRequest.memo_preview_entitled_label || `${Number(memoRequest.entitlement_days ?? memoRequest.annual_leave_days ?? approvedDays)} day(s)`)
-                  const memoRemarks = String(memoRequest.memo_preview_remarks || memoRequest.adjustment_reason || "No day adjustment applied")
+                  const startDate = String(regionalManagerMemoTable.startDate || memoRequest.memo_preview_start_date || memoRequest.adjusted_start_date || memoRequest.preferred_start_date || "")
+                  const endDate = String(regionalManagerMemoTable.endDate || memoRequest.memo_preview_end_date || memoRequest.adjusted_end_date || memoRequest.preferred_end_date || "")
+                  const approvedDays = Number(regionalManagerMemoTable.grantedDays || memoRequest.memo_preview_days || memoRequest.adjusted_days || memoRequest.requested_days || 0)
+                  const entitledDays = Number(regionalManagerMemoTable.entitledDays || memoRequest.entitlement_days || memoRequest.annual_leave_days || approvedDays)
+                  const entitledLabel = `${entitledDays} day(s)`
+                  const memoRemarks = String(regionalManagerMemoTable.remarks || memoRequest.memo_preview_remarks || memoRequest.adjustment_reason || "No day adjustment applied")
                   const reference = getSavedRegionalReference(memoRequest)
                   const approvalOpensOn = getRegionalManagerApprovalOpensOn(memoRequest)
                   const approvalWindowOpen = isRegionalManagerApprovalWindowOpen(memoRequest)
                   const ccList = buildLeaveMemoCc(regionalManagerMemoCc).split(/\r?\n/).filter(Boolean)
-                  const resumeDate = String(memoRequest.memo_preview_return_date || nextBusinessDateIso(endDate) || "")
+                  const memoTableDates = startDate ? calculateAnnualLeaveMemoDates({ startDate, entitlementDays: entitledDays, grantedDays: approvedDays, daysAlreadyEnjoyed: 0, travellingDays: 0 }) : null
+                  const resumeDate = String(memoTableDates?.resumptionDate?.toISOString().slice(0, 10) || memoRequest.memo_preview_return_date || nextBusinessDateIso(endDate) || "")
                   return (
                     <div className="grid min-h-0 flex-1 gap-4 overflow-y-auto p-4 lg:grid-cols-2">
                       <div className="min-h-0 overflow-y-auto rounded-xl border border-border bg-muted/40 p-3 sm:p-5">
@@ -4742,6 +4868,17 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                               </tbody>
                             </table>
                           </div>
+                          <section aria-label="Leave review and approval trail" className="space-y-1 rounded border border-border bg-muted/30 p-3 text-xs">
+                            <p className="font-semibold text-foreground">Review and approval trail</p>
+                            <p className="text-muted-foreground">Regional route: Regional HR Office → Regional Manager</p>
+                            {memoRequest.hod_reviewer_name ? (
+                              <p>HOD endorsement: {memoRequest.hod_reviewer_name} · {String(memoRequest.hod_decision || "pending").replace(/_/g, " ")}{memoRequest.hod_reviewed_at ? ` · ${fmtDate(memoRequest.hod_reviewed_at)}` : ""}</p>
+                            ) : (
+                              <p className="text-muted-foreground">HOD endorsement: Not required for this regional route</p>
+                            )}
+                            <p>Regional HR Office: {memoRequest.hr_office_reviewer_name || "Review completed"}{memoRequest.hr_office_reviewed_at ? ` · ${fmtDate(memoRequest.hr_office_reviewed_at)}` : ""}</p>
+                            <p>Regional Manager: {memoRequest.regional_manager_approved_at ? `${memoRequest.regional_manager_name || "Approved"} · ${fmtDate(memoRequest.regional_manager_approved_at)}` : "Pending approval; signature is applied after approval."}</p>
+                          </section>
                           {resumeDate && <p className="text-sm">You are to resume duty on <strong>{fmtFormalDate(resumeDate)}</strong>.</p>}
                           {!regionalManagerMemoBody.toLowerCase().includes("pleasant and relaxing vacation") && (
                             <p className="text-sm">We wish you a pleasant and relaxing vacation.</p>
@@ -4762,6 +4899,59 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                             You can prepare and save this memo now. Approval actions unlock {approvalOpensOn ? `on ${fmtDate(approvalOpensOn)}` : "within two months of the leave start date"}.
                           </div>
                         )}
+                        <section aria-labelledby="regional-manager-memo-table-title" className="space-y-3 rounded-lg border border-blue-200 bg-blue-50/60 p-4">
+                          <div>
+                            <h3 id="regional-manager-memo-table-title" className="text-sm font-semibold text-blue-950">Annual leave table figures</h3>
+                            <p className="mt-1 text-xs leading-relaxed text-blue-900">Edit entitled and granted days and the table remarks. The start date follows Regional HR&apos;s saved date; the end and return dates recalculate from granted working days. Use Adjust &amp; Approve on the request card to change dates directly.</p>
+                          </div>
+                          <div className="grid gap-3 sm:grid-cols-2">
+                            <div className="space-y-1">
+                              <Label htmlFor="regional-memo-entitled-days">Entitled days (total)</Label>
+                              <Input id="regional-memo-entitled-days" type="number" min="0" max="365" step="1" value={regionalManagerMemoTable.entitledDays} onChange={(event) => setRegionalManagerMemoTable((current) => ({ ...current, entitledDays: event.target.value }))} />
+                            </div>
+                            <div className="space-y-1">
+                              <Label htmlFor="regional-memo-granted-days">Granted working days</Label>
+                              <Input
+                                id="regional-memo-granted-days"
+                                type="number"
+                                min="1"
+                                max="365"
+                                step="1"
+                                value={regionalManagerMemoTable.grantedDays}
+                                onChange={(event) => {
+                                  const value = event.target.value
+                                  const days = Number(value)
+                                  const currentTable = regionalManagerMemoTable
+                                  const start = currentTable.startDate || startDate
+                                  const previousEnd = currentTable.endDate || endDate
+                                  const previousDays = Number(currentTable.grantedDays || approvedDays)
+                                  if (!Number.isInteger(days) || days < 1 || days > 365 || !start) {
+                                    setRegionalManagerMemoTable((current) => ({ ...current, grantedDays: value }))
+                                    return
+                                  }
+                                  const dateCalculation = calculateAnnualLeaveMemoDates({
+                                    startDate: start,
+                                    entitlementDays: Number(currentTable.entitledDays || entitledDays),
+                                    grantedDays: days,
+                                    daysAlreadyEnjoyed: 0,
+                                    travellingDays: 0,
+                                  })
+                                  const nextEnd = dateCalculation.endDate.toISOString().slice(0, 10)
+                                  setRegionalManagerMemoTable((current) => ({ ...current, grantedDays: value, endDate: nextEnd }))
+                                  setRegionalManagerMemoBody((body) => ensureAnnualLeavePeriodSentence(
+                                    syncMemoLeaveDates(body, { start, end: previousEnd, days: previousDays }, { start, end: nextEnd, days }),
+                                    start,
+                                    nextEnd,
+                                  ))
+                                }}
+                              />
+                            </div>
+                            <div className="space-y-1 sm:col-span-2">
+                              <Label htmlFor="regional-memo-table-remarks">Table remarks</Label>
+                              <Textarea id="regional-memo-table-remarks" rows={2} maxLength={1000} value={regionalManagerMemoTable.remarks} onChange={(event) => setRegionalManagerMemoTable((current) => ({ ...current, remarks: event.target.value }))} placeholder="Explain the leave day adjustments" />
+                            </div>
+                          </div>
+                        </section>
                         <TrackedMemoEditor
                           title="Annual leave memo draft"
                           originalLabel={memoRequest.memo_preview_has_saved_manager_draft ? "Previously saved manager draft" : "Official annual leave template"}
@@ -5785,8 +5975,12 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                                 days: Number(req.adjusted_days || req.requested_days || 0),
                               }
                               const currentMemoDates = { start: adjStart, end: adjEnd, days: Number(finalDays || 0) }
+                              const synchronizedBody = syncMemoLeaveDates(initialBody, previousMemoDates, currentMemoDates)
+                              const completeMemoBody = String(req.leave_type_key || "").toLowerCase() === "annual"
+                                ? ensureAnnualLeavePeriodSentence(synchronizedBody, currentMemoDates.start, currentMemoDates.end)
+                                : synchronizedBody
                               setOfficeMemoSubject((p) => ({ ...p, [req.id]: pickFinalMemoField(req.memo_draft_subject, fallbackSubject, req.memo_draft_subject, req.memo_draft_body) }))
-                              setOfficeMemoBody((p) => ({ ...p, [req.id]: syncMemoLeaveDates(initialBody, previousMemoDates, currentMemoDates) }))
+                              setOfficeMemoBody((p) => ({ ...p, [req.id]: completeMemoBody }))
                               officeMemoDateSnapshots.current[String(req.id)] = currentMemoDates
                               setOfficeMemoCc((p) => ({ ...p, [req.id]: getAdditionalLeaveMemoCc(req.memo_draft_cc || renderedTemplate.cc || memoTpl.cc) }))
                               
@@ -7035,7 +7229,14 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <p className="text-sm font-semibold text-slate-800">All Leave Requests</p>
-                      <p className="text-xs text-slate-500 mt-0.5">{allRequestsFiltered.length} of {allRequestsSource.length} {isRegionalHr ? "regional" : (isHrOffice || isHrApprover || isAdmin || isNationwideAnnualLeaveViewer) ? "nationwide" : "visible"} requests</p>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        {isAdmin
+                          ? adminAllRequestsLoading
+                            ? "Loading selected month…"
+                            : `${allRequestsTotalItems === 0 ? 0 : Math.min((allRequestsPage - 1) * allRequestsPageSize + 1, allRequestsTotalItems)}–${Math.min(allRequestsPage * allRequestsPageSize, allRequestsTotalItems)} of ${allRequestsTotalItems} active requests`
+                          : `${allRequestsFiltered.length} of ${allRequestsSource.length} ${isRegionalHr ? "regional" : (isHrOffice || isHrApprover || isNationwideAnnualLeaveViewer) ? "nationwide" : "visible"} requests`}
+                      </p>
+                      {isAdmin && <p className="mt-1 text-xs text-slate-500">Only January loads by default. Select another month, or choose All years to search historical requests.</p>}
                       {isRegionalHr && <p className="mt-1 text-xs text-emerald-800">Annual leave starting next month can be edited here; add the official reference and save to forward, or update a request still awaiting manager approval.</p>}
                     </div>
                     <Button
@@ -7051,8 +7252,32 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                         void downloadLeaveRequestsExcel(allRequestsFiltered, `${fileName}-${new Date().toISOString().slice(0, 10)}.xlsx`, reportName)
                       }}
                     >
-                      <Download className="w-3 h-3 mr-1" /> Export Excel ({allRequestsFiltered.length})
+                      <Download className="w-3 h-3 mr-1" /> {isAdmin ? "Export page" : "Export Excel"} ({allRequestsFiltered.length})
                     </Button>
+                  </div>
+                  <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
+                    {isAdmin && (
+                      <div className="flex flex-wrap items-center gap-3">
+                        <Label htmlFor="all-requests-year-filter" className="text-xs font-medium text-slate-600">Leave year</Label>
+                        <Select value={allRequestsYearFilter} onValueChange={(value) => {
+                          setAllRequestsYearFilter(value)
+                          setAllRequestsAnnualMonthFilter(value === "all" ? "all" : "01")
+                          setAllRequestsPage(1)
+                        }}>
+                          <SelectTrigger id="all-requests-year-filter" className="h-8 w-52"><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="active">Upcoming annual year ({annualPlanningYear})</SelectItem>
+                            <SelectItem value="all">All leave years</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    )}
+                    <div className="flex gap-1 overflow-x-auto pb-1" role="tablist" aria-label="Filter All Requests by annual leave start month">
+                      <Button type="button" size="sm" role="tab" aria-selected={allRequestsAnnualMonthFilter === "all"} variant={allRequestsAnnualMonthFilter === "all" ? "default" : "outline"} className="h-8 shrink-0" onClick={() => { setAllRequestsAnnualMonthFilter("all"); setAllRequestsPage(1) }}>All months</Button>
+                      {ANNUAL_START_MONTH_OPTIONS.map((month) => (
+                        <Button key={month.value} type="button" size="sm" role="tab" aria-selected={allRequestsAnnualMonthFilter === month.value} variant={allRequestsAnnualMonthFilter === month.value ? "default" : "outline"} className="h-8 shrink-0" disabled={isAdmin && allRequestsYearFilter === "all"} onClick={() => { setAllRequestsAnnualMonthFilter(month.value); setAllRequestsPage(1) }}>{month.label.slice(0, 3)}</Button>
+                      ))}
+                    </div>
                   </div>
                   <div className="flex flex-wrap items-end gap-2">
                     <div className="relative min-w-[220px]">
@@ -7081,15 +7306,6 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                         <SelectItem value="hr_rejected">HR Rejected</SelectItem>
                       </SelectContent>
                     </Select>
-                    <Select value={allRequestsAnnualMonthFilter} onValueChange={(value) => { setAllRequestsAnnualMonthFilter(value); setAllRequestsPage(1) }}>
-                      <SelectTrigger className="h-9 w-48"><SelectValue placeholder="Annual start month" /></SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="all">All annual start months</SelectItem>
-                        {ANNUAL_START_MONTH_OPTIONS.map((month) => (
-                          <SelectItem key={month.value} value={month.value}>{month.label}</SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
                     <Select value={allRequestsLocationFilter} onValueChange={(value) => { setAllRequestsLocationFilter(value); setAllRequestsPage(1) }}>
                       <SelectTrigger className="h-9 w-44"><SelectValue placeholder="All locations" /></SelectTrigger>
                       <SelectContent>
@@ -7104,7 +7320,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                         {allLeaveDepts.map((dept) => <SelectItem key={dept} value={dept}>{dept}</SelectItem>)}
                       </SelectContent>
                     </Select>
-                    {(allRequestsSearch.trim() || allRequestsStatusFilter !== "all" || allRequestsAnnualMonthFilter !== "all" || allRequestsLocationFilter !== "all" || allRequestsDeptFilter !== "all") && (
+                    {(allRequestsSearch.trim() || allRequestsStatusFilter !== "all" || allRequestsAnnualMonthFilter !== "01" || allRequestsYearFilter !== "active" || allRequestsLocationFilter !== "all" || allRequestsDeptFilter !== "all") && (
                       <Button
                         type="button"
                         size="sm"
@@ -7113,7 +7329,8 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                         onClick={() => {
                           setAllRequestsSearch("")
                           setAllRequestsStatusFilter("all")
-                          setAllRequestsAnnualMonthFilter("all")
+                          setAllRequestsYearFilter("active")
+                          setAllRequestsAnnualMonthFilter("01")
                           setAllRequestsLocationFilter("all")
                           setAllRequestsDeptFilter("all")
                           setAllRequestsPage(1)
@@ -7125,13 +7342,19 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                   </div>
                 </div>
               </div>
-              {allRequestsFiltered.length === 0 ? (
+              {isAdmin && adminAllRequestsError ? (
+                <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">{adminAllRequestsError instanceof Error ? adminAllRequestsError.message : "Unable to load the selected leave requests."}</div>
+              ) : isAdmin && adminAllRequestsLoading && allRequestsFiltered.length === 0 ? (
+                <div className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white py-12 text-sm text-slate-500"><Loader2 className="h-4 w-4 animate-spin" />Loading selected leave requests…</div>
+              ) : allRequestsFiltered.length === 0 ? (
                 <div className="text-center py-16 text-slate-500 bg-white rounded-xl border border-slate-200">
                   <LayoutList className="w-10 h-10 mx-auto mb-3 text-slate-300" />
                   <p className="font-medium">
-                    {allRequestsAnnualMonthFilter !== "all"
-                      ? `No annual leave starts in ${ANNUAL_START_MONTH_OPTIONS.find((month) => month.value === allRequestsAnnualMonthFilter)?.label || "this month"}.`
-                      : "No leave requests found"}
+                    {allRequestsSearch.trim() || allRequestsStatusFilter !== "all"
+                      ? "No requests match these filters."
+                      : allRequestsAnnualMonthFilter !== "all"
+                        ? `No annual leave starts in ${ANNUAL_START_MONTH_OPTIONS.find((month) => month.value === allRequestsAnnualMonthFilter)?.label || "this month"}.`
+                        : "No leave requests found"}
                   </p>
                 </div>
               ) : (
@@ -7151,6 +7374,9 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                       && !isRegionalManagerApprovalFinalized(req)
                       && (isRegionalHrReviewStage || isForwardedToRegionalManager)
                     const isEditingRegionalAnnual = regionalForwardedEditingId === String(req.id)
+                    const finalizedRequest = ["approved", "hr_approved", "regional_manager_approved", "md_approved"].includes(requestStatus)
+                      || Boolean(req.hr_approved_at || req.regional_manager_approved_at || req.memo_generated || req.memo_generated_at || req.memo_token)
+                    const canAdminRemoveRequest = isAdmin && !req.is_archived && !finalizedRequest
                     return (
                     <Card key={req.id} className="border-slate-200 hover:shadow-sm transition-shadow">
                       <CardContent className="p-4">
@@ -7178,6 +7404,11 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                             <Badge className={`text-xs ${getStatusColor(String(req?.status || ""))}`}>
                               {getStatusLabel(String(req?.status || ""), Boolean(req?.memo_reference_locked))}
                             </Badge>
+                            {canAdminRemoveRequest && (
+                              <Button size="sm" variant="destructive" className="h-7 text-xs" onClick={() => { setAdminDeleteRequest(req); setAdminDeleteReason("") }}>
+                                <Trash2 className="mr-1 h-3 w-3" /> Remove request
+                              </Button>
+                            )}
                             {canEditRegionalAnnual && (
                               <Button
                                 size="sm"
@@ -7301,7 +7532,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
               )}
               {allRequestsFiltered.length > 0 && allRequestsTotalPages > 1 && (
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3">
-                  <p className="text-xs text-slate-500">Page {allRequestsPage} of {allRequestsTotalPages} · Showing {(allRequestsPage - 1) * allRequestsPageSize + 1}–{Math.min(allRequestsPage * allRequestsPageSize, allRequestsFiltered.length)} of {allRequestsFiltered.length}</p>
+                  <p className="text-xs text-slate-500">Page {allRequestsPage} of {allRequestsTotalPages} · Showing {(allRequestsPage - 1) * allRequestsPageSize + 1}–{Math.min(allRequestsPage * allRequestsPageSize, allRequestsTotalItems)} of {allRequestsTotalItems}</p>
                   <div className="flex items-center gap-2">
                     <Button size="sm" variant="outline" onClick={() => setAllRequestsPage((page) => Math.max(1, page - 1))} disabled={allRequestsPage === 1}>
                       <ChevronLeft className="mr-1 h-4 w-4" /> Previous
@@ -7312,6 +7543,44 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                   </div>
                 </div>
               )}
+              <Dialog
+                open={Boolean(adminDeleteRequest)}
+                onOpenChange={(open) => {
+                  if (!open && !adminDeleteSubmitting) {
+                    setAdminDeleteRequest(null)
+                    setAdminDeleteReason("")
+                  }
+                }}
+              >
+                <DialogContent className="sm:max-w-lg">
+                  <DialogHeader>
+                    <DialogTitle>Remove this pending leave request?</DialogTitle>
+                    <DialogDescription>
+                      This removes the request from active records and lets the staff member submit a replacement. The request remains in the audit archive. Finalized requests and requests with balance or payment records are protected.
+                    </DialogDescription>
+                  </DialogHeader>
+                  {adminDeleteRequest && (
+                    <div className="space-y-3">
+                      <div className="rounded-md bg-muted/60 p-3 text-sm">
+                        <p className="font-medium">{fmtName(adminDeleteRequest.user) || "Staff"}</p>
+                        <p className="text-xs text-muted-foreground">{adminDeleteRequest.user?.employee_id || "No employee ID"} · {fmtDate(adminDeleteRequest.adjusted_start_date || adminDeleteRequest.preferred_start_date)}</p>
+                      </div>
+                      <div className="space-y-1">
+                        <Label htmlFor="admin-leave-delete-reason">Reason for removal</Label>
+                        <Textarea id="admin-leave-delete-reason" rows={3} maxLength={1000} value={adminDeleteReason} onChange={(event) => setAdminDeleteReason(event.target.value)} placeholder="Explain why this pending request must be removed" />
+                        <p className="text-xs text-muted-foreground">At least 10 characters; saved to the archive audit log.</p>
+                      </div>
+                    </div>
+                  )}
+                  <DialogFooter>
+                    <Button variant="outline" disabled={adminDeleteSubmitting} onClick={() => setAdminDeleteRequest(null)}>Cancel</Button>
+                    <Button variant="destructive" disabled={adminDeleteSubmitting || adminDeleteReason.trim().length < 10} onClick={() => void submitAdminDeleteRequest()}>
+                      {adminDeleteSubmitting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Trash2 className="mr-2 h-4 w-4" />}
+                      {adminDeleteSubmitting ? "Removing…" : "Remove request"}
+                    </Button>
+                  </DialogFooter>
+                </DialogContent>
+              </Dialog>
             </div>}
           </div>}
         </div>
