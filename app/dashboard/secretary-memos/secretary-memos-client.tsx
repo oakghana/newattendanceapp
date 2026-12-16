@@ -50,6 +50,7 @@ interface LeaveMemo {
   hr_approved_at: string | null
   memo_token: string | null
   memo_reference: string | null
+  reference_number?: string | null
   memo_reference_locked: boolean | null
   user_id: string
   user_profiles: {
@@ -314,8 +315,9 @@ export function SecretaryMemosClient({ profile, loanMemos, leaveMemos, approvedM
       leaveStartDate: memo.start_date,
       staffCategory: memo.staff_category || memo.user_profiles?.staff_category,
       staffPosition: memo.user_profiles?.position,
-      memoReference: memo.memo_reference,
-      memoReferenceLocked: memo.memo_reference_locked,
+  memoReference: memo.memo_reference,
+  referenceNumber: memo.reference_number,
+  memoReferenceLocked: memo.memo_reference_locked,
     })
     if (!access.canDownload) return
     const tokenQuery = memo.memo_token ? `?token=${encodeURIComponent(memo.memo_token)}` : ""

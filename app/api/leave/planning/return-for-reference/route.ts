@@ -42,7 +42,7 @@ export async function POST(request: Request) {
       .from("leave_plan_requests")
       .select(`
         id, user_id, status, workflow_stage, workflow_route, leave_type_key,
-        memo_reference, reference_number, is_archived,
+        memo_reference, is_archived,
         regional_hr_office_user_id, payment_memo_forwarded_to_accounts, accounts_acknowledgment_at,
         user:user_profiles!leave_plan_requests_user_id_fkey(assigned_location_id, region_id)
       `)
@@ -108,10 +108,6 @@ export async function POST(request: Request) {
         update = leave.memo_reference == null
           ? update.is("memo_reference", null)
           : update.eq("memo_reference", leave.memo_reference)
-        update = leave.reference_number == null
-          ? update.is("reference_number", null)
-          : update.eq("reference_number", leave.reference_number)
-
         const { data, error } = await update.select("id").maybeSingle()
         if (error) {
           console.error("[return-for-reference] request update failed:", leave.id, error.message)

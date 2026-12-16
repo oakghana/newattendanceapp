@@ -28,7 +28,7 @@ export async function POST(request: NextRequest) {
 
     const { data: leaveRequest, error: requestError } = await admin
       .from("leave_plan_requests")
-      .select("id, user_id, status, workflow_stage, staff_category, leave_type_key, workflow_route, memo_reference, reference_number, preferred_start_date, preferred_end_date, adjusted_start_date, adjusted_end_date, requested_days, adjusted_days")
+      .select("id, user_id, status, workflow_stage, staff_category, leave_type_key, workflow_route, memo_reference, preferred_start_date, preferred_end_date, adjusted_start_date, adjusted_end_date, requested_days, adjusted_days")
       .eq("id", requestId)
       .maybeSingle()
 

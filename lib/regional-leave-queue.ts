@@ -36,6 +36,13 @@ export function isRegionalManagerForwardedRequest(row: any, routeHint?: string |
   )
 }
 
+export function isRegionalManagerApprovalFinalized(row: any): boolean {
+  const request = requestFromReview(row)
+  const status = normalizeStatus(request?.status)
+  return ["approved", "regional_manager_approved"].includes(status)
+    || Boolean(request?.regional_manager_approved_at)
+}
+
 export function isRegionalManagerApprovalStageOpen(row: any): boolean {
   const request = requestFromReview(row)
   const status = normalizeStatus(request?.status)
@@ -54,7 +61,13 @@ export function isRegionalAnnualManagerStageReview(row: any): boolean {
 }
 
 export function isRegionalAnnualMissingReferenceReview(row: any): boolean {
-  return isRegionalAnnualManagerStageReview(row) && !getSavedRegionalReference(row)
+  const request = requestFromReview(row)
+  const leaveType = String(request?.leave_type_key || "").toLowerCase()
+  return String(request?.workflow_route || "").toLowerCase() === "regional"
+    && ANNUAL_LEAVE_TYPES.has(leaveType)
+    && isRegionalManagerForwardedRequest(request)
+    && !isRegionalManagerApprovalFinalized(request)
+    && !getSavedRegionalReference(request)
 }
 
 export function isRegionalAnnualReadyForApproval(row: any): boolean {

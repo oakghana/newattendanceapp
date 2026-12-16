@@ -50,7 +50,7 @@ import {
   calculateWorkingDays,
 } from "@/lib/leave-planning"
 import { getLeaveWorkflowView } from "@/lib/hr-workflow"
-import { getSavedRegionalReference, isRegionalAnnualApprovedReview, isRegionalAnnualManagerStageReview, isRegionalAnnualMissingReferenceReview, isRegionalAnnualReadyForApproval, isRegionalManagerForwardedRequest } from "@/lib/regional-leave-queue"
+import { getSavedRegionalReference, isRegionalAnnualApprovedReview, isRegionalAnnualManagerStageReview, isRegionalAnnualMissingReferenceReview, isRegionalAnnualReadyForApproval, isRegionalManagerApprovalFinalized, isRegionalManagerApprovalStageOpen, isRegionalManagerForwardedRequest } from "@/lib/regional-leave-queue"
 import { computeLeaveDays, computeReturnToWorkDate, getMaternityEntitlementDays, getMaternityEntitlementWeeks } from "@/lib/leave-policy"
 import { calculateAnnualLeaveMemoBreakdown, addAnnualLeaveWorkingDays } from "@/lib/annual-leave-calculator"
 import { useToast } from "@/hooks/use-toast"
@@ -1273,6 +1273,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
   const [regionalForwardedMonthFilter, setRegionalForwardedMonthFilter] = useState("all")
   const [regionalForwardedSearch, setRegionalForwardedSearch] = useState("")
   const [regionalForwardedPage, setRegionalForwardedPage] = useState(1)
+  const [regionalForwardedEditingId, setRegionalForwardedEditingId] = useState<string | null>(null)
   const [hrOfficeControlsExpanded, setHrOfficeControlsExpanded] = useState(false)
   const [allRequestsSearch, setAllRequestsSearch] = useState("")
   const [allRequestsStatusFilter, setAllRequestsStatusFilter] = useState("all")
@@ -3081,6 +3082,57 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       await loadData()
     } catch (error) {
       toast({ title: "Date update failed", description: error instanceof Error ? error.message : "Could not save the adjusted dates.", variant: "destructive" })
+    } finally {
+      setOfficeSubmitting(null)
+    }
+  }
+
+  const saveForwardedRegionalChanges = async (requestId: string) => {
+    const request = regionalForwardedRequests.find((row: any) => String(row.id) === requestId)
+    if (!isRegionalHr || !request || !isRegionalManagerForwardedRequest(request) || isRegionalManagerApprovalFinalized(request)) {
+      toast({ title: "This request is no longer awaiting Regional Manager approval.", variant: "destructive" })
+      return
+    }
+    const start = String(officeAdjStart[requestId] || request.adjusted_start_date || request.preferred_start_date || "")
+    const end = String(officeAdjEnd[requestId] || request.adjusted_end_date || request.preferred_end_date || "")
+    const reason = String(officeReason[requestId] || "").trim()
+    const reference = getSavedRegionalReference({
+      memo_reference: officeRefNumber[requestId] || request.memo_reference,
+      reference_number: request.reference_number,
+    })
+    if (!start || !end || end < start) {
+      toast({ title: "Valid adjusted dates required", variant: "destructive" })
+      return
+    }
+    if (!reference) {
+      toast({ title: "Regional HR reference required", description: "Save a valid official reference before updating this forwarded request.", variant: "destructive" })
+      return
+    }
+    if (reason.length < 5) {
+      toast({ title: "Reason required", description: "Explain the date or reference correction (at least 5 characters).", variant: "destructive" })
+      return
+    }
+
+    setOfficeSubmitting(requestId)
+    try {
+      const response = await fetch("/api/leave/annual-dates", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          leave_plan_request_id: requestId,
+          adjusted_start_date: start,
+          adjusted_end_date: end,
+          memo_reference: reference,
+          reason,
+        }),
+      })
+      const result = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(result.error || "Could not update this forwarded leave.")
+      toast({ title: "Forwarded request updated", description: "Regional HR changes and the saved reference are now available to the Regional Manager." })
+      setRegionalForwardedEditingId(null)
+      await loadData()
+    } catch (error) {
+      toast({ title: "Could not update forwarded request", description: error instanceof Error ? error.message : "Please try again.", variant: "destructive" })
     } finally {
       setOfficeSubmitting(null)
     }
@@ -5570,7 +5622,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                     <CardHeader className="pb-3">
                       <CardTitle className="text-base">Forwarded Regional Annual Leave</CardTitle>
                       <p className="text-sm leading-5 text-muted-foreground">
-                        Requests leave the active Regional HR queue after forwarding. Review their status here while Regional Managers process approvals.
+                        Forwarded requests leave Operations, but Regional HR can still update dates and the reference here until the Regional Manager approves. Missing references keep requests out of Ready for Approval.
                       </p>
                     </CardHeader>
                     <CardContent className="flex flex-col gap-4">
@@ -5628,27 +5680,75 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                             const endDate = request.adjusted_end_date || request.preferred_end_date
                             const decision = String(request.hod_decision || "").toLowerCase()
                             const status = String(request.status || "").toLowerCase().replace(/[-\s]+/g, "_")
-                            const isWaitingForManager = status === "pending_regional_manager_approval" || String(request.workflow_stage || "").toLowerCase().replace(/[\s-]+/g, "_") === "pending_regional_manager_approval"
-                            const missingRegionalReference = isWaitingForManager && !getSavedRegionalReference(request)
-                            const label = decision === "rejected"
-                              ? "Returned by Regional Manager"
-                              : decision === "changes_requested"
-                                ? "Changes requested"
-                                : missingRegionalReference
-                                  ? "Needs Regional HR Reference"
-                                  : isWaitingForManager
-                                    ? "Ready for Regional Manager"
+                            const isUnapprovedManagerRequest = isRegionalManagerForwardedRequest(request) && !isRegionalManagerApprovalFinalized(request)
+                            const missingRegionalReference = isUnapprovedManagerRequest && !getSavedRegionalReference(request)
+                            const label = missingRegionalReference
+                              ? "Needs Regional HR Reference"
+                              : decision === "rejected"
+                                ? "Returned by Regional Manager"
+                                : decision === "changes_requested"
+                                  ? "Changes requested"
+                                  : isUnapprovedManagerRequest
+                                    ? "Awaiting Regional Manager Approval"
                                     : getStatusLabel(String(request.status || ""))
                             return (
                               <Card key={request.id} className="border-border shadow-none">
-                                <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-start sm:justify-between">
-                                  <div className="min-w-0">
-                                    <p className="font-semibold text-foreground">{fmtName(request.user)}</p>
-                                    <p className="text-xs text-muted-foreground">{request.user?.employee_id || "No employee ID"} · {request.user?.geofence_locations?.name || request.user?.location_name || "Location not set"}</p>
-                                    <p className="mt-2 text-sm text-muted-foreground">Annual leave · {fmtDate(startDate)} to {fmtDate(endDate)} · {Number(request.adjusted_days ?? request.requested_days ?? 0)} day(s)</p>
-                                    <p className="mt-1 text-xs text-muted-foreground">Forwarded {fmtDate(request.hr_office_reviewed_at || request.updated_at)} · Memo reference: {getSavedRegionalReference(request) || "Not recorded"}</p>
+                                <CardContent className="flex flex-col gap-3 p-4">
+                                  <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                                    <div className="min-w-0">
+                                      <p className="font-semibold text-foreground">{fmtName(request.user)}</p>
+                                      <p className="text-xs text-muted-foreground">{request.user?.employee_id || "No employee ID"} · {request.user?.geofence_locations?.name || request.user?.location_name || "Location not set"}</p>
+                                      <p className="mt-2 text-sm text-muted-foreground">Annual leave · {fmtDate(startDate)} to {fmtDate(endDate)} · {Number(request.adjusted_days ?? request.requested_days ?? 0)} day(s)</p>
+                                      <p className="mt-1 text-xs text-muted-foreground">Forwarded {fmtDate(request.hr_office_reviewed_at || request.updated_at)} · Memo reference: {getSavedRegionalReference(request) || "Not recorded"}</p>
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <Badge variant={missingRegionalReference || decision === "rejected" || decision === "changes_requested" ? "outline" : "secondary"} className={missingRegionalReference ? "border-amber-300 text-amber-800" : ""}>{label}</Badge>
+                                      {isRegionalHr && isUnapprovedManagerRequest && (
+                                        <Button
+                                          size="sm"
+                                          variant="outline"
+                                          onClick={() => {
+                                            if (isEditingForwardedRequest) {
+                                              setRegionalForwardedEditingId(null)
+                                              return
+                                            }
+                                            setRegionalForwardedEditingId(String(request.id))
+                                            setOfficeAdjStart((current) => ({ ...current, [request.id]: String(request.adjusted_start_date || request.preferred_start_date || "") }))
+                                            setOfficeAdjEnd((current) => ({ ...current, [request.id]: String(request.adjusted_end_date || request.preferred_end_date || "") }))
+                                            setOfficeRefNumber((current) => ({ ...current, [request.id]: getSavedRegionalReference(request) }))
+                                            setOfficeReason((current) => ({ ...current, [request.id]: "" }))
+                                          }}
+                                        >
+                                          {isEditingForwardedRequest ? "Cancel edit" : "Edit dates / reference"}
+                                        </Button>
+                                      )}
+                                    </div>
                                   </div>
-                                  <Badge variant={missingRegionalReference || decision === "rejected" || decision === "changes_requested" ? "outline" : "secondary"} className={missingRegionalReference ? "border-amber-300 text-amber-800" : ""}>{label}</Badge>
+                                  {isEditingForwardedRequest && isRegionalHr && isUnapprovedManagerRequest && (
+                                    <div className="grid gap-3 rounded-lg border border-blue-200 bg-blue-50/40 p-3 sm:grid-cols-2">
+                                      <div className="space-y-1">
+                                        <Label htmlFor={`forwarded-start-${request.id}`}>Adjusted start date</Label>
+                                        <Input id={`forwarded-start-${request.id}`} type="date" value={officeAdjStart[request.id] || ""} onChange={(event) => setOfficeAdjStart((current) => ({ ...current, [request.id]: event.target.value }))} />
+                                      </div>
+                                      <div className="space-y-1">
+                                        <Label htmlFor={`forwarded-end-${request.id}`}>Adjusted end date</Label>
+                                        <Input id={`forwarded-end-${request.id}`} type="date" value={officeAdjEnd[request.id] || ""} onChange={(event) => setOfficeAdjEnd((current) => ({ ...current, [request.id]: event.target.value }))} />
+                                      </div>
+                                      <div className="space-y-1 sm:col-span-2">
+                                        <Label htmlFor={`forwarded-reference-${request.id}`}>Official Regional HR reference</Label>
+                                        <Input id={`forwarded-reference-${request.id}`} value={officeRefNumber[request.id] || ""} onChange={(event) => setOfficeRefNumber((current) => ({ ...current, [request.id]: event.target.value }))} placeholder="Enter the official reference before manager approval" />
+                                      </div>
+                                      <div className="space-y-1 sm:col-span-2">
+                                        <Label htmlFor={`forwarded-reason-${request.id}`}>Reason for edit</Label>
+                                        <Textarea id={`forwarded-reason-${request.id}`} value={officeReason[request.id] || ""} onChange={(event) => setOfficeReason((current) => ({ ...current, [request.id]: event.target.value }))} placeholder="Explain the date or reference correction" rows={2} />
+                                      </div>
+                                      <div className="flex justify-end sm:col-span-2">
+                                        <Button size="sm" disabled={officeSubmitting === String(request.id)} onClick={() => saveForwardedRegionalChanges(String(request.id))}>
+                                          {officeSubmitting === String(request.id) ? "Saving…" : "Save forwarded changes"}
+                                        </Button>
+                                      </div>
+                                    </div>
+                                  )}
                                 </CardContent>
                               </Card>
                             )

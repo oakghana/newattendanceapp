@@ -68,8 +68,8 @@ export async function GET(request: NextRequest) {
           hr_signature_image_url,
           hr_signature_data_url,
           hr_approval_note,
-          memo_token,
-          memo_reference
+  memo_token,
+  memo_reference
         `)
         .in("status", ["approved", "hr_approved", "regional_manager_approved"])
         .not("memo_reference", "is", null)
@@ -148,8 +148,9 @@ export async function GET(request: NextRequest) {
         leaveStartDate: memo.start_date,
         staffCategory: memo.staff_category,
         staffPosition: memo.staff_position,
-        memoReference: memo.memo_reference,
-        memoReferenceLocked: memo.memo_reference_locked,
+  memoReference: memo.memo_reference,
+  referenceNumber: memo.reference_number,
+  memoReferenceLocked: memo.memo_reference_locked,
       }).canDownload)
 
       return NextResponse.json({ memos: downloadableMemos })
@@ -297,8 +298,9 @@ export async function GET(request: NextRequest) {
         leaveStartDate: memo.start_date,
         staffCategory: memo.staff_category,
         staffPosition: memo.staff_position,
-        memoReference: memo.memo_reference,
-        memoReferenceLocked: memo.memo_reference_locked,
+  memoReference: memo.memo_reference,
+  referenceNumber: memo.reference_number,
+  memoReferenceLocked: memo.memo_reference_locked,
       }).canDownload)
 
       return NextResponse.json({ memos: downloadableMemos })

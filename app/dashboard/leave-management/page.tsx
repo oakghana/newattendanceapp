@@ -74,7 +74,7 @@ export default async function LeaveManagementPage() {
       // Preloading the same source keeps the Request tab aligned with the Apply flow.
       admin
         .from("leave_plan_requests")
-        .select("id, user_id, preferred_start_date, preferred_end_date, reason, leave_type_key, status, workflow_route, workflow_stage, created_at, adjusted_start_date, adjusted_end_date, hod_decision, memo_token, memo_reference, reference_number, user_profiles:user_id(first_name, last_name, position)")
+        .select("id, user_id, preferred_start_date, preferred_end_date, reason, leave_type_key, status, workflow_route, workflow_stage, created_at, adjusted_start_date, adjusted_end_date, hod_decision, memo_token, memo_reference, user_profiles:user_id(first_name, last_name, position)")
         .eq("user_id", user.id)
         .order("created_at", { ascending: false })
         .limit(50),
@@ -111,7 +111,7 @@ export default async function LeaveManagementPage() {
     if (isAdmin) {
       const { data: adminRequests } = await admin
         .from("leave_plan_requests")
-        .select("id, user_id, preferred_start_date, preferred_end_date, reason, leave_type_key, status, hod_decision, workflow_route, workflow_stage, created_at, memo_token, memo_reference, reference_number, user_profiles:user_id(first_name, last_name, employee_id, assigned_location_id)")
+        .select("id, user_id, preferred_start_date, preferred_end_date, reason, leave_type_key, status, hod_decision, workflow_route, workflow_stage, created_at, memo_token, memo_reference, user_profiles:user_id(first_name, last_name, employee_id, assigned_location_id)")
         .in("status", ["pending_hod_review", "pending_hod", "pending_manager_review", "pending_regional_hr_review", "pending_regional_manager_approval", "pending_review", "submitted"])
         .order("created_at", { ascending: true })
         .limit(500)
@@ -147,8 +147,7 @@ export default async function LeaveManagementPage() {
             created_at: request.created_at,
             memo_token: request.memo_token || null,
             memo_reference: request.memo_reference || null,
-            reference_number: request.reference_number || null,
-            user_name: `${staff.first_name || ""} ${staff.last_name || ""}`.trim(),
+                  user_name: `${staff.first_name || ""} ${staff.last_name || ""}`.trim(),
           },
         }
       })
@@ -266,7 +265,7 @@ export default async function LeaveManagementPage() {
       if (regionalStaffIds.length > 0) {
         const { data: regionalRequests } = await admin
           .from("leave_plan_requests")
-          .select("id, user_id, preferred_start_date, preferred_end_date, adjusted_start_date, adjusted_end_date, adjusted_days, reason, leave_type_key, status, hod_decision, workflow_route, workflow_stage, created_at, memo_token, memo_reference, reference_number, user_profiles:user_id(first_name, last_name, employee_id, assigned_location_id, region_id)")
+          .select("id, user_id, preferred_start_date, preferred_end_date, adjusted_start_date, adjusted_end_date, adjusted_days, reason, leave_type_key, status, hod_decision, workflow_route, workflow_stage, created_at, memo_token, memo_reference, user_profiles:user_id(first_name, last_name, employee_id, assigned_location_id, region_id)")
           .in("user_id", regionalStaffIds)
           .eq("workflow_route", "regional")
           .in("status", isRegionalManager ? ["pending_regional_manager_approval", "approved", "regional_manager_approved"] : ["pending_regional_hr_office_review", "pending_regional_hr_review", "regional_hr_office_review", "pending_regional_manager_approval"])
@@ -317,8 +316,7 @@ export default async function LeaveManagementPage() {
             created_at: request.created_at,
             memo_token: request.memo_token || null,
             memo_reference: request.memo_reference || null,
-            reference_number: request.reference_number || null,
-            user_name: `${request.user_profiles?.first_name || ""} ${request.user_profiles?.last_name || ""}`.trim(),
+                  user_name: `${request.user_profiles?.first_name || ""} ${request.user_profiles?.last_name || ""}`.trim(),
           },
         }))
       }
@@ -356,7 +354,6 @@ export default async function LeaveManagementPage() {
       hod_decision: request.hod_decision,
       memo_token: request.memo_token || null,
       memo_reference: request.memo_reference || null,
-      reference_number: request.reference_number || null,
       user_name: `${request.user_profiles?.first_name || profile.first_name || ""} ${request.user_profiles?.last_name || profile.last_name || ""}`.trim() || user.email || "Staff member",
       department: (profileWithDepartment.departments as any)?.name || "",
       location: userLocationName || "",

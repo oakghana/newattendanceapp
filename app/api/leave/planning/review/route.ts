@@ -133,7 +133,7 @@ export async function POST(request: NextRequest) {
     // not authoritative and older review cards do not include workflow_route.
     const { data: workflowRequest, error: workflowRequestError } = await admin
       .from("leave_plan_requests")
-      .select("user_id, workflow_route, leave_type_key, memo_reference, reference_number, status, hod_decision, preferred_start_date, staff_category, user_profiles:user_id(role, staff_category, position)")
+      .select("user_id, workflow_route, leave_type_key, memo_reference, status, hod_decision, preferred_start_date, staff_category, user_profiles:user_id(role, staff_category, position)")
       .eq("id", leave_plan_request_id)
       .maybeSingle()
     if (workflowRequestError && isSchemaIssue(workflowRequestError)) return schemaIssueResponse(workflowRequestError)

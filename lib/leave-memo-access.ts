@@ -1,3 +1,5 @@
+import { getSavedRegionalReference } from "./regional-leave-queue"
+
 export interface LeaveMemoAccessInput {
   status: string | null | undefined
   workflowStage: string | null | undefined
@@ -7,6 +9,7 @@ export interface LeaveMemoAccessInput {
   staffPosition?: string | null
   workflowRoute?: string | null
   memoReference: string | null | undefined
+  referenceNumber?: string | null
   memoReferenceLocked: boolean | null | undefined
 }
 
@@ -63,9 +66,10 @@ export function getLeaveMemoAccess(
   const leaveType = String(input.leaveType || "").trim().toLowerCase().replace(/_/g, " ")
   const memoReference = String(input.memoReference || "").trim()
   const hasMemoReference = Boolean(memoReference) && !/^(?:n\/?a|not[\s-]?recorded|none|pending|awaiting(?:\s+.*)?|[-–—]+)$/i.test(memoReference)
+  const hasRegionalMemoReference = Boolean(getSavedRegionalReference({ memo_reference: input.memoReference, reference_number: input.referenceNumber }))
   const isAnnualLeave = ANNUAL_LEAVE_TYPES.has(leaveType)
 
-  if (isRegionalWorkflow && isAnnualLeave && !hasMemoReference) {
+  if (isRegionalWorkflow && isAnnualLeave && !hasRegionalMemoReference) {
     return { canDownload: false, reason: "Regional HR must save the official reference before the annual leave memo is available.", daysUntilStart: null }
   }
   if (!isRegionalWorkflow && (!hasMemoReference || input.memoReferenceLocked !== true)) {

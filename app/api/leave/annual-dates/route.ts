@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { createAdminClient, createClient } from "@/lib/supabase/server"
 import { isAnnualLeaveType } from "@/lib/annual-leave-processing"
+import { calculateRequestedDays } from "@/lib/leave-planning"
 import {
   HR_OFFICE_DATE_EDIT_STATUSES,
   REGIONAL_DATE_EDIT_STATUSES,
@@ -9,8 +10,7 @@ import {
 } from "@/lib/annual-leave-date-edit"
 import { canNonRegionalPipelineAct } from "@/lib/hr-workflow"
 import { isRegionalManagerScopeMatch, resolveOwnedLocationIdsForRegionalOffice } from "@/lib/regional-manager-scope"
-
-const MS_PER_DAY = 86400000
+import { getSavedRegionalReference } from "@/lib/regional-leave-queue"
 
 export async function PATCH(request: NextRequest) {
   try {
@@ -35,6 +35,8 @@ export async function PATCH(request: NextRequest) {
     const start = String(body?.adjusted_start_date || "")
     const end = String(body?.adjusted_end_date || "")
     const reason = String(body?.reason || "").trim()
+    const hasMemoReferenceInput = Object.prototype.hasOwnProperty.call(body || {}, "memo_reference")
+    const submittedMemoReference = String(body?.memo_reference || "").trim()
     if (!requestId || !start || !end) {
       return NextResponse.json({ error: "A request, start date and end date are required." }, { status: 400 })
     }
@@ -47,11 +49,12 @@ export async function PATCH(request: NextRequest) {
     if (Number.isNaN(startDate.getTime()) || Number.isNaN(endDate.getTime()) || endDate < startDate) {
       return NextResponse.json({ error: "The end date must be on or after the start date." }, { status: 400 })
     }
-    const days = Math.floor((endDate.getTime() - startDate.getTime()) / MS_PER_DAY) + 1
+    const days = calculateRequestedDays(start, end)
+    if (!days || days <= 0) return NextResponse.json({ error: "The selected dates give zero working leave days." }, { status: 400 })
 
     const { data: leave, error: leaveError } = await admin
       .from("leave_plan_requests")
-      .select("id, user_id, status, workflow_stage, leave_type_key, workflow_route, regional_hr_office_user_id, regional_manager_approved_at, hr_approved_at, memo_reference_locked")
+      .select("id, user_id, status, workflow_stage, hod_decision, leave_type_key, workflow_route, regional_hr_office_user_id, regional_manager_id, regional_manager_approved_at, hr_approved_at, memo_reference_locked, memo_reference, preferred_start_date, preferred_end_date, adjusted_start_date, adjusted_end_date")
       .eq("id", requestId)
       .maybeSingle()
     if (leaveError) throw leaveError
@@ -63,17 +66,33 @@ export async function PATCH(request: NextRequest) {
     const status = String(leave.status || "")
     const workflowStage = String((leave as any).workflow_stage || "").toLowerCase()
     const isRegionalRoute = String(leave.workflow_route || "").toLowerCase() === "regional"
+    let memoReferenceToSave: string | null = null
+    let wasForwardedToManager = false
 
     if (isRegionalRoute) {
       if (!isRegionalHrRole(actor.role)) {
         return NextResponse.json({ error: "Only Regional HR can change regional annual leave dates." }, { status: 403 })
       }
-      const alreadyForwarded = status === "pending_regional_manager_approval" || workflowStage === "pending_regional_manager_approval"
-      if (!REGIONAL_DATE_EDIT_STATUSES.includes(status) || alreadyForwarded || leave.regional_manager_approved_at) {
+      const forwardedManagerStatuses = new Set(["pending_regional_manager_approval", "regional_rejected", "manager_rejected", "hod_changes_requested", "hod_rejected"])
+      const waitingForManager = forwardedManagerStatuses.has(status) || workflowStage === "pending_regional_manager_approval"
+      wasForwardedToManager = waitingForManager
+      const managerApprovalFinalized = ["approved", "regional_manager_approved"].includes(status) || Boolean(leave.regional_manager_approved_at)
+      if ((!REGIONAL_DATE_EDIT_STATUSES.includes(status) && !forwardedManagerStatuses.has(status)) || managerApprovalFinalized) {
         return NextResponse.json(
           { error: "The Regional Manager has approved this request, so its dates are locked.", code: "DATES_LOCKED" },
           { status: 409 },
         )
+      }
+      const savedReference = getSavedRegionalReference(leave)
+      const enteredReference = hasMemoReferenceInput
+        ? getSavedRegionalReference({ memo_reference: submittedMemoReference })
+        : savedReference
+      if (hasMemoReferenceInput) memoReferenceToSave = enteredReference
+      if (hasMemoReferenceInput && !enteredReference) {
+        return NextResponse.json({ error: "Enter a valid official Regional HR reference number." }, { status: 400 })
+      }
+      if (waitingForManager && !enteredReference) {
+        return NextResponse.json({ error: "A valid Regional HR reference is required while editing a request already forwarded to the Regional Manager." }, { status: 400 })
       }
 
       const { data: staff } = await admin
@@ -107,9 +126,16 @@ export async function PATCH(request: NextRequest) {
       }
     }
 
+    const editedAt = new Date().toISOString()
     const { data: updated, error: updateError } = await admin
       .from("leave_plan_requests")
       .update({
+        ...(wasForwardedToManager ? {
+          status: "pending_regional_manager_approval",
+          workflow_stage: "pending_regional_manager_approval",
+          hod_decision: null,
+          manager_recommendation: reason,
+        } : {}),
         preferred_start_date: start,
         preferred_end_date: end,
         adjusted_start_date: start,
@@ -117,7 +143,8 @@ export async function PATCH(request: NextRequest) {
         requested_days: days,
         adjusted_days: days,
         adjustment_reason: reason,
-        updated_at: new Date().toISOString(),
+        ...(memoReferenceToSave ? { memo_reference: memoReferenceToSave } : {}),
+        updated_at: editedAt,
       })
       .eq("id", requestId)
       .eq("status", status)
@@ -128,6 +155,26 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ error: "This request changed while you were editing it. Reload and try again." }, { status: 409 })
     }
 
+    const { error: auditError } = await admin.from("leave_workflow_audit_events").insert({
+      request_id: requestId,
+      actor_user_id: user.id,
+      event_type: wasForwardedToManager ? "regional_hr_updated_forwarded_annual_leave" : "regional_hr_adjusted_annual_leave",
+      from_status: status,
+      to_status: wasForwardedToManager ? "pending_regional_manager_approval" : status,
+      metadata: {
+        reason,
+        previous_workflow_stage: leave.workflow_stage || null,
+        manager_review_reopened: wasForwardedToManager,
+        old_start_date: leave.adjusted_start_date || leave.preferred_start_date || null,
+        old_end_date: leave.adjusted_end_date || leave.preferred_end_date || null,
+        new_start_date: start,
+        new_end_date: end,
+        old_reference: getSavedRegionalReference(leave),
+        new_reference: memoReferenceToSave || getSavedRegionalReference(leave),
+      },
+    })
+    if (auditError) console.warn("[annual-dates] audit insert failed:", auditError.message)
+
     const reviewerName = [String(actor.first_name || "").trim(), String(actor.last_name || "").trim()].filter(Boolean).join(" ") || "HR"
     await admin
       .from("staff_notifications")
@@ -136,7 +183,13 @@ export async function PATCH(request: NextRequest) {
         type: "leave_plan_dates_updated",
         title: "Your annual leave dates were updated",
         message: `${reviewerName} updated your annual leave to ${start} to ${end} (${days} day(s)). Reason: ${reason}`,
-        data: { leave_plan_request_id: requestId, adjusted_start_date: start, adjusted_end_date: end },
+        data: {
+          leave_plan_request_id: requestId,
+          adjusted_start_date: start,
+          adjusted_end_date: end,
+          memo_reference: memoReferenceToSave || getSavedRegionalReference(leave),
+          workflow_stage: wasForwardedToManager ? "pending_regional_manager_approval" : workflowStage,
+        },
         is_read: false,
       })
       .then(() => {}, () => {})

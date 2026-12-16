@@ -43,7 +43,7 @@ async function findYearlyDuplicateLeaveRequest(
   const normalizedType = ["annual", "annual_leave"].includes(leaveTypeKey) ? "annual" : leaveTypeKey
   let query = admin
     .from("leave_plan_requests")
-    .select("id, status, reference_number, leave_type_key, leave_year_period")
+    .select("id, status, memo_reference, leave_type_key, leave_year_period")
     .eq("user_id", userId)
     .eq("leave_type_key", normalizedType)
     .eq("leave_year_period", leaveYearPeriod)
@@ -68,13 +68,13 @@ async function findYearlyDuplicateLeaveRequest(
   )
   if (approvedRow) {
     return {
-      error: `You already have an approved ${typeLabel} leave request for the ${leaveYearPeriod} leave year (Ref: ${approvedRow.reference_number || approvedRow.id}). The same leave type cannot be approved twice in one leave year.`,
+      error: `You already have an approved ${typeLabel} leave request for the ${leaveYearPeriod} leave year (Ref: ${approvedRow.memo_reference || approvedRow.id}). The same leave type cannot be approved twice in one leave year.`,
     }
   }
 
   const openRow = rows[0]
   return {
-    error: `You already submitted a ${typeLabel} leave request for the ${leaveYearPeriod} leave year (Ref: ${openRow.reference_number || openRow.id}). Please wait for that request to be decided before submitting another one of the same type.`,
+    error: `You already submitted a ${typeLabel} leave request for the ${leaveYearPeriod} leave year (Ref: ${openRow.memo_reference || openRow.id}). Please wait for that request to be decided before submitting another one of the same type.`,
   }
 }
 

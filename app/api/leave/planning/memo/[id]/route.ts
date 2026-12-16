@@ -561,8 +561,9 @@ export async function GET(
       leaveStartDate: String((leaveRequest as any).hr_approved_start_date || (leaveRequest as any).adjusted_start_date || (leaveRequest as any).preferred_start_date || ""),
       staffCategory: String((leaveRequest as any).staff_category || (applicantProfile as any)?.staff_category || ""),
       staffPosition: String((applicantProfile as any)?.position || ""),
-      memoReference: String((leaveRequest as any).memo_reference || ""),
-      memoReferenceLocked: Boolean((leaveRequest as any).memo_reference_locked),
+  memoReference: String((leaveRequest as any).memo_reference || ""),
+  referenceNumber: String((leaveRequest as any).reference_number || ""),
+  memoReferenceLocked: Boolean((leaveRequest as any).memo_reference_locked),
     })
     if (!memoAccess.canDownload) {
       return NextResponse.json({ error: memoAccess.reason || "This leave memo is not available yet." }, { status: 423, headers: { "Cache-Control": "no-store" } })

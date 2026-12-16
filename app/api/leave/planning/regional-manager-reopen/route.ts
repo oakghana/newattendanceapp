@@ -42,7 +42,7 @@ export async function POST(request: Request) {
     const { data: leaveRequest, error: requestError } = await admin
       .from("leave_plan_requests")
       .select(`
-        id, user_id, leave_type_key, workflow_route, workflow_stage, status, is_archived, memo_reference, reference_number,
+        id, user_id, leave_type_key, workflow_route, workflow_stage, status, is_archived, memo_reference,
         regional_manager_user_id, regional_manager_id, regional_manager_approved_at,
         payment_memo_forwarded_to_accounts, accounts_acknowledgment_at, memo_reference_locked,
         regional_manager_approval_note,
