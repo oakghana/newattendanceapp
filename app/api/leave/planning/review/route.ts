@@ -5,7 +5,7 @@ import { calculateRequestedDays, summarizeManagerReviewStatus, type LeavePlanRev
 import { hasReviewerActedOnLeaveStage, isAnnualLeave, canNonRegionalPipelineAct, canRegionalPipelineAct, isHodExemptRole, isSelfLeaveWorkflowRoute } from "@/lib/hr-workflow"
 import { isManagerLeaveCategory } from "@/lib/leave-memo-access"
 import { findRegionalManagerReviewersForStaff, isRegionalManagerScopeMatch, resolveOwnedLocationIdsForRegionalManager, resolveOwnedLocationIdsForRegionalOffice } from "@/lib/regional-manager-scope"
-import { getSavedRegionalReference, isRegionalManagerApprovalStageOpen, isRegionalManagerApprovalWindowOpen } from "@/lib/regional-leave-queue"
+import { getSavedRegionalReference, isRegionalManagerApprovalStageOpen, isRegionalManagerApprovalWindowOpen, isRegionalManagerMemoTableSourceCurrent } from "@/lib/regional-leave-queue"
 
 function isSchemaIssue(error: any) {
   const code = error?.code || ""
@@ -421,6 +421,33 @@ export async function POST(request: NextRequest) {
       String((workflowRequest as any).staff_category || requestUserProfile?.staff_category || ""),
       String(requestUserProfile?.position || ""),
     )
+    const savedRegionalMemoTable = isRegionalManagerApprovalComplete && isAnnualLeave(String(leavePlan.leave_type_key || ""))
+      ? (leavePlan.adjustment_breakdown as any)?.regional_manager_memo_table || null
+      : null
+    if (savedRegionalMemoTable && !isRegionalManagerMemoTableSourceCurrent(leavePlan)) {
+      return NextResponse.json({ error: "Regional HR changed the leave dates after this memo draft was saved. Reopen and save the memo again before approving." }, { status: 409 })
+    }
+    if (savedRegionalMemoTable) {
+      const tableStart = String(isRegionalManagerAdjustedApproval ? nextStartDate : savedRegionalMemoTable.start_date || nextStartDate || "")
+      const tableEnd = String(isRegionalManagerAdjustedApproval ? nextEndDate : savedRegionalMemoTable.end_date || nextEndDate || "")
+      const tableGrantedDays = Number(isRegionalManagerAdjustedApproval ? nextRequestedDays : savedRegionalMemoTable.granted_days)
+      const tableEntitledDays = Number(savedRegionalMemoTable.entitled_days)
+      if (!isValidIsoDate(tableStart) || !isValidIsoDate(tableEnd) || tableEnd < tableStart
+        || !Number.isInteger(tableGrantedDays) || tableGrantedDays < 1 || tableGrantedDays > 365
+        || !Number.isInteger(tableEntitledDays) || tableEntitledDays < 0 || tableEntitledDays > 365) {
+        return NextResponse.json({ error: "The saved memo table figures or date range are invalid. Reopen the memo and save valid values." }, { status: 400 })
+      }
+      if (!isRegionalManagerApprovalWindowOpen({ ...workflowRequest, adjusted_start_date: tableStart })) {
+        return NextResponse.json({ error: "Regional Manager approval is available only when the final annual leave starts within the next two months." }, { status: 409 })
+      }
+      nextStartDate = tableStart
+      nextEndDate = tableEnd
+      nextRequestedDays = tableGrantedDays
+      effectiveEntitlement = tableEntitledDays
+      entitlementExceededWarning = tableEntitledDays > 0 && tableGrantedDays > tableEntitledDays
+        ? `The saved memo grants ${tableGrantedDays} day(s), exceeding the memo entitlement of ${tableEntitledDays} day(s).`
+        : null
+    }
     const isDepartmentHeadApproval = decision === "approved" && !isRegionalForward && !isRegionalManagerApproval
     const regionalManagerReviewers = isRegionalForward
       ? await findRegionalManagerReviewersForStaff(admin, String((leavePlan as any).user_id || ""))
@@ -533,6 +560,16 @@ export async function POST(request: NextRequest) {
     const existingBreakdown = (leavePlan as any).adjustment_breakdown && typeof (leavePlan as any).adjustment_breakdown === "object"
       ? (leavePlan as any).adjustment_breakdown
       : {}
+    const savedMemoTable = savedRegionalMemoTable && typeof savedRegionalMemoTable === "object"
+      ? {
+          ...savedRegionalMemoTable,
+          granted_days: nextRequestedDays,
+          start_date: nextStartDate,
+          end_date: nextEndDate,
+          source_start_date: nextStartDate,
+          source_end_date: nextEndDate,
+        }
+      : null
     requestUpdatePayload.adjusted_start_date = nextStartDate
     requestUpdatePayload.adjusted_end_date = nextEndDate
     requestUpdatePayload.adjusted_days = nextRequestedDays
@@ -549,6 +586,26 @@ export async function POST(request: NextRequest) {
         changed_by: user.id,
         changed_at: new Date().toISOString(),
       },
+      ...(savedMemoTable ? { regional_manager_memo_table: savedMemoTable } : {}),
+    }
+  } else if (isRegionalManagerApprovalComplete && savedRegionalMemoTable) {
+    const existingBreakdown = (leavePlan as any).adjustment_breakdown && typeof (leavePlan as any).adjustment_breakdown === "object"
+      ? (leavePlan as any).adjustment_breakdown
+      : {}
+    const finalMemoTable = {
+      ...savedRegionalMemoTable,
+      start_date: nextStartDate,
+      end_date: nextEndDate,
+      granted_days: nextRequestedDays,
+      source_start_date: nextStartDate,
+      source_end_date: nextEndDate,
+    }
+    requestUpdatePayload.adjusted_start_date = nextStartDate
+    requestUpdatePayload.adjusted_end_date = nextEndDate
+    requestUpdatePayload.adjusted_days = nextRequestedDays
+    requestUpdatePayload.adjustment_breakdown = {
+      ...existingBreakdown,
+      regional_manager_memo_table: finalMemoTable,
     }
   }
 

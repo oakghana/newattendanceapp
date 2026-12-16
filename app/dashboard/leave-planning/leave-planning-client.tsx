@@ -50,7 +50,7 @@ import {
   calculateWorkingDays,
 } from "@/lib/leave-planning"
 import { getLeaveWorkflowView } from "@/lib/hr-workflow"
-import { getSavedRegionalReference, isRegionalAnnualApprovedReview, isRegionalAnnualManagerStageReview, isRegionalAnnualMissingReferenceReview, isRegionalAnnualReadyForApproval, isRegionalManagerApprovalFinalized, isRegionalManagerApprovalStageOpen, isRegionalManagerApprovalWindowOpen, getRegionalManagerApprovalOpensOn, isRegionalManagerForwardedRequest } from "@/lib/regional-leave-queue"
+import { getSavedRegionalReference, isRegionalAnnualApprovedReview, isRegionalAnnualManagerStageReview, isRegionalAnnualMissingReferenceReview, isRegionalAnnualReadyForApproval, isRegionalManagerApprovalFinalized, isRegionalManagerApprovalStageOpen, isRegionalManagerApprovalWindowOpen, getRegionalManagerApprovalOpensOn, isRegionalManagerMemoTableSourceCurrent, isRegionalManagerForwardedRequest } from "@/lib/regional-leave-queue"
 import { computeLeaveDays, computeReturnToWorkDate, getMaternityEntitlementDays, getMaternityEntitlementWeeks } from "@/lib/leave-policy"
 import { calculateAnnualLeaveMemoBreakdown, calculateAnnualLeaveMemoDates, extractAlreadyEnjoyedDays, addAnnualLeaveWorkingDays } from "@/lib/annual-leave-calculator"
 import { resolveEntitlementFromProfile } from "@/lib/annual-leave-entitlement"
@@ -388,6 +388,15 @@ function syncMemoLeaveDates(
     nextBody = nextBody.replace(/(covers\s+)\d+(?=\s+working day\(s\))/i, `$1${current.days}`)
   }
   return nextBody
+}
+
+function ensureAnnualLeavePeriodSentence(body: string, start: string, end: string): string {
+  const currentBody = String(body || "").trim()
+  if (!start || !end || /(with effect from\s+.+\s+to\s+.+|annual leave period\s+(?:is\s+)?from\s+.+\s+to\s+.+)/i.test(currentBody)) {
+    return currentBody
+  }
+  const period = `The approved annual leave period is from ${fmtLongDate(start)} to ${fmtLongDate(end)}.`
+  return currentBody ? `${currentBody}\n\n${period}` : period
 }
 
 function renderMemoDraftTemplate(template: string, data: Record<string, string>) {
@@ -1367,6 +1376,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
   const [regionalManagerMemoSubject, setRegionalManagerMemoSubject] = useState("")
   const [regionalManagerMemoBody, setRegionalManagerMemoBody] = useState("")
   const [regionalManagerMemoCc, setRegionalManagerMemoCc] = useState("")
+  const [regionalManagerMemoTable, setRegionalManagerMemoTable] = useState({ entitledDays: "", grantedDays: "", startDate: "", endDate: "", remarks: "" })
   const [regionalManagerMemoSaving, setRegionalManagerMemoSaving] = useState(false)
   const [missingReferenceReturnIds, setMissingReferenceReturnIds] = useState<string[]>([])
   const [missingReferenceReturnReason, setMissingReferenceReturnReason] = useState("")
@@ -2650,8 +2660,11 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
     if (!body || (previous.start === current.start && previous.end === current.end && previous.days === current.days)) return
 
     const synchronizedBody = syncMemoLeaveDates(body, previous, current)
-    if (synchronizedBody !== body) {
-      setOfficeMemoBody((currentBodies) => ({ ...currentBodies, [requestId]: synchronizedBody }))
+    const nextMemoBody = isAnnual
+      ? ensureAnnualLeavePeriodSentence(synchronizedBody, current.start, current.end)
+      : synchronizedBody
+    if (nextMemoBody !== body) {
+      setOfficeMemoBody((currentBodies) => ({ ...currentBodies, [requestId]: nextMemoBody }))
     }
   }, [officeExpanded, hrOfficeQueue, officeAdjStart, officeAdjEnd, officeHolidayDays, officePriorDays, officeOutstandingDays, officeTravelDays, holidays, officeMemoBody])
 

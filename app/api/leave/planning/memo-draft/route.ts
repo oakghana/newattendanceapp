@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server"
 import { createAdminClient, createClient } from "@/lib/supabase/server"
 import { isAnnualLeave } from "@/lib/hr-workflow"
+import { calculateAnnualLeaveMemoDates } from "@/lib/annual-leave-calculator"
 import {
   getSavedRegionalReference,
   isRegionalManagerApprovalFinalized,
@@ -18,6 +19,12 @@ const REQUEST_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9
 
 function normalizeRole(value: unknown) {
   return String(value || "").toLowerCase().trim().replace(/[\s-]+/g, "_")
+}
+
+function isValidIsoDate(value: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const date = new Date(`${value}T00:00:00.000Z`)
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value
 }
 
 export async function POST(request: Request) {
@@ -44,6 +51,10 @@ export async function POST(request: Request) {
     const memoSubject = String(body?.memo_draft_subject || "").trim()
     const memoBody = String(body?.memo_draft_body || "").trim()
     const memoCc = String(body?.memo_draft_cc || "").trim()
+    const memoTable = body?.memo_draft_table && typeof body.memo_draft_table === "object" ? body.memo_draft_table : null
+    const memoTableEntitledDays = Number(memoTable?.entitled_days)
+    const memoTableGrantedDays = Number(memoTable?.granted_days)
+    const memoTableRemarks = String(memoTable?.remarks || "").trim()
     if (!REQUEST_ID_PATTERN.test(requestId)) {
       return NextResponse.json({ error: "A valid leave request id is required." }, { status: 400 })
     }
@@ -59,10 +70,19 @@ export async function POST(request: Request) {
     if (memoCc.length > 4000) {
       return NextResponse.json({ error: "The memo CC list is too long." }, { status: 400 })
     }
+    if (!memoTable || !Number.isInteger(memoTableEntitledDays) || memoTableEntitledDays < 0 || memoTableEntitledDays > 365) {
+      return NextResponse.json({ error: "Entitled days must be a whole number from 0 to 365." }, { status: 400 })
+    }
+    if (!Number.isInteger(memoTableGrantedDays) || memoTableGrantedDays < 1 || memoTableGrantedDays > 365) {
+      return NextResponse.json({ error: "Granted days must be a whole number from 1 to 365." }, { status: 400 })
+    }
+    if (memoTableRemarks.length > 1000) {
+      return NextResponse.json({ error: "Table remarks cannot exceed 1,000 characters." }, { status: 400 })
+    }
 
     const { data: leaveRequest, error: leaveError } = await admin
       .from("leave_plan_requests")
-      .select("id, user_id, workflow_route, workflow_stage, leave_type_key, status, hod_decision, is_archived, memo_reference, regional_manager_approved_at")
+      .select("id, user_id, workflow_route, workflow_stage, leave_type_key, status, hod_decision, is_archived, memo_reference, regional_manager_approved_at, preferred_start_date, preferred_end_date, adjusted_start_date, adjusted_end_date, adjustment_breakdown")
       .eq("id", requestId)
       .maybeSingle()
     if (leaveError) return NextResponse.json({ error: "Unable to load the leave request." }, { status: 500 })
@@ -76,6 +96,29 @@ export async function POST(request: Request) {
     }
     if (!getSavedRegionalReference(leaveRequest)) {
       return NextResponse.json({ error: "The Regional HR reference must be saved before a manager memo draft can be edited." }, { status: 409 })
+    }
+
+    const sourceStartDate = String(leaveRequest.adjusted_start_date || leaveRequest.preferred_start_date || "")
+    const sourceEndDate = String(leaveRequest.adjusted_end_date || leaveRequest.preferred_end_date || "")
+    if (!isValidIsoDate(sourceStartDate) || !isValidIsoDate(sourceEndDate) || sourceEndDate < sourceStartDate) {
+      return NextResponse.json({ error: "The saved leave period is invalid. Ask Regional HR to correct the dates before editing the memo." }, { status: 409 })
+    }
+    const memoTableEndDate = calculateAnnualLeaveMemoDates({
+      startDate: sourceStartDate,
+      entitlementDays: memoTableEntitledDays,
+      grantedDays: memoTableGrantedDays,
+      daysAlreadyEnjoyed: 0,
+      travellingDays: 0,
+    }).endDate.toISOString().slice(0, 10)
+    const managerMemoTable = {
+      entitled_days: memoTableEntitledDays,
+      granted_days: memoTableGrantedDays,
+      remarks: memoTableRemarks,
+      start_date: sourceStartDate,
+      end_date: memoTableEndDate,
+      source_start_date: sourceStartDate,
+      source_end_date: sourceEndDate,
+      saved_at: new Date().toISOString(),
     }
 
     const { data: staffProfile, error: staffProfileError } = await admin
@@ -113,9 +156,14 @@ export async function POST(request: Request) {
     }
 
     const savedAt = new Date().toISOString()
+    const currentBreakdown = leaveRequest.adjustment_breakdown && typeof leaveRequest.adjustment_breakdown === "object" && !Array.isArray(leaveRequest.adjustment_breakdown)
+      ? leaveRequest.adjustment_breakdown
+      : {}
+    const nextBreakdown = { ...currentBreakdown, regional_manager_memo_table: managerMemoTable }
     let updateQuery: any = admin
       .from("leave_plan_requests")
       .update({
+        adjustment_breakdown: nextBreakdown,
         memo_draft_subject: memoSubject,
         memo_draft_body: memoBody,
         memo_draft_cc: memoCc || null,
@@ -135,7 +183,7 @@ export async function POST(request: Request) {
     if (leaveRequest.workflow_stage) updateQuery = updateQuery.eq("workflow_stage", leaveRequest.workflow_stage)
 
     const { data: updated, error: updateError } = await updateQuery
-      .select("id, memo_draft_subject, memo_draft_body, memo_draft_cc, memo_draft_last_edited_at")
+      .select("id, memo_draft_subject, memo_draft_body, memo_draft_cc, memo_draft_last_edited_at, adjustment_breakdown")
       .maybeSingle()
     if (updateError) return NextResponse.json({ error: "Could not save the memo draft." }, { status: 500 })
     if (!updated) return NextResponse.json({ error: "The request changed while you were saving. Refresh and try again." }, { status: 409 })
@@ -151,12 +199,17 @@ export async function POST(request: Request) {
         subject_changed: true,
         body_characters: memoBody.length,
         cc_characters: memoCc.length,
+        memo_table: managerMemoTable,
         saved_at: savedAt,
       },
     })
     if (auditError) console.error("[regional-manager-memo-draft] Audit insert failed:", auditError.message)
 
-    return NextResponse.json({ success: true, savedAt: updated.memo_draft_last_edited_at || savedAt })
+    return NextResponse.json({
+      success: true,
+      savedAt: updated.memo_draft_last_edited_at || savedAt,
+      memoTable: (updated.adjustment_breakdown as any)?.regional_manager_memo_table || managerMemoTable,
+    })
   } catch (error) {
     console.error("[regional-manager-memo-draft] Save failed:", error)
     return NextResponse.json({ error: "Could not save the Regional Manager memo draft." }, { status: 500 })
