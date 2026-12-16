@@ -1033,6 +1033,7 @@ export async function GET(request: NextRequest) {
         .from("leave_plan_requests")
         .select("*")
         .eq("user_id", user.id)
+        .eq("is_archived", false)
         .order("created_at", { ascending: false })
 
       let analytics: any = {
@@ -1249,6 +1250,7 @@ export async function GET(request: NextRequest) {
         .from("leave_plan_requests")
         .select("*")
         .eq("user_id", user.id)
+        .eq("is_archived", false)
         .order("created_at", { ascending: false })
 
       if (error) {
