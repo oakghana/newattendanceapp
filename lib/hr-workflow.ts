@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js"
+import { resolveOwnedLocationIdsForRegionalOffice } from "@/lib/regional-manager-scope"
 
 export const NON_REGIONAL_LOCATIONS = [
   "Awutu Stores",
@@ -474,54 +475,67 @@ export async function resolveMemoVisibilityScope(
 ): Promise<MemoVisibilityScope> {
   const normalizedRole = normalizeWorkflowRole(role)
   const isRegional = isRegionalHrLeaveOfficeRole(normalizedRole)
+    || ["regional_hr_head", "regional_hr_office", "regional_hr_officer"].includes(normalizedRole)
   if (!isRegional) return { isRegional: false, staffIds: null, regionIds: [], locationIds: [] }
 
-  const [{ data: assignments, error: assignmentError }, { data: actor, error: actorError }] = await Promise.all([
+  const [{ data: assignments, error: assignmentError }, { data: officeAssignments, error: officeAssignmentError }, { data: actor, error: actorError }] = await Promise.all([
     admin.from("regional_hr_leave_office_assignments").select("region_id").eq("user_id", actorId).eq("is_active", true),
+    admin.from("regional_hr_office_locations").select("location_id, region_id").eq("regional_hr_user_id", actorId).eq("is_active", true),
     admin.from("user_profiles").select("assigned_location_id, region_id").eq("id", actorId).maybeSingle(),
   ])
   if (assignmentError) throw assignmentError
+  if (officeAssignmentError) throw officeAssignmentError
   if (actorError) throw actorError
 
-  const regionIds = [...new Set([...(assignments || []).map((row: any) => row.region_id), actor?.region_id].filter(Boolean))]
+  const regionIds = [...new Set([
+    ...(assignments || []).map((row: any) => String(row.region_id || "")),
+    ...(officeAssignments || []).map((row: any) => String(row.region_id || "")),
+    String(actor?.region_id || ""),
+  ].filter(Boolean))]
+  const locationSeeds = new Map<string, { locationId: string | null; regionId: string | null }>()
+  if (actor?.assigned_location_id || actor?.region_id) {
+    const key = `${actor?.assigned_location_id || ""}::${actor?.region_id || ""}`
+    locationSeeds.set(key, { locationId: actor?.assigned_location_id || null, regionId: actor?.region_id || null })
+  }
+  for (const assignment of officeAssignments || []) {
+    const locationId = String(assignment.location_id || "") || null
+    const regionId = String(assignment.region_id || actor?.region_id || "") || null
+    const key = `${locationId || ""}::${regionId || ""}`
+    locationSeeds.set(key, { locationId, regionId })
+  }
+  for (const regionId of regionIds) {
+    const key = `::${regionId}`
+    locationSeeds.set(key, { locationId: null, regionId })
+  }
+
   const locationIds = new Set<string>()
-  if (actor?.assigned_location_id) locationIds.add(actor.assigned_location_id)
-
-  if (regionIds.length) {
-    const { data: districts, error: districtError } = await admin
-      .from("districts")
-      .select("id")
-      .in("region_id", regionIds)
-    if (districtError) throw districtError
-    const districtIds = (districts || []).map((row: any) => row.id).filter(Boolean)
-    if (districtIds.length) {
-      const { data: regionalLocations, error: locationError } = await admin
-        .from("geofence_locations")
-        .select("id")
-        .in("district_id", districtIds)
-        .eq("is_active", true)
-      if (locationError) throw locationError
-      for (const location of regionalLocations || []) locationIds.add(location.id)
-    }
-  }
-
+  const resolvedLocations = await Promise.all([...locationSeeds.values()].map((seed) =>
+    resolveOwnedLocationIdsForRegionalOffice(admin, seed.locationId, seed.regionId),
+  ))
+  for (const ids of resolvedLocations) for (const id of ids) locationIds.add(String(id))
   const locationList = [...locationIds]
-  const { data: staff, error: staffError } = locationList.length
-    ? await admin.from("user_profiles").select("id").in("assigned_location_id", locationList)
-    : { data: [], error: null }
-  if (staffError) throw staffError
 
-  return {
-    isRegional: true,
-    staffIds: [...new Set((staff || []).map((row: any) => row.id).filter(Boolean))],
-    regionIds,
-    locationIds: locationList,
-  }
+  const [staffByLocation, staffByRegion] = await Promise.all([
+    locationList.length
+      ? admin.from("user_profiles").select("id").in("assigned_location_id", locationList)
+      : Promise.resolve({ data: [], error: null }),
+    regionIds.length
+      ? admin.from("user_profiles").select("id").in("region_id", regionIds)
+      : Promise.resolve({ data: [], error: null }),
+  ])
+  if (staffByLocation.error) throw staffByLocation.error
+  if (staffByRegion.error) throw staffByRegion.error
+  const staffIds = [...new Set([
+    ...(staffByLocation.data || []).map((row: any) => String(row.id || "")),
+    ...(staffByRegion.data || []).map((row: any) => String(row.id || "")),
+  ].filter(Boolean))]
+
+  return { isRegional: true, staffIds, regionIds, locationIds: locationList }
 }
 
 export function regionalSecretaryRoles(role: string | null | undefined) {
   const normalized = normalizeWorkflowRole(role)
-  return ["secretary", "admin", "administrator", "hr_records", "hr_records_officer", "hr_records_manager", "regional_hr_leave_office", "regional_hr", "regional_leave_office"].includes(normalized)
+  return ["secretary", "admin", "administrator", "hr_records", "hr_records_officer", "hr_records_manager", "regional_hr_head", "regional_hr_officer", "regional_hr_office", "regional_hr_leave_office", "regional_hr", "regional_leave_office"].includes(normalized)
 }
 
 /**

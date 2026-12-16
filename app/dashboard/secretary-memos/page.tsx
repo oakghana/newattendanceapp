@@ -2,6 +2,7 @@ import { createClientAndGetUser, createAdminClient } from "@/lib/supabase/server
 import { redirect } from "next/navigation"
 import { SecretaryMemosClient } from "./secretary-memos-client"
 import { regionalSecretaryRoles, resolveMemoVisibilityScope } from "@/lib/hr-workflow"
+import { resolveOwnedLocationIdsForRegionalManager } from "@/lib/regional-manager-scope"
 import { canAccessMemoConsole, isHrExecutiveRole } from "@/lib/role-capabilities"
 
 export default async function SecretaryMemosPage() {
@@ -33,7 +34,7 @@ export default async function SecretaryMemosPage() {
   const scopedStaffIds = effectiveVisibility.staffIds
   const isHrRecords = ["hr_records", "hr_records_officer", "hr_records_manager"].includes(normalizedRole)
   const isRegionalManager = normalizedRole === "regional_manager"
-  const isRhedOffice = ["regional_hr_leave_office", "regional_leave_office"].includes(normalizedRole)
+  const isRhedOffice = ["regional_hr_head", "regional_hr_officer", "regional_hr_office", "regional_hr_leave_office", "regional_hr", "regional_leave_office"].includes(normalizedRole)
 
   // Fetch approved loan memos (HR Executive approved stage and above)
   // Includes: awaiting_director_hr (HR signed, awaiting MD), approved_director (MD approved), staff_receiving_funds, partially_recovered
