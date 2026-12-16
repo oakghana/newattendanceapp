@@ -371,6 +371,16 @@ export async function POST(request: NextRequest) {
       String(requestUserProfile?.position || ""),
     )
     const isDepartmentHeadApproval = decision === "approved" && !isRegionalForward && !isRegionalManagerApproval
+    const regionalManagerReviewers = isRegionalForward
+      ? await findRegionalManagerReviewersForStaff(admin, String((leavePlan as any).user_id || ""))
+      : []
+    if (isRegionalForward && regionalManagerReviewers.length === 0) {
+      return NextResponse.json(
+        { error: "No Regional Manager is mapped to this staff member's location. Ask an admin to configure the regional office mapping before forwarding." },
+        { status: 400 },
+      )
+    }
+
     // HR Records only steps in at the end of the non-regional pipeline, after
     // HR Executive approval — HOD approval must never hold a request for an
     // early reference. It always proceeds straight to nextStatus (hod_approved),
@@ -390,7 +400,12 @@ export async function POST(request: NextRequest) {
           : isRegionalManagerApprovalComplete
             ? "approved"
             : nextStatus,
-      ...(isRegionalForward ? { workflow_stage: "pending_regional_manager_approval", hod_decision: null } : {}),
+      ...(isRegionalForward ? {
+        workflow_stage: "pending_regional_manager_approval",
+        hod_decision: null,
+        regional_hr_office_user_id: user.id,
+        regional_manager_user_id: regionalManagerReviewers[0]?.id || null,
+      } : {}),
       ...(isRegionalManagerApprovalComplete ? { workflow_stage: requiresMdApproval ? "md_approval_pending" : "completed", memo_generated: true, memo_generated_at: new Date().toISOString(), hr_approver_id: user.id } : {}),
       manager_recommendation: mergedRecommendations || null,
       ...(isRegionalForward && isAnnualLeave((leavePlan as any).leave_type_key) ? {
@@ -417,6 +432,7 @@ export async function POST(request: NextRequest) {
       "memo_generated", "memo_generated_at", "hr_approver_id", "hod_reviewer_id", "hod_reviewed_at",
       "hod_decision", "preferred_start_date", "preferred_end_date", "requested_days", "adjusted_start_date", "adjusted_end_date", "adjusted_days",
       "hr_approver_name", "hr_signature_data_url", "hr_approved_at", "hr_approval_note",
+      "regional_hr_office_user_id", "regional_manager_user_id",
       "regional_manager_id", "regional_manager_name", "regional_manager_signature_data_url", "regional_manager_signature_text", "regional_manager_approved_at", "regional_manager_approval_note",
     ])
     for (const key of Object.keys(requestUpdatePayload)) {
@@ -469,16 +485,6 @@ export async function POST(request: NextRequest) {
     // schema guard when they are appended later in the approval flow.
     for (const key of Object.keys(requestUpdatePayload)) {
       if (!leavePlanColumns.has(key)) delete requestUpdatePayload[key]
-    }
-
-    const regionalManagerReviewers = isRegionalForward
-      ? await findRegionalManagerReviewersForStaff(admin, String((leavePlan as any).user_id || ""))
-      : []
-    if (isRegionalForward && regionalManagerReviewers.length === 0) {
-      return NextResponse.json(
-        { error: "No Regional Manager is mapped to this staff member's location. Ask an admin to configure the regional office mapping before forwarding." },
-        { status: 400 },
-      )
     }
 
     const updateRequestWithStageLock = () => {

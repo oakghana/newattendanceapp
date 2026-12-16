@@ -50,6 +50,7 @@ import {
   calculateWorkingDays,
 } from "@/lib/leave-planning"
 import { getLeaveWorkflowView } from "@/lib/hr-workflow"
+import { isRegionalAnnualReadyForApproval, isRegionalManagerForwardedRequest } from "@/lib/regional-leave-queue"
 import { computeLeaveDays, computeReturnToWorkDate, getMaternityEntitlementDays, getMaternityEntitlementWeeks } from "@/lib/leave-policy"
 import { calculateAnnualLeaveMemoBreakdown, addAnnualLeaveWorkingDays } from "@/lib/annual-leave-calculator"
 import { useToast } from "@/hooks/use-toast"
@@ -1224,6 +1225,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
   const isStaff = isStaffRole(normalizedRole)
   const isHod = (isHodRole(normalizedRole) || profile.isAssignedHod === true) && !isHrLeaveOfficeRole(normalizedRole)
   const isRegionalHr = ["regional_hr", "regional_hr_officer", "regional_hr_office", "regional_hr_leave_office", "regional_leave_office"].includes(normalizedRole) || (normalizedRole.includes("regional") && normalizedRole.includes("hr"))
+  const isRegionalManager = ["regional_manager", "regional_manager_officer"].includes(normalizedRole)
   const isHrOffice = isHrLeaveOfficeRole(normalizedRole) || isRegionalHr
   const isHrApprover = isHrApproverRole(normalizedRole, profile.departmentName, profile.departmentCode) && !isHrOffice
   const isAdmin = ["admin", "administrator"].includes(normalizedRole)
@@ -1265,6 +1267,9 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
   const [hrOfficeTab, setHrOfficeTab] = useState("operations")
   const [hrOfficeAutoRefresh, setHrOfficeAutoRefresh] = useState(true)
   const [hrOfficeLastRefresh, setHrOfficeLastRefresh] = useState<string | null>(null)
+  const [regionalForwardedMonthFilter, setRegionalForwardedMonthFilter] = useState("all")
+  const [regionalForwardedSearch, setRegionalForwardedSearch] = useState("")
+  const [regionalForwardedPage, setRegionalForwardedPage] = useState(1)
   const [hrOfficeControlsExpanded, setHrOfficeControlsExpanded] = useState(false)
   const [allRequestsSearch, setAllRequestsSearch] = useState("")
   const [allRequestsStatusFilter, setAllRequestsStatusFilter] = useState("all")
@@ -1278,9 +1283,27 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       : (data?.requests || []),
     [data, isAdmin, isHrOffice, isNationwideAnnualLeaveViewer],
   )
+  const regionalForwardedRequests: any[] = useMemo(() => {
+    if (!isRegionalHr) return []
+    return allRequestsSource
+      .filter((request: any) => {
+        const type = String(request?.leave_type_key || "").toLowerCase()
+        return ["annual", "annual_leave"].includes(type)
+          && request?.is_archived !== true
+          && isRegionalManagerForwardedRequest(request)
+      })
+      .sort((left: any, right: any) => {
+        const leftStart = String(left?.adjusted_start_date || left?.preferred_start_date || "")
+        const rightStart = String(right?.adjusted_start_date || right?.preferred_start_date || "")
+        return leftStart.localeCompare(rightStart)
+      })
+  }, [allRequestsSource, isRegionalHr])
   const [hodLocationFilter, setHodLocationFilter] = useState("all")
   const [hodDeptFilter, setHodDeptFilter] = useState("all")
-  const [hodReviewView, setHodReviewView] = useState<"requests" | "yet-to-apply">("requests")
+  const [hodReviewView, setHodReviewView] = useState<"requests" | "ready" | "yet-to-apply">(() => isRegionalManager ? "ready" : "requests")
+  const [regionalManagerAnnualMonthFilter, setRegionalManagerAnnualMonthFilter] = useState("all")
+  const [regionalManagerAnnualSearch, setRegionalManagerAnnualSearch] = useState("")
+  const [regionalManagerReadyPage, setRegionalManagerReadyPage] = useState(1)
   const [allRequestsView, setAllRequestsView] = useState<"requests" | "yet-to-apply">("requests")
   const [hrOfficeLocationFilter, setHrOfficeLocationFilter] = useState("all")
   const [hrOfficeDeptFilter, setHrOfficeDeptFilter] = useState("all")
@@ -2152,6 +2175,14 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
     return data.reviews || []
   }, [data])
 
+  const reviewFilterRequests: any[] = useMemo(() => {
+    const requests = [
+      ...allRequestsSource,
+      ...hodAssignedReviews.map((review: any) => review?.leave_plan_request).filter(Boolean),
+    ]
+    return Array.from(new Map(requests.map((request: any) => [String(request.id || ""), request])).values())
+  }, [allRequestsSource, hodAssignedReviews])
+
   const staffHistoryByUser: Record<string, any[]> = useMemo(() => {
     if (!data) return {}
     return data.staffHistoryByUser || {}
@@ -2164,10 +2195,52 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       const request = r?.leave_plan_request
       const status = String(request?.status || "")
       const stageDecision = String(request?.hod_decision || "").toLowerCase()
-      const stageAlreadyActioned = ["approved", "rejected", "changes_requested"].includes(stageDecision)
-      return request && (HOD_PENDING_STATUSES as string[]).includes(status) && r.decision === "pending" && !stageAlreadyActioned
+      const stageAlreadyActed = ["approved", "rejected", "changes_requested"].includes(stageDecision)
+      const reviewerDecision = String(r?.decision || "pending").toLowerCase()
+      return request && !stageAlreadyActed && (HOD_PENDING_STATUSES as string[]).includes(status) && reviewerDecision === "pending"
     })
   }, [data])
+
+  const regionalManagerReadyReviews: any[] = useMemo(() =>
+    isRegionalManager ? hodPendingReviews.filter(isRegionalAnnualReadyForApproval) : [],
+    [hodPendingReviews, isRegionalManager],
+  )
+
+  const regionalManagerReadyReviewsFiltered: any[] = useMemo(() => {
+    const search = regionalManagerAnnualSearch.trim().toLowerCase()
+    return regionalManagerReadyReviews.filter((review: any) => {
+      const request = review.leave_plan_request
+      const user = request?.user || review?.user
+      const startDate = String(request?.adjusted_start_date || request?.preferred_start_date || "")
+      const location = String(user?.geofence_locations?.name || user?.location_name || "")
+      const department = String(user?.departments?.name || user?.department_name || "")
+      const employeeId = String(user?.employee_id || "")
+      const fullName = fmtName(user)
+      if (regionalManagerAnnualMonthFilter !== "all" && startDate.slice(5, 7) !== regionalManagerAnnualMonthFilter) return false
+      if (hodLocationFilter !== "all" && location !== hodLocationFilter) return false
+      if (hodDeptFilter !== "all" && department !== hodDeptFilter) return false
+      if (search && ![fullName, employeeId, request?.leave_type_key].some((value) => String(value || "").toLowerCase().includes(search))) return false
+      return true
+    }).sort((left: any, right: any) => {
+      const leftStart = String(left.leave_plan_request?.adjusted_start_date || left.leave_plan_request?.preferred_start_date || "")
+      const rightStart = String(right.leave_plan_request?.adjusted_start_date || right.leave_plan_request?.preferred_start_date || "")
+      return leftStart.localeCompare(rightStart)
+    })
+  }, [regionalManagerReadyReviews, regionalManagerAnnualMonthFilter, regionalManagerAnnualSearch, hodLocationFilter, hodDeptFilter])
+
+  const regionalManagerReadyPageSize = 20
+  const regionalManagerReadyPageCount = Math.max(1, Math.ceil(regionalManagerReadyReviewsFiltered.length / regionalManagerReadyPageSize))
+  const safeRegionalManagerReadyPage = Math.min(regionalManagerReadyPage, regionalManagerReadyPageCount)
+  const visibleRegionalManagerReadyReviews = regionalManagerReadyReviewsFiltered.slice(
+    (safeRegionalManagerReadyPage - 1) * regionalManagerReadyPageSize,
+    safeRegionalManagerReadyPage * regionalManagerReadyPageSize,
+  )
+
+  const hodPendingOtherReviews: any[] = useMemo(() => isRegionalManager
+    ? hodPendingReviews.filter((review: any) => !isRegionalAnnualReadyForApproval(review))
+    : hodPendingReviews,
+    [hodPendingReviews, isRegionalManager],
+  )
 
   const hodWorkedOnReviews: any[] = useMemo(() => {
     return hodAssignedReviews.filter((r: any) => {
@@ -2175,12 +2248,12 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       const status = String(request?.status || "")
       const stageDecision = String(request?.hod_decision || "").toLowerCase()
       const stageAlreadyActioned = ["approved", "rejected", "changes_requested"].includes(stageDecision)
-      return r.decision !== "pending" || stageAlreadyActioned || !(HOD_PENDING_STATUSES as string[]).includes(status)
+      return String(r.decision || "pending").toLowerCase() !== "pending" || stageAlreadyActioned || !(HOD_PENDING_STATUSES as string[]).includes(status)
     })
   }, [hodAssignedReviews])
 
   const hodPendingReviewsFiltered: any[] = useMemo(() => {
-    let rows = [...hodPendingReviews]
+    let rows = [...hodPendingOtherReviews]
     if (hodLocationFilter !== "all") {
       rows = rows.filter((r: any) => {
         const u = r?.leave_plan_request?.user || r?.user
@@ -2196,17 +2269,28 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       })
     }
     return rows
-  }, [hodPendingReviews, hodLocationFilter, hodDeptFilter])
+  }, [hodPendingOtherReviews, hodLocationFilter, hodDeptFilter])
 
   const hodAllReviewsFiltered: any[] = useMemo(() => {
     return hodAssignedReviews.filter((r: any) => {
       if (!r?.leave_plan_request) return false
+      if (isRegionalManager && isRegionalAnnualReadyForApproval(r)) return false
       const u = r.leave_plan_request.user || r.user
       const loc = String(u?.geofence_locations?.name || u?.location_name || "")
       const dept = String(u?.departments?.name || u?.department_name || "")
       return (hodLocationFilter === "all" || loc === hodLocationFilter) && (hodDeptFilter === "all" || dept === hodDeptFilter)
     })
-  }, [hodAssignedReviews, hodLocationFilter, hodDeptFilter])
+  }, [hodAssignedReviews, hodLocationFilter, hodDeptFilter, isRegionalManager])
+
+  const activeHodReviewRows = hodReviewView === "ready"
+    ? visibleRegionalManagerReadyReviews
+    : hodPendingReviewsFiltered
+  const activeHodReviewTotal = hodReviewView === "ready"
+    ? regionalManagerReadyReviewsFiltered.length
+    : hodPendingOtherReviews.length
+  const activeHodReviewExportRows = hodReviewView === "ready"
+    ? regionalManagerReadyReviewsFiltered
+    : hodAllReviewsFiltered
 
   const hrApproverQueue: any[] = useMemo(() => {
     // If the dedicated HR approver API returned data, use it — it includes all statuses
@@ -2242,30 +2326,61 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
   // Unique location and department options derived from all loaded request data
   const allLeaveLocations: string[] = useMemo(() => {
     const set = new Set<string>()
-    for (const r of allRequestsSource) {
+    for (const r of reviewFilterRequests) {
       const loc = String(r?.user?.geofence_locations?.name || r?.user?.location_name || r?.location_name || "")
       if (loc) set.add(loc)
     }
     return Array.from(set).sort()
-  }, [allRequestsSource])
+  }, [reviewFilterRequests])
 
   const allLeaveRanks: string[] = useMemo(() => {
   const set = new Set<string>()
-  for (const r of allRequestsSource) {
+  for (const r of reviewFilterRequests) {
     const rank = String(r?.user?.rank || r?.rank || "")
     if (rank) set.add(rank)
   }
   return Array.from(set).sort()
-  }, [allRequestsSource])
+  }, [reviewFilterRequests])
 
   const allLeaveDepts: string[] = useMemo(() => {
   const set = new Set<string>()
-    for (const r of allRequestsSource) {
+    for (const r of reviewFilterRequests) {
       const dept = String(r?.user?.departments?.name || r?.user?.department_name || r?.department_name || "")
       if (dept) set.add(dept)
     }
     return Array.from(set).sort()
-  }, [allRequestsSource])
+  }, [reviewFilterRequests])
+
+  const regionalForwardedPendingCount = useMemo(() => regionalForwardedRequests.filter((request: any) => {
+    const status = String(request?.status || "").toLowerCase().replace(/[\s-]+/g, "_")
+    const decision = String(request?.hod_decision || "").toLowerCase()
+    const stage = String(request?.workflow_stage || "").toLowerCase()
+    return (status === "pending_regional_manager_approval" || stage === "pending_regional_manager_approval") && !["approved", "rejected", "changes_requested"].includes(decision)
+  }).length, [regionalForwardedRequests])
+
+  const regionalForwardedFiltered: any[] = useMemo(() => {
+    const search = regionalForwardedSearch.trim().toLowerCase()
+    return regionalForwardedRequests.filter((request: any) => {
+      const startDate = String(request?.adjusted_start_date || request?.preferred_start_date || "")
+      if (regionalForwardedMonthFilter !== "all" && startDate.slice(5, 7) !== regionalForwardedMonthFilter) return false
+      if (!search) return true
+      const user = request?.user || {}
+      const haystack = [fmtName(user), user.employee_id, request.leave_type_key, getStatusLabel(String(request.status || ""))]
+        .map((value) => String(value || "").toLowerCase())
+      return haystack.some((value) => value.includes(search))
+    }).sort((left: any, right: any) => {
+      const leftDate = String(left?.adjusted_start_date || left?.preferred_start_date || "")
+      const rightDate = String(right?.adjusted_start_date || right?.preferred_start_date || "")
+      return leftDate.localeCompare(rightDate)
+    })
+  }, [regionalForwardedRequests, regionalForwardedMonthFilter, regionalForwardedSearch])
+  const regionalForwardedPageSize = 25
+  const regionalForwardedPageCount = Math.max(1, Math.ceil(regionalForwardedFiltered.length / regionalForwardedPageSize))
+  const safeRegionalForwardedPage = Math.min(regionalForwardedPage, regionalForwardedPageCount)
+  const visibleRegionalForwardedRequests = regionalForwardedFiltered.slice(
+    (safeRegionalForwardedPage - 1) * regionalForwardedPageSize,
+    safeRegionalForwardedPage * regionalForwardedPageSize,
+  )
 
   const hrOfficeQueue: any[] = useMemo(() => {
     if (!data) return []
@@ -2284,10 +2399,11 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       const isRegionalStaffSubmission = workflow.route === "regional" && ["pending_hod_review", "pending_hod", "submitted", "pending_review"].includes(status)
       const isForwardedToHrExecutive = status.toLowerCase() === "hr_office_forwarded"
       const isRegionalDateEditable = (REGIONAL_DATE_EDIT_STATUSES as string[]).includes(status)
+      const isForwardedToRegionalManager = isRegionalManagerForwardedRequest(r, workflow.route)
       if (!((HR_OFFICE_PENDING_STATUSES as string[]).includes(status) || isForwardedToHrExecutive || (isRegionalHr && workflow.route === "regional" && (isRegionalActionableStatus || isRegionalStaffSubmission || isRegionalDateEditable)))) return false
-      // Regional HR reviews submitted regional requests. Once forwarded, the
-      // request leaves this actionable queue and belongs to the Regional Manager.
-      if (isRegionalHr && (workflow.route !== "regional" || !(isRegionalActionableStatus || isRegionalStaffSubmission || isRegionalDateEditable))) return false
+      // Forwarded requests remain visible in the history tab, but never return to
+      // the Regional HR action queue after the manager handoff.
+      if (isRegionalHr && (workflow.route !== "regional" || isForwardedToRegionalManager || !(isRegionalActionableStatus || isRegionalStaffSubmission || isRegionalDateEditable))) return false
       return true
     })
     
@@ -3432,8 +3548,19 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                 variant={hodReviewView === "requests" ? "default" : "ghost"}
                 onClick={() => setHodReviewView("requests")}
               >
-                Assigned Reviews
+                {isRegionalManager ? "Other Assigned Reviews" : "Assigned Reviews"}
               </Button>
+              {isRegionalManager && (
+                <Button
+                  size="sm"
+                  role="tab"
+                  aria-selected={hodReviewView === "ready"}
+                  variant={hodReviewView === "ready" ? "default" : "ghost"}
+                  onClick={() => { setHodReviewView("ready"); setRegionalManagerReadyPage(1) }}
+                >
+                  Ready for Approval ({regionalManagerReadyReviews.length})
+                </Button>
+              )}
               <Button
                 size="sm"
                 role="tab"
@@ -3455,46 +3582,69 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
             <div className="mb-4 px-4 py-3 bg-slate-50 border border-slate-200 rounded-lg flex items-start gap-3">
               <Info className="h-4 w-4 text-slate-500 mt-0.5 shrink-0" />
               <p className="text-xs text-slate-600 leading-relaxed">
-                Staff leave requests assigned to you require your timely review. Please action each request promptly — delays in approval affect staff planning and payroll processing. Ensure all pending requests are reviewed before the close of each working day.
+                {hodReviewView === "ready"
+                  ? "These annual leave plans have been adjusted and forwarded by Regional HR. Review the intended start month and approve or return the request here."
+                  : "Staff leave requests assigned to you require your timely review. Please action each request promptly — delays in approval affect staff planning and payroll processing. Ensure all pending requests are reviewed before the close of each working day."}
               </p>
             </div>
-            {hodAssignedReviews.length === 0 ? (
+            {activeHodReviewRows.length === 0 ? (
               <div className="text-center py-16 text-slate-500 bg-white rounded-xl border border-slate-200">
                 <UserCheck className="w-10 h-10 mx-auto mb-3 text-slate-300" />
-                <p className="font-medium">No assigned reviews</p>
-                <p className="text-sm mt-1">No leave requests are currently assigned to you.</p>
+                <p className="font-medium">{hodReviewView === "ready" ? "No annual leave is ready for approval" : "No assigned reviews"}</p>
+                <p className="text-sm mt-1">{hodReviewView === "ready" ? "Forwarded annual leave requests will appear here when Regional HR has completed its review." : "No other leave requests are currently assigned to you."}</p>
               </div>
             ) : (
               <div className="space-y-4">
                 <div className="flex flex-wrap items-end gap-2 rounded-lg border border-slate-200 bg-white p-3">
-                  <Select value={hodLocationFilter} onValueChange={setHodLocationFilter}>
+                  <Select value={hodLocationFilter} onValueChange={(value) => { setHodLocationFilter(value); setRegionalManagerReadyPage(1) }}>
                     <SelectTrigger className="h-8 w-44"><SelectValue placeholder="All locations" /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="all">All locations</SelectItem>
                       {allLeaveLocations.map((loc) => <SelectItem key={loc} value={loc}>{loc}</SelectItem>)}
                     </SelectContent>
                   </Select>
-                  <Select value={hodDeptFilter} onValueChange={setHodDeptFilter}>
+                  <Select value={hodDeptFilter} onValueChange={(value) => { setHodDeptFilter(value); setRegionalManagerReadyPage(1) }}>
                     <SelectTrigger className="h-8 w-44"><SelectValue placeholder="All departments" /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="all">All departments</SelectItem>
                       {allLeaveDepts.map((dept) => <SelectItem key={dept} value={dept}>{dept}</SelectItem>)}
                     </SelectContent>
                   </Select>
+                  {isRegionalManager && hodReviewView === "ready" && (
+                    <>
+                      <div className="flex flex-col gap-1">
+                        <Label htmlFor="regional-manager-annual-month" className="sr-only">Annual leave start month</Label>
+                        <Select value={regionalManagerAnnualMonthFilter} onValueChange={(value) => { setRegionalManagerAnnualMonthFilter(value); setRegionalManagerReadyPage(1) }}>
+                          <SelectTrigger id="regional-manager-annual-month" className="h-8 w-44"><SelectValue placeholder="All annual months" /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="all">All annual months</SelectItem>
+                            {ANNUAL_START_MONTH_OPTIONS.map((month) => <SelectItem key={month.value} value={month.value}>{month.label}</SelectItem>)}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <Input
+                        aria-label="Search ready annual leave requests"
+                        value={regionalManagerAnnualSearch}
+                        onChange={(event) => { setRegionalManagerAnnualSearch(event.target.value); setRegionalManagerReadyPage(1) }}
+                        placeholder="Search staff or employee ID"
+                        className="h-8 w-52"
+                      />
+                    </>
+                  )}
                   <Button
                     size="sm"
                     variant="outline"
                     onClick={() => downloadLeaveRequestsExcel(
-                      hodAllReviewsFiltered,
-                      `${normalizedRole === "regional_manager" ? "regional-manager" : "hod"}-reviews-${new Date().toISOString().slice(0, 10)}.xlsx`,
-                      normalizedRole === "regional_manager" ? "Regional Manager Reviews" : "HOD Reviews",
+                      activeHodReviewExportRows,
+                      `${isRegionalManager && hodReviewView === "ready" ? "regional-manager-annual-ready" : normalizedRole === "regional_manager" ? "regional-manager-reviews" : "hod-reviews"}-${new Date().toISOString().slice(0, 10)}.xlsx`,
+                      isRegionalManager && hodReviewView === "ready" ? "Regional Annual Leave Ready for Approval" : isRegionalManager ? "Regional Manager Reviews" : "HOD Reviews",
                     )}
                   >
-                    <Download className="w-3 h-3 mr-1" /> Export Excel ({hodAllReviewsFiltered.length})
+                    <Download className="w-3 h-3 mr-1" /> Export Excel ({activeHodReviewExportRows.length})
                   </Button>
-                  <span className="w-full text-xs text-slate-500 sm:ml-auto sm:w-auto">{hodPendingReviewsFiltered.length} of {hodPendingReviews.length} shown</span>
+                  <span className="w-full text-xs text-slate-500 sm:ml-auto sm:w-auto">{activeHodReviewRows.length} of {activeHodReviewTotal} shown</span>
                 </div>
-                {hodPendingReviewsFiltered.length > 0 && hodPendingReviewsFiltered.map((review: any) => {
+                {activeHodReviewRows.length > 0 && activeHodReviewRows.map((review: any) => {
                   const req = review.leave_plan_request
                   if (!req) return null
                   const rId = review.id
@@ -3608,7 +3758,15 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                   )
                 })}
 
-                {hodWorkedOnReviews.length > 0 && (
+                {hodReviewView === "ready" && regionalManagerReadyPageCount > 1 && (
+                  <div className="flex items-center justify-center gap-3">
+                    <Button size="sm" variant="outline" disabled={regionalManagerReadyPage <= 1} onClick={() => setRegionalManagerReadyPage((page) => Math.max(1, page - 1))}>Previous</Button>
+                    <span className="text-sm text-muted-foreground">Page {safeRegionalManagerReadyPage} of {regionalManagerReadyPageCount}</span>
+                    <Button size="sm" variant="outline" disabled={regionalManagerReadyPage >= regionalManagerReadyPageCount} onClick={() => setRegionalManagerReadyPage((page) => Math.min(regionalManagerReadyPageCount, page + 1))}>Next</Button>
+                  </div>
+                )}
+
+                {hodReviewView !== "ready" && hodWorkedOnReviews.length > 0 && (
                   <Card className="border border-blue-200 bg-blue-50/40">
                     <CardHeader className="pb-3">
                       <CardTitle className="text-sm text-blue-900">Worked On Requests</CardTitle>
@@ -3769,6 +3927,11 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
               <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
                 <TabsList className="flex h-auto flex-wrap justify-start gap-1 rounded-xl border border-slate-200 bg-slate-50 p-1.5">
                   <TabsTrigger value="operations" className="rounded-lg data-[state=active]:bg-emerald-600 data-[state=active]:text-white data-[state=active]:shadow-sm text-xs sm:text-sm px-3 sm:px-4 py-1.5">Operations</TabsTrigger>
+                  {isRegionalHr && (
+                    <TabsTrigger value="forwarded" className="rounded-lg data-[state=active]:bg-blue-700 data-[state=active]:text-white data-[state=active]:shadow-sm text-xs sm:text-sm px-3 sm:px-4 py-1.5">
+                      Forwarded to Manager <Badge variant="secondary" className="ml-1">{regionalForwardedRequests.length}</Badge>
+                    </TabsTrigger>
+                  )}
                   {canManageLeaveTypePolicy && !isRegionalHr && (
                     <TabsTrigger value="leave-policy" className="rounded-lg data-[state=active]:bg-blue-600 data-[state=active]:text-white data-[state=active]:shadow-sm text-xs sm:text-sm px-3 sm:px-4 py-1.5">Leave Policy</TabsTrigger>
                   )}
@@ -3810,7 +3973,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                     <ClipboardList className="h-4 w-4 text-blue-600" />
                     <AlertDescription className="text-xs text-blue-800 ml-1">
                       {isRegionalHr
-                        ? "Review leave requests submitted by regional staff, adjust their requested dates and days, then forward them to the Regional Manager for final approval."
+                        ? "Review requests still awaiting Regional HR, adjust dates and days, then forward them to the Regional Manager. Forwarded requests leave this action queue and remain visible in the Forwarded to Manager tab."
                         : "Review HOD-approved leave requests. You may adjust days — add travelling days, deduct public holidays or prior partial leave enjoyed. All adjustments and reasons will appear in the staff&apos;s official leave memo."}
                     </AlertDescription>
                   </Alert>
@@ -3926,8 +4089,19 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                       <SelectTrigger className="h-9 w-40"><SelectValue placeholder="Filter status" /></SelectTrigger>
                       <SelectContent>
                         <SelectItem value="all">All statuses</SelectItem>
-                        <SelectItem value="hod_approved">HOD Approved</SelectItem>
-                        <SelectItem value="manager_confirmed">Manager Confirmed</SelectItem>
+                        {isRegionalHr ? (
+                          <>
+                            <SelectItem value="pending_regional_hr_review">Pending Regional HR Review</SelectItem>
+                            <SelectItem value="pending_regional_hr_office_review">Pending Regional HR Office Review</SelectItem>
+                            <SelectItem value="pending_hod_review">Legacy Regional HR Intake</SelectItem>
+                            <SelectItem value="regional_changes_requested">Changes Requested</SelectItem>
+                          </>
+                        ) : (
+                          <>
+                            <SelectItem value="hod_approved">HOD Approved</SelectItem>
+                            <SelectItem value="manager_confirmed">Manager Confirmed</SelectItem>
+                          </>
+                        )}
                       </SelectContent>
                     </Select>
                     <Select value={hrOfficeAnnualMonthFilter} onValueChange={(value) => { setHrOfficeAnnualMonthFilter(value); setHrOfficePage(1) }}>
@@ -4994,6 +5168,103 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                   </div>
                 )}
               </TabsContent>
+
+              {isRegionalHr && (
+                <TabsContent value="forwarded" className="space-y-4">
+                  <Card className="border border-slate-200 bg-white shadow-sm">
+                    <CardHeader className="pb-3">
+                      <CardTitle className="text-base">Forwarded Regional Annual Leave</CardTitle>
+                      <p className="text-sm leading-5 text-muted-foreground">
+                        Requests leave the active Regional HR queue after forwarding. Review their status here while Regional Managers process approvals.
+                      </p>
+                    </CardHeader>
+                    <CardContent className="flex flex-col gap-4">
+                      <div className="grid gap-3 sm:grid-cols-3">
+                        <div className="rounded-lg border border-border bg-muted/40 p-3">
+                          <p className="text-xs text-muted-foreground">Forwarded requests</p>
+                          <p className="text-xl font-semibold text-foreground">{regionalForwardedRequests.length}</p>
+                        </div>
+                        <div className="rounded-lg border border-border bg-muted/40 p-3">
+                          <p className="text-xs text-muted-foreground">Awaiting Regional Manager</p>
+                          <p className="text-xl font-semibold text-foreground">{regionalForwardedPendingCount}</p>
+                        </div>
+                        <div className="rounded-lg border border-border bg-muted/40 p-3">
+                          <p className="text-xs text-muted-foreground">Actioned / returned</p>
+                          <p className="text-xl font-semibold text-foreground">{Math.max(0, regionalForwardedRequests.length - regionalForwardedPendingCount)}</p>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-end gap-3 rounded-lg border border-border bg-background p-3">
+                        <div className="flex flex-col gap-1">
+                          <Label htmlFor="regional-forwarded-month">Annual leave starts in</Label>
+                          <Select value={regionalForwardedMonthFilter} onValueChange={(value) => { setRegionalForwardedMonthFilter(value); setRegionalForwardedPage(1) }}>
+                            <SelectTrigger id="regional-forwarded-month" className="w-48"><SelectValue /></SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="all">All months</SelectItem>
+                              {ANNUAL_START_MONTH_OPTIONS.map((month) => <SelectItem key={month.value} value={month.value}>{month.label}</SelectItem>)}
+                            </SelectContent>
+                          </Select>
+                        </div>
+                        <div className="flex flex-col gap-1">
+                          <Label htmlFor="regional-forwarded-search">Search staff</Label>
+                          <Input
+                            id="regional-forwarded-search"
+                            value={regionalForwardedSearch}
+                            onChange={(event) => { setRegionalForwardedSearch(event.target.value); setRegionalForwardedPage(1) }}
+                            placeholder="Name or employee ID"
+                            className="w-56"
+                          />
+                        </div>
+                        <p className="ml-auto text-sm text-muted-foreground">Showing {visibleRegionalForwardedRequests.length} of {regionalForwardedFiltered.length}</p>
+                      </div>
+
+                      {visibleRegionalForwardedRequests.length === 0 ? (
+                        <div className="rounded-lg border border-dashed border-border p-10 text-center text-sm text-muted-foreground">
+                          No forwarded annual leave requests match these filters.
+                        </div>
+                      ) : (
+                        <div className="grid gap-3">
+                          {visibleRegionalForwardedRequests.map((request: any) => {
+                            const startDate = request.adjusted_start_date || request.preferred_start_date
+                            const endDate = request.adjusted_end_date || request.preferred_end_date
+                            const decision = String(request.hod_decision || "").toLowerCase()
+                            const status = String(request.status || "").toLowerCase().replace(/[-\s]+/g, "_")
+                            const isWaitingForManager = status === "pending_regional_manager_approval" || String(request.workflow_stage || "").toLowerCase() === "pending_regional_manager_approval"
+                            const label = decision === "rejected"
+                              ? "Returned by Regional Manager"
+                              : decision === "changes_requested"
+                                ? "Changes requested"
+                                : isWaitingForManager
+                                  ? "Awaiting Regional Manager Approval"
+                                  : getStatusLabel(String(request.status || ""))
+                            return (
+                              <Card key={request.id} className="border-border shadow-none">
+                                <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-start sm:justify-between">
+                                  <div className="min-w-0">
+                                    <p className="font-semibold text-foreground">{fmtName(request.user)}</p>
+                                    <p className="text-xs text-muted-foreground">{request.user?.employee_id || "No employee ID"} · {request.user?.geofence_locations?.name || request.user?.location_name || "Location not set"}</p>
+                                    <p className="mt-2 text-sm text-muted-foreground">Annual leave · {fmtDate(startDate)} to {fmtDate(endDate)} · {Number(request.adjusted_days ?? request.requested_days ?? 0)} day(s)</p>
+                                    <p className="mt-1 text-xs text-muted-foreground">Forwarded {fmtDate(request.hr_office_reviewed_at || request.updated_at)} · Memo reference: {request.memo_reference || "Not recorded"}</p>
+                                  </div>
+                                  <Badge variant={decision === "rejected" || decision === "changes_requested" ? "outline" : "secondary"}>{label}</Badge>
+                                </CardContent>
+                              </Card>
+                            )
+                          })}
+                        </div>
+                      )}
+
+                      {regionalForwardedPageCount > 1 && (
+                        <div className="flex items-center justify-center gap-3">
+                          <Button size="sm" variant="outline" disabled={regionalForwardedPage <= 1} onClick={() => setRegionalForwardedPage((page) => Math.max(1, page - 1))}>Previous</Button>
+                          <span className="text-sm text-muted-foreground">Page {safeRegionalForwardedPage} of {regionalForwardedPageCount}</span>
+                          <Button size="sm" variant="outline" disabled={regionalForwardedPage >= regionalForwardedPageCount} onClick={() => setRegionalForwardedPage((page) => Math.min(regionalForwardedPageCount, page + 1))}>Next</Button>
+                        </div>
+                      )}
+                    </CardContent>
+                  </Card>
+                </TabsContent>
+              )}
             </Tabs>
           </div>}
 
