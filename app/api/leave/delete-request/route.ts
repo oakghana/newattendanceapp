@@ -55,7 +55,7 @@ export async function DELETE(request: NextRequest) {
     // All Requests and the staff request tab use leave_plan_requests.
     const { data: leaveRequest, error: fetchError } = await admin
       .from('leave_plan_requests')
-      .select('id, user_id, status, leave_type_key, leave_year_period, workflow_route, workflow_stage, preferred_start_date, preferred_end_date, adjusted_start_date, adjusted_end_date, is_archived, hr_approved_at, regional_manager_approved_at, memo_generated, memo_generated_at, memo_token')
+      .select('id, user_id, status, leave_type_key, leave_year_period, workflow_route, workflow_stage, preferred_start_date, preferred_end_date, adjusted_start_date, adjusted_end_date, is_archived, hr_approved_at, regional_manager_approved_at')
       .eq('id', leaveRequestId)
       .maybeSingle()
 
@@ -74,9 +74,8 @@ export async function DELETE(request: NextRequest) {
     if (
       finalizedStatuses.has(String(leaveRequest.status || '').toLowerCase())
       || Boolean(leaveRequest.hr_approved_at || leaveRequest.regional_manager_approved_at)
-      || Boolean(leaveRequest.memo_generated || leaveRequest.memo_generated_at || leaveRequest.memo_token)
     ) {
-      return NextResponse.json({ error: 'Finalized leave and issued memos are protected. Only unapproved requests can be removed here.' }, { status: 409 })
+      return NextResponse.json({ error: 'Approved requests are protected. Only unapproved requests can be removed here.' }, { status: 409 })
     }
 
     const dependentChecks = await Promise.all([
@@ -103,12 +102,7 @@ export async function DELETE(request: NextRequest) {
       .or('is_archived.is.null,is_archived.eq.false')
       .is('hr_approved_at', null)
       .is('regional_manager_approved_at', null)
-      .is('memo_generated_at', null)
-      .is('memo_token', null)
     updateQuery = leaveRequest.status == null ? updateQuery.is('status', null) : updateQuery.eq('status', leaveRequest.status)
-    updateQuery = leaveRequest.memo_generated == null
-      ? updateQuery.is('memo_generated', null)
-      : updateQuery.eq('memo_generated', false)
     const { data: archivedRequest, error: archiveError } = await updateQuery.select('id').maybeSingle()
     if (archiveError) {
       return NextResponse.json({ error: 'Could not remove the leave request from active records.' }, { status: 500 })
@@ -179,7 +173,7 @@ export async function GET(request: NextRequest) {
 
     const { data: leaveRequest, error: fetchError } = await admin
       .from('leave_plan_requests')
-      .select('id, user_id, status, leave_type_key, preferred_start_date, adjusted_start_date, is_archived, hr_approved_at, regional_manager_approved_at, memo_generated, memo_generated_at, memo_token')
+      .select('id, user_id, status, preferred_start_date, adjusted_start_date, is_archived, hr_approved_at, regional_manager_approved_at')
       .eq('id', leaveRequestId)
       .maybeSingle()
     if (fetchError) return NextResponse.json({ error: 'Unable to inspect this request.' }, { status: 500 })
@@ -194,7 +188,6 @@ export async function GET(request: NextRequest) {
     const finalizedStatuses = new Set(['approved', 'hr_approved', 'regional_manager_approved', 'md_approved'])
     const isFinalized = finalizedStatuses.has(String(leaveRequest.status || '').toLowerCase())
       || Boolean(leaveRequest.hr_approved_at || leaveRequest.regional_manager_approved_at)
-      || Boolean(leaveRequest.memo_generated || leaveRequest.memo_generated_at || leaveRequest.memo_token)
 
     return NextResponse.json({
       exists: true,

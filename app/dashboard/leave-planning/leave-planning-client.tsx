@@ -7245,7 +7245,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                         {isAdmin
                           ? adminAllRequestsLoading
                             ? "Loading selected month…"
-                            : `${allRequestsTotalItems === 0 ? 0 : Math.min((allRequestsPage - 1) * allRequestsPageSize + 1, allRequestsTotalItems)}–${Math.min(allRequestsPage * allRequestsPageSize, allRequestsTotalItems)} of ${allRequestsTotalItems} active requests`
+                            : `${allRequestsTotalItems === 0 ? 0 : Math.min((allRequestsPage - 1) * allRequestsPageSize + 1, allRequestsTotalItems)}���${Math.min(allRequestsPage * allRequestsPageSize, allRequestsTotalItems)} of ${allRequestsTotalItems} active requests`
                           : `${allRequestsFiltered.length} of ${allRequestsSource.length} ${isRegionalHr ? "regional" : (isHrOffice || isHrApprover || isNationwideAnnualLeaveViewer) ? "nationwide" : "visible"} requests`}
                       </p>
                       {isAdmin && <p className="mt-1 text-xs text-slate-500">Only January loads by default. Select another month, or choose All years to search historical requests.</p>}
@@ -7387,7 +7387,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                       && (isRegionalHrReviewStage || isForwardedToRegionalManager)
                     const isEditingRegionalAnnual = regionalForwardedEditingId === String(req.id)
                     const finalizedRequest = ["approved", "hr_approved", "regional_manager_approved", "md_approved"].includes(requestStatus)
-                      || Boolean(req.hr_approved_at || req.regional_manager_approved_at || req.memo_generated || req.memo_generated_at || req.memo_token)
+                      || Boolean(req.hr_approved_at || req.regional_manager_approved_at)
                     const canAdminRemoveRequest = isAdmin && !req.is_archived && !finalizedRequest
                     return (
                     <Card key={req.id} className="border-slate-200 hover:shadow-sm transition-shadow">
@@ -7418,7 +7418,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                             </Badge>
                             {canAdminRemoveRequest && (
                               <Button size="sm" variant="destructive" className="h-7 text-xs" onClick={() => { setAdminDeleteRequest(req); setAdminDeleteReason("") }}>
-                                <Trash2 className="mr-1 h-3 w-3" /> Remove request
+                                <Trash2 className="mr-1 h-3 w-3" /> Delete request
                               </Button>
                             )}
                             {canEditRegionalAnnual && (
@@ -7566,7 +7566,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
               >
                 <DialogContent className="sm:max-w-lg">
                   <DialogHeader>
-                    <DialogTitle>Remove this pending leave request?</DialogTitle>
+                    <DialogTitle>Delete this pending leave request?</DialogTitle>
                     <DialogDescription>
                       This removes the request from active records and lets the staff member submit a replacement. The request remains in the audit archive. Finalized requests and requests with balance or payment records are protected.
                     </DialogDescription>
@@ -7588,7 +7588,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                     <Button variant="outline" disabled={adminDeleteSubmitting} onClick={() => setAdminDeleteRequest(null)}>Cancel</Button>
                     <Button variant="destructive" disabled={adminDeleteSubmitting || adminDeleteReason.trim().length < 10} onClick={() => void submitAdminDeleteRequest()}>
                       {adminDeleteSubmitting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Trash2 className="mr-2 h-4 w-4" />}
-                      {adminDeleteSubmitting ? "Removing…" : "Remove request"}
+                      {adminDeleteSubmitting ? "Deleting…" : "Delete request"}
                     </Button>
                   </DialogFooter>
                 </DialogContent>
