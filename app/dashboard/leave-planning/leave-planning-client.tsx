@@ -52,7 +52,8 @@ import {
 import { getLeaveWorkflowView } from "@/lib/hr-workflow"
 import { getSavedRegionalReference, isRegionalAnnualApprovedReview, isRegionalAnnualManagerStageReview, isRegionalAnnualMissingReferenceReview, isRegionalAnnualReadyForApproval, isRegionalManagerApprovalFinalized, isRegionalManagerApprovalStageOpen, isRegionalManagerApprovalWindowOpen, getRegionalManagerApprovalOpensOn, isRegionalManagerForwardedRequest } from "@/lib/regional-leave-queue"
 import { computeLeaveDays, computeReturnToWorkDate, getMaternityEntitlementDays, getMaternityEntitlementWeeks } from "@/lib/leave-policy"
-import { calculateAnnualLeaveMemoBreakdown, addAnnualLeaveWorkingDays } from "@/lib/annual-leave-calculator"
+import { calculateAnnualLeaveMemoBreakdown, calculateAnnualLeaveMemoDates, extractAlreadyEnjoyedDays, addAnnualLeaveWorkingDays } from "@/lib/annual-leave-calculator"
+import { resolveEntitlementFromProfile } from "@/lib/annual-leave-entitlement"
 import { useToast } from "@/hooks/use-toast"
 import {
   CheckCircle2,
@@ -3097,40 +3098,114 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
     if (!request) return
     const effectiveStart = String(request.adjusted_start_date || request.preferred_start_date || "")
     const effectiveEnd = String(request.adjusted_end_date || request.preferred_end_date || "")
-    const effectiveDays = Number(request.adjusted_days ?? request.requested_days ?? 0)
-    const template = buildMemoTemplate({
-      ...request,
-      staff_name: fmtName(request.user),
-      employee_id: request.user?.employee_id || "",
-      department_name: request.user?.departments?.name || "",
-      rank: request.user?.position || "",
-      adjusted_start_date: effectiveStart,
-      adjusted_end_date: effectiveEnd,
-      adjusted_days: effectiveDays,
-      requested_days: effectiveDays,
+    const priorDays = Math.max(0, Number(request.prior_leave_days_deducted || 0))
+    const holidayDays = Math.max(0, Number(request.holiday_days_deducted || 0))
+    const explicitDeductions = request.prior_leave_days_deducted != null || request.holiday_days_deducted != null
+      ? priorDays + holidayDays
+      : extractAlreadyEnjoyedDays(request.adjustment_reason || request.memo_draft_body)
+    const daysAlreadyEnjoyed = Math.max(0, Number(explicitDeductions || 0))
+    const outstandingDays = Math.max(0, Number(
+      request.outstanding_leave_days_added
+      ?? request.outstanding_leave_days
+      ?? request.adjustment_breakdown?.outstanding_days
+      ?? 0,
+    ))
+    const travellingDays = Math.max(0, Number(request.travelling_days_added || 2))
+    const entitlementProfile = resolveEntitlementFromProfile({
+      ...(request.user || {}),
+      staff_category: request.user?.staff_category || request.staff_category,
+      position: request.user?.position || request.position,
     })
+    const baseEntitlementDays = Math.max(0, Number(
+      entitlementProfile?.annualLeaveDays
+      || request.entitlement_days
+      || request.leave_entitlement_days
+      || request.adjusted_days
+      || request.requested_days
+      || 0,
+    ))
+    const breakdown = calculateAnnualLeaveMemoBreakdown({
+      baseEntitlementDays,
+      daysAlreadyEnjoyed,
+      outstandingDays,
+      travellingDays,
+    })
+    const annualMemoDates = effectiveStart
+      ? calculateAnnualLeaveMemoDates({
+          startDate: effectiveStart,
+          entitlementDays: breakdown.baseEntitlementDays + breakdown.outstandingDays,
+          grantedDays: breakdown.grantedDays,
+          daysAlreadyEnjoyed: 0,
+          travellingDays: breakdown.travellingDays,
+        })
+      : null
+    const previewEnd = annualMemoDates?.endDate && !Number.isNaN(annualMemoDates.endDate.getTime())
+      ? annualMemoDates.endDate.toISOString().slice(0, 10)
+      : effectiveEnd
+    const previewResume = annualMemoDates?.resumptionDate && !Number.isNaN(annualMemoDates.resumptionDate.getTime())
+      ? annualMemoDates.resumptionDate.toISOString().slice(0, 10)
+      : nextBusinessDateIso(previewEnd) || ""
+    const entitledBase = breakdown.baseEntitlementDays + breakdown.daysAlreadyEnjoyed
+    const entitledLabel = [
+      `${entitledBase} day${entitledBase === 1 ? "" : "s"}`,
+      breakdown.outstandingDays > 0 ? `${breakdown.outstandingDays} outstanding day${breakdown.outstandingDays === 1 ? "" : "s"}` : "",
+      breakdown.travellingDays > 0 ? `${breakdown.travellingDays} travelling day${breakdown.travellingDays === 1 ? "" : "s"}` : "",
+    ].filter(Boolean).join(" plus ")
+    const remarks = [
+      holidayDays > 0 ? `${holidayDays} public holiday day(s) deducted` : "",
+      priorDays > 0 ? `${priorDays} day(s) given/already enjoyed deducted` : "",
+      breakdown.travellingDays > 0 ? `${breakdown.travellingDays} travelling day(s) added` : "",
+      breakdown.outstandingDays > 0 ? `${breakdown.outstandingDays} outstanding day(s) added to entitlement` : "",
+    ].filter(Boolean).join("; ") || "No day adjustment applied"
+    const previewRequest = {
+      ...request,
+      memo_preview_start_date: effectiveStart,
+      memo_preview_end_date: previewEnd,
+      memo_preview_days: breakdown.grantedDays,
+      memo_preview_entitled_label: entitledLabel,
+      memo_preview_remarks: remarks,
+      memo_preview_return_date: previewResume,
+    }
+    const annualYear = String(new Date().getFullYear())
+    const defaultMemo = {
+      subject: `ANNUAL LEAVE ADVICE FOR ${annualYear}`,
+      body: [
+        `In accordance with COCOBOD's vacation leave policy, we wish to inform you that approval has been granted for you to proceed on your annual leave in respect of the year January to December ${annualYear}.`,
+        "Your leave details are shown below.",
+      ].join("\n\n"),
+      cc: MANDATORY_LEAVE_MEMO_CC_TEXT,
+    }
+    const savedSubject = String(request.memo_draft_subject || "").trim()
+    const savedBody = String(request.memo_draft_body || "").trim()
+    const isManagerDraft = ["regional_manager", "regional_manager_officer"].includes(
+      String(request.memo_draft_last_edited_role || "").toLowerCase().trim().replace(/[\s-]+/g, "_"),
+    )
+    const containsInterimWorkflowText = /leave request received|workflow review|current stage\s*:/i.test(`${savedSubject}\n${savedBody}`)
+    const useSavedDraft = isManagerDraft && !containsInterimWorkflowText
     const original = {
-      subject: String(request.memo_draft_subject || template.subject || "ANNUAL LEAVE ADVICE"),
-      body: String(request.memo_draft_body || template.body || ""),
-      cc: getAdditionalLeaveMemoCc(request.memo_draft_cc || template.cc || ""),
+      subject: useSavedDraft && savedSubject ? savedSubject : defaultMemo.subject,
+      body: useSavedDraft && savedBody ? savedBody : defaultMemo.body,
+      cc: getAdditionalLeaveMemoCc(useSavedDraft ? request.memo_draft_cc || defaultMemo.cc : defaultMemo.cc),
     }
     const synchronizedBody = syncMemoLeaveDates(original.body, {
       start: effectiveStart,
       end: effectiveEnd,
-      days: effectiveDays,
+      days: Number(request.adjusted_days ?? request.requested_days ?? 0),
     }, {
       start: effectiveStart,
-      end: effectiveEnd,
-      days: effectiveDays,
+      end: previewEnd,
+      days: breakdown.grantedDays,
     })
 
-    setRegionalManagerMemoReview(review)
+    setRegionalManagerMemoReview({
+      ...review,
+      leave_plan_request: { ...previewRequest, memo_preview_has_saved_manager_draft: useSavedDraft },
+    })
     setRegionalManagerMemoBase(original)
     setRegionalManagerMemoSubject(original.subject)
     setRegionalManagerMemoBody(synchronizedBody)
     setRegionalManagerMemoCc(original.cc)
   }
-
   const saveRegionalManagerMemoDraft = async (): Promise<boolean> => {
     const request = regionalManagerMemoReview?.leave_plan_request
     const memoSubject = regionalManagerMemoSubject.trim()
@@ -3171,6 +3246,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
               memo_draft_body: memoBody,
               memo_draft_cc: memoCc,
               memo_draft_last_edited_at: result.savedAt || new Date().toISOString(),
+              memo_draft_last_edited_role: normalizedRole,
             },
           }
         : current)
@@ -4582,7 +4658,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                 if (!open && !regionalManagerMemoSaving) setRegionalManagerMemoReview(null)
               }}
             >
-              <DialogContent className="flex max-h-[94vh] w-[96vw] max-w-7xl flex-col overflow-hidden p-0">
+              <DialogContent className="flex h-[92vh] max-h-[92vh] !w-[96vw] !max-w-[96vw] sm:!max-w-[96vw] flex-col overflow-hidden p-0">
                 <DialogHeader className="shrink-0 border-b border-border px-5 py-4">
                   <DialogTitle className="flex items-center gap-2">
                     <FileText className="h-5 w-5 text-primary" /> Regional annual leave memo
@@ -4593,15 +4669,16 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                 </DialogHeader>
                 {regionalManagerMemoReview?.leave_plan_request && (() => {
                   const memoRequest = regionalManagerMemoReview.leave_plan_request
-                  const startDate = String(memoRequest.adjusted_start_date || memoRequest.preferred_start_date || "")
-                  const endDate = String(memoRequest.adjusted_end_date || memoRequest.preferred_end_date || "")
-                  const approvedDays = Number(memoRequest.adjusted_days ?? memoRequest.requested_days ?? 0)
-                  const entitledDays = Number(memoRequest.entitlement_days ?? memoRequest.annual_leave_days ?? approvedDays)
+                  const startDate = String(memoRequest.memo_preview_start_date || memoRequest.adjusted_start_date || memoRequest.preferred_start_date || "")
+                  const endDate = String(memoRequest.memo_preview_end_date || memoRequest.adjusted_end_date || memoRequest.preferred_end_date || "")
+                  const approvedDays = Number(memoRequest.memo_preview_days ?? memoRequest.adjusted_days ?? memoRequest.requested_days ?? 0)
+                  const entitledLabel = String(memoRequest.memo_preview_entitled_label || `${Number(memoRequest.entitlement_days ?? memoRequest.annual_leave_days ?? approvedDays)} day(s)`)
+                  const memoRemarks = String(memoRequest.memo_preview_remarks || memoRequest.adjustment_reason || "No day adjustment applied")
                   const reference = getSavedRegionalReference(memoRequest)
                   const approvalOpensOn = getRegionalManagerApprovalOpensOn(memoRequest)
                   const approvalWindowOpen = isRegionalManagerApprovalWindowOpen(memoRequest)
                   const ccList = buildLeaveMemoCc(regionalManagerMemoCc).split(/\r?\n/).filter(Boolean)
-                  const resumeDate = nextBusinessDateIso(endDate)
+                  const resumeDate = String(memoRequest.memo_preview_return_date || nextBusinessDateIso(endDate) || "")
                   return (
                     <div className="grid min-h-0 flex-1 gap-4 overflow-y-auto p-4 lg:grid-cols-2">
                       <div className="min-h-0 overflow-y-auto rounded-xl border border-border bg-muted/40 p-3 sm:p-5">
@@ -4624,7 +4701,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                             <p className="uppercase text-muted-foreground">{memoRequest.user?.departments?.name || ""}</p>
                           </div>
                           <h2 className="border-y border-border py-3 text-center text-sm font-bold uppercase underline">
-                            {regionalManagerMemoSubject || "APPLICATION FOR ANNUAL LEAVE"}
+                            {regionalManagerMemoSubject || `ANNUAL LEAVE ADVICE FOR ${new Date().getFullYear()}`}
                           </h2>
                           <div className="min-h-28 whitespace-pre-wrap text-sm leading-6 text-foreground">
                             {regionalManagerMemoBody || "The memo body is empty. Add leave details in the editor before saving."}
@@ -4643,16 +4720,19 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                               </thead>
                               <tbody>
                                 <tr>
-                                  <td className="border border-border px-2 py-2">{entitledDays} day(s)</td>
-                                  <td className="border border-border px-2 py-2 font-semibold">{approvedDays} day(s)</td>
+                                  <td className="border border-border px-2 py-2">{entitledLabel}</td>
+                                  <td className="border border-border px-2 py-2 font-semibold">{approvedDays}</td>
                                   <td className="border border-border px-2 py-2">{fmtFormalDate(startDate)}</td>
                                   <td className="border border-border px-2 py-2">{fmtFormalDate(endDate)}</td>
-                                  <td className="border border-border px-2 py-2">{memoRequest.adjustment_reason || "—"}</td>
+                                  <td className="border border-border px-2 py-2">{memoRemarks}</td>
                                 </tr>
                               </tbody>
                             </table>
                           </div>
-                          {resumeDate && <p className="text-sm">Expected return to work: <strong>{fmtFormalDateWithWeekday(resumeDate)}</strong></p>}
+                          {resumeDate && <p className="text-sm">You are to resume duty on <strong>{fmtFormalDate(resumeDate)}</strong>.</p>}
+                          {!regionalManagerMemoBody.toLowerCase().includes("pleasant and relaxing vacation") && (
+                            <p className="text-sm">We wish you a pleasant and relaxing vacation.</p>
+                          )}
                           <div className="border-t border-border pt-5 font-serif text-sm">
                             <p className="font-semibold">Regional Manager signature</p>
                             <p className="text-xs italic text-muted-foreground">Signature is applied after approval.</p>
@@ -4671,7 +4751,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                         )}
                         <TrackedMemoEditor
                           title="Annual leave memo draft"
-                          originalLabel={memoRequest.memo_draft_body ? "Previously saved manager draft" : "Generated leave memo"}
+                          originalLabel={memoRequest.memo_preview_has_saved_manager_draft ? "Previously saved manager draft" : "Official annual leave template"}
                           currentLabel="Regional Manager draft"
                           originalSubject={regionalManagerMemoBase.subject}
                           originalBody={regionalManagerMemoBase.body}

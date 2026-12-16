@@ -53,6 +53,9 @@ export async function POST(request: Request) {
     if (memoBody.length < 20 || memoBody.length > 20000) {
       return NextResponse.json({ error: "Memo content must be between 20 and 20,000 characters." }, { status: 400 })
     }
+    if (/leave request received|workflow review|current stage\s*:/i.test(`${memoSubject}\n${memoBody}`)) {
+      return NextResponse.json({ error: "Use annual leave memo content, not an interim workflow-status notice." }, { status: 400 })
+    }
     if (memoCc.length > 4000) {
       return NextResponse.json({ error: "The memo CC list is too long." }, { status: 400 })
     }
@@ -110,7 +113,7 @@ export async function POST(request: Request) {
     }
 
     const savedAt = new Date().toISOString()
-    const { data: updated, error: updateError } = await admin
+    let updateQuery: any = admin
       .from("leave_plan_requests")
       .update({
         memo_draft_subject: memoSubject,
@@ -124,6 +127,14 @@ export async function POST(request: Request) {
       .eq("id", requestId)
       .eq("status", leaveRequest.status)
       .or("is_archived.is.null,is_archived.eq.false")
+      .is("regional_manager_approved_at", null)
+
+    updateQuery = leaveRequest.hod_decision == null
+      ? updateQuery.is("hod_decision", null)
+      : updateQuery.eq("hod_decision", leaveRequest.hod_decision)
+    if (leaveRequest.workflow_stage) updateQuery = updateQuery.eq("workflow_stage", leaveRequest.workflow_stage)
+
+    const { data: updated, error: updateError } = await updateQuery
       .select("id, memo_draft_subject, memo_draft_body, memo_draft_cc, memo_draft_last_edited_at")
       .maybeSingle()
     if (updateError) return NextResponse.json({ error: "Could not save the memo draft." }, { status: 500 })

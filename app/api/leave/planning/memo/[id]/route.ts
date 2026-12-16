@@ -179,7 +179,8 @@ function pickBestSignature(rows: any[]): any | null {
  *  records contain wrong leave-type text (e.g. casual leave stored with an
  *  annual leave subject). The generated subject is always authoritative.
  */
-function getMemoSubject(leaveTypeKey: string, leavePeriod: string, draftSubject?: string | null): string {
+function getMemoSubject(leaveTypeKey: string, leavePeriod: string, draftSubject?: string | null, allowManagerDraft = false): string {
+  if (allowManagerDraft && String(draftSubject || "").trim()) return String(draftSubject).trim()
   // Use current year (2026) for annual leave memos instead of the leave period start year
   const currentYear = new Date().getFullYear()
   const yearPart = String(currentYear)
@@ -804,7 +805,7 @@ export async function GET(
 
     // Subject (use memo_draft_subject override if present, else per-type heading)
     const memoYear = leaveTypeKey === "annual" ? String(new Date().getFullYear() + 1) : String(lr.leave_year_period || "").split("/")[0]
-    const subject = getMemoSubject(leaveTypeKey, memoYear, safeDraftSubject)
+    const subject = getMemoSubject(leaveTypeKey, memoYear, safeDraftSubject, regionalManagerMemoDraft)
 
     // Body paragraphs
     const templateData = {
@@ -831,7 +832,7 @@ export async function GET(
       paragraphs = draftBody
         ? draftBody.split(/\n{2,}/).map((paragraph) => paragraph.trim()).filter(Boolean)
         : built.paragraphs
-      closingLine = draftBody ? "" : built.closing
+      closingLine = draftBody && /pleasant and relaxing vacation/i.test(draftBody) ? "" : built.closing
       useTable = built.useTable
       tableEntitlement = built.tableEntitlement ?? 0
       tableTravellingDays = built.tableTravellingDays ?? 0
