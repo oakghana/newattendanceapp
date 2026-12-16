@@ -1,5 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js"
-import { resolveOwnedLocationIdsForRegionalOffice } from "@/lib/regional-manager-scope"
+import { resolveOwnedLocationIdsForRegionalOffice } from "./regional-manager-scope"
 
 export const NON_REGIONAL_LOCATIONS = [
   "Awutu Stores",

@@ -85,7 +85,7 @@ export function MdManagerLeaveApprovals({ requests: initialRequests }: { request
         </CardHeader>
         <CardContent className="flex flex-col gap-3 p-4">
           <p className="flex items-start gap-2 rounded-lg border border-sky-100 bg-sky-50 px-3 py-2 text-xs leading-relaxed text-sky-900">
-            <Clock3 className="mt-0.5 h-4 w-4 shrink-0" /> After final approval, annual leave memos become downloadable during the 14 days before the approved start date.
+            <Clock3 className="mt-0.5 h-4 w-4 shrink-0" /> After final approval and the required official memo reference are recorded, staff can read and download their annual leave memo immediately.
           </p>
           {requests.length === 0 ? (
             <div className="rounded-xl border border-dashed border-slate-200 px-4 py-8 text-center text-sm text-slate-500">No manager leave requests are waiting for MD approval.</div>

@@ -26,9 +26,19 @@ describe("leave memo availability", () => {
     expect(result.reason).toContain("Managing Director")
   })
 
-  it("opens annual leave memos in the 14 days before the approved start date", () => {
-    expect(getLeaveMemoAccess(memo, now).canDownload).toBe(true)
-    expect(getLeaveMemoAccess({ ...memo, leaveStartDate: "2026-12-16" }, now).canDownload).toBe(false)
+  it("lets staff read approved regional annual leave memos immediately and after leave starts", () => {
+    const staffMemo = {
+      ...memo,
+      status: "regional_manager_approved",
+      workflowStage: "completed",
+      workflowRoute: "regional",
+      staffCategory: "Junior",
+      staffPosition: "Staff Officer",
+      memoReference: "REG/2027/0001",
+      memoReferenceLocked: false,
+    }
+    expect(getLeaveMemoAccess({ ...staffMemo, leaveStartDate: "2027-03-20" }, now).canDownload).toBe(true)
+    expect(getLeaveMemoAccess({ ...staffMemo, leaveStartDate: "2026-11-15" }, now).canDownload).toBe(true)
   })
 
   it("requires a locked official reference for non-regional memos", () => {
