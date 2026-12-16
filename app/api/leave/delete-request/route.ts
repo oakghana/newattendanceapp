@@ -114,8 +114,8 @@ export async function DELETE(request: NextRequest) {
     const { error: logError } = await admin.from('leave_archive_log').insert({
       leave_request_id: leaveRequestId,
       archived_by_id: user.id,
-      archive_action: 'admin_deleted',
-      reason,
+      archive_action: 'archived',
+      reason: `Admin deletion: ${reason}`.slice(0, 1000),
       archived_at: archivedAt,
     })
     if (logError) {
