@@ -5,7 +5,7 @@ import { calculateRequestedDays, summarizeManagerReviewStatus, type LeavePlanRev
 import { hasReviewerActedOnLeaveStage, isAnnualLeave, canNonRegionalPipelineAct, canRegionalPipelineAct, isHodExemptRole, isSelfLeaveWorkflowRoute } from "@/lib/hr-workflow"
 import { isManagerLeaveCategory } from "@/lib/leave-memo-access"
 import { findRegionalManagerReviewersForStaff, isRegionalManagerScopeMatch, resolveOwnedLocationIdsForRegionalManager, resolveOwnedLocationIdsForRegionalOffice } from "@/lib/regional-manager-scope"
-import { getSavedRegionalReference, isRegionalManagerApprovalStageOpen } from "@/lib/regional-leave-queue"
+import { getSavedRegionalReference, isRegionalManagerApprovalStageOpen, isRegionalManagerApprovalWindowOpen } from "@/lib/regional-leave-queue"
 
 function isSchemaIssue(error: any) {
   const code = error?.code || ""
@@ -140,7 +140,7 @@ export async function POST(request: NextRequest) {
     // not authoritative and older review cards do not include workflow_route.
     const { data: workflowRequest, error: workflowRequestError } = await admin
       .from("leave_plan_requests")
-      .select("user_id, workflow_route, leave_type_key, memo_reference, status, hod_decision, preferred_start_date, staff_category, user_profiles:user_id(role, staff_category, position)")
+      .select("user_id, workflow_route, workflow_stage, leave_type_key, memo_reference, status, hod_decision, preferred_start_date, adjusted_start_date, adjusted_end_date, staff_category, user_profiles:user_id(role, staff_category, position)")
       .eq("id", leave_plan_request_id)
       .maybeSingle()
     if (workflowRequestError && isSchemaIssue(workflowRequestError)) return schemaIssueResponse(workflowRequestError)
@@ -205,6 +205,9 @@ export async function POST(request: NextRequest) {
         { error: "This request has already been reviewed by another supervisor and no longer needs your action." },
         { status: 409 },
       )
+    }
+    if (isRegionalManagerApproval && isRegionalRequest && isAnnualLeave(String(workflowRequest.leave_type_key || "")) && !isRegionalManagerApprovalWindowOpen(workflowRequest)) {
+      return NextResponse.json({ error: "Regional Manager actions open only when annual leave starts within the next two months.", code: "REGIONAL_APPROVAL_TOO_EARLY" }, { status: 409 })
     }
     if (isRegionalManagerApproval && !isAdminApproval && isRegionalRequest && decision === "approved" && !isRegionalForward) {
       const profileHasSignature = Boolean(String((profile as any).signature_data_url || "").trim())
@@ -382,6 +385,9 @@ export async function POST(request: NextRequest) {
         const leaveYear = String((leavePlan as any).leave_year_period || leavePlan.preferred_start_date || "").slice(0, 4)
         if (leaveYear && startDate.slice(0, 4) !== leaveYear) {
           return NextResponse.json({ error: `The final start date must be within the ${leaveYear} annual leave year.` }, { status: 400 })
+        }
+        if (!isRegionalManagerApprovalWindowOpen({ ...workflowRequest, adjusted_start_date: startDate })) {
+          return NextResponse.json({ error: "The final adjusted annual leave must also start within the next two months for Regional Manager approval." }, { status: 409 })
         }
       }
       nextRequestedDays = calculateRequestedDays(nextStartDate, nextEndDate)

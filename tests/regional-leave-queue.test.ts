@@ -5,6 +5,8 @@ import {
   isRegionalAnnualMissingReferenceReview,
   isRegionalAnnualReadyForApproval,
   isRegionalManagerApprovalStageOpen,
+  isRegionalManagerApprovalWindowOpen,
+  getRegionalManagerApprovalOpensOn,
   isRegionalManagerForwardedRequest,
 } from "../lib/regional-leave-queue"
 
@@ -147,6 +149,27 @@ describe("regional annual leave queue stages", () => {
 
     expect(isRegionalManagerApprovalStageOpen(staleReview)).toBe(true)
     expect(isRegionalManagerForwardedRequest(staleReview)).toBe(true)
+  })
+
+  it("opens annual manager actions only when leave starts within two calendar months", () => {
+    const today = new Date(2026, 11, 16)
+    const request = {
+      leave_type_key: "annual",
+      workflow_route: "regional",
+      status: "pending_regional_manager_approval",
+      preferred_start_date: "2027-01-29",
+    }
+    const laterRequest = { ...request, preferred_start_date: "2027-03-29" }
+
+    expect(isRegionalManagerApprovalWindowOpen(request, today)).toBe(true)
+    expect(isRegionalManagerApprovalWindowOpen(laterRequest, today)).toBe(false)
+    expect(getRegionalManagerApprovalOpensOn(laterRequest)).toBe("2027-01-29")
+  })
+
+  it("keeps past or invalid annual start dates outside the approval window", () => {
+    const today = new Date(2026, 11, 16)
+    expect(isRegionalManagerApprovalWindowOpen({ workflow_route: "regional", leave_type_key: "annual", preferred_start_date: "2026-12-15" }, today)).toBe(false)
+    expect(isRegionalManagerApprovalWindowOpen({ workflow_route: "regional", leave_type_key: "annual", preferred_start_date: "not-a-date" }, today)).toBe(false)
   })
 
   it("hides a request from the ready queue after a linked reviewer has acted", () => {

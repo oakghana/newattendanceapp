@@ -44,7 +44,7 @@ import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { useToast } from "@/hooks/use-toast"
 import { placeholderDescriptions } from "@/lib/leave-templates"
-import { getSavedRegionalReference } from "@/lib/regional-leave-queue"
+import { getSavedRegionalReference, getRegionalManagerApprovalOpensOn, isRegionalManagerApprovalWindowOpen } from "@/lib/regional-leave-queue"
 
 interface LeaveRequest {
   id: string
@@ -1492,8 +1492,11 @@ export function LeaveManagementClient({
     && ["annual", "annual_leave"].includes(String((leave as any).leave_type_key || leave.leave_type || "").toLowerCase())
   const regionalReferenceMissing = isRegionalAnnualNotification && !getSavedRegionalReference(leave)
   const regionalManagerReferenceMissing = regionalManagerReviewPending && isRegionalAnnualNotification && !getSavedRegionalReference(leave)
+  const regionalManagerWindowOpen = !isRegionalAnnualNotification || isRegionalManagerApprovalWindowOpen({ ...leave, workflow_route: notificationWorkflowRoute })
+  const regionalManagerOpensOn = isRegionalAnnualNotification ? getRegionalManagerApprovalOpensOn({ ...leave, workflow_route: notificationWorkflowRoute }) : null
+  const regionalManagerApprovalTooEarly = regionalManagerReviewPending && isRegionalAnnualNotification && !regionalManagerWindowOpen
   const regionalHrActionAvailable = regionalHrMode && regionalHrReviewPending && notificationWorkflowRoute === "regional"
-  const approvalLocked = processingId === notification.id || (regionalHrReviewPending && !regionalHrActionAvailable) || regionalManagerReferenceMissing
+  const approvalLocked = processingId === notification.id || (regionalHrReviewPending && !regionalHrActionAvailable) || regionalManagerReferenceMissing || regionalManagerApprovalTooEarly
   const regionalManagerMode = isRegionalManager && regionalManagerReviewPending
                   return (
                     <tr key={notification.id} className="border-t border-slate-100 align-top">
@@ -1518,6 +1521,10 @@ export function LeaveManagementClient({
                           {regionalManagerReferenceMissing ? (
                             <p className="max-w-xs rounded border border-amber-200 bg-amber-50 px-2 py-1 text-xs text-amber-800">
                               Regional HR reference missing. Approval actions are hidden; use the Needs HR Reference tab to return this request.
+                            </p>
+                          ) : regionalManagerApprovalTooEarly ? (
+                            <p className="max-w-xs rounded border border-amber-200 bg-amber-50 px-2 py-1 text-xs text-amber-800">
+                              This annual leave remains visible, but Regional Manager actions open {regionalManagerOpensOn ? `on ${formatDateSafe(regionalManagerOpensOn)}` : "within two months of its start date"}.
                             </p>
                           ) : (
                             <>

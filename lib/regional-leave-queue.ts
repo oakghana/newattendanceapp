@@ -36,6 +36,44 @@ export function isRegionalManagerForwardedRequest(row: any, routeHint?: string |
   )
 }
 
+function parseLocalIsoDate(value: unknown): Date | null {
+  const match = String(value || "").match(/^(\d{4})-(\d{2})-(\d{2})$/)
+  if (!match) return null
+  const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+  if (date.getFullYear() !== Number(match[1]) || date.getMonth() !== Number(match[2]) - 1 || date.getDate() !== Number(match[3])) return null
+  return date
+}
+
+function shiftCalendarMonths(date: Date, months: number): Date {
+  const firstOfTargetMonth = new Date(date.getFullYear(), date.getMonth() + months, 1)
+  const lastDay = new Date(firstOfTargetMonth.getFullYear(), firstOfTargetMonth.getMonth() + 1, 0).getDate()
+  return new Date(firstOfTargetMonth.getFullYear(), firstOfTargetMonth.getMonth(), Math.min(date.getDate(), lastDay))
+}
+
+function toLocalIsoDate(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`
+}
+
+export function getRegionalManagerApprovalOpensOn(row: any): string | null {
+  const request = requestFromReview(row)
+  const leaveType = String(request?.leave_type_key || "").toLowerCase()
+  if (String(request?.workflow_route || "").toLowerCase() !== "regional" || !ANNUAL_LEAVE_TYPES.has(leaveType)) return null
+  const startDate = parseLocalIsoDate(request?.adjusted_start_date || request?.preferred_start_date)
+  return startDate ? toLocalIsoDate(shiftCalendarMonths(startDate, -2)) : null
+}
+
+export function isRegionalManagerApprovalWindowOpen(row: any, now: Date = new Date()): boolean {
+  const request = requestFromReview(row)
+  const leaveType = String(request?.leave_type_key || "").toLowerCase()
+  if (String(request?.workflow_route || "").toLowerCase() !== "regional" || !ANNUAL_LEAVE_TYPES.has(leaveType)) return false
+  const startDate = parseLocalIsoDate(request?.adjusted_start_date || request?.preferred_start_date)
+  if (!startDate) return false
+
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+  const latestApprovalDate = shiftCalendarMonths(today, 2)
+  return startDate.getTime() >= today.getTime() && startDate.getTime() <= latestApprovalDate.getTime()
+}
+
 export function isRegionalManagerApprovalFinalized(row: any): boolean {
   const request = requestFromReview(row)
   const status = normalizeStatus(request?.status)
