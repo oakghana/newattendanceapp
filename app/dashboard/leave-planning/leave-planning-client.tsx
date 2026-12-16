@@ -35,6 +35,7 @@ import { OriginalDatesEditor } from "@/components/leave/original-dates-editor"
 import { AnnualLeaveWindowAdminControl } from "@/components/leave/annual-leave-window-admin-control"
 import { HR_OFFICE_DATE_EDIT_STATUSES, REGIONAL_DATE_EDIT_STATUSES } from "@/lib/annual-leave-date-edit"
 import { TrackedMemoEditor } from "@/components/memo/tracked-memo-editor"
+import { DEFAULT_MEMO_THROUGH, normalizeMemoThrough, validateMemoThrough, type MemoThroughFields } from "@/lib/leave-memo-through"
 import {
   isHrApproverRole,
   isHrLeaveOfficeRole,
@@ -1422,6 +1423,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
   const [regionalManagerMemoBody, setRegionalManagerMemoBody] = useState("")
   const [regionalManagerMemoCc, setRegionalManagerMemoCc] = useState("")
   const [regionalManagerMemoTable, setRegionalManagerMemoTable] = useState({ entitledDays: "", grantedDays: "", startDate: "", endDate: "", remarks: "" })
+  const [regionalManagerMemoThrough, setRegionalManagerMemoThrough] = useState<MemoThroughFields>({ ...DEFAULT_MEMO_THROUGH })
   const [regionalManagerMemoSaving, setRegionalManagerMemoSaving] = useState(false)
   const [missingReferenceReturnIds, setMissingReferenceReturnIds] = useState<string[]>([])
   const [missingReferenceReturnReason, setMissingReferenceReturnReason] = useState("")
@@ -1533,6 +1535,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
   const [officeRefNumber, setOfficeRefNumber] = useState<Record<string, string>>({})
   const [officeMemoSubject, setOfficeMemoSubject] = useState<Record<string, string>>({})
   const [officeMemoBody, setOfficeMemoBody] = useState<Record<string, string>>({})
+  const [officeMemoThrough, setOfficeMemoThrough] = useState<Record<string, MemoThroughFields>>({})
   const officeMemoDateSnapshots = useRef<Record<string, { start: string; end: string; days: number }>>({})
   const [officeMemoCc, setOfficeMemoCc] = useState<Record<string, string>>({})
   const [officeTemplateKey, setOfficeTemplateKey] = useState<Record<string, string>>({})
@@ -3211,6 +3214,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       breakdown.outstandingDays > 0 ? `${breakdown.outstandingDays} outstanding day(s) added to entitlement` : "",
     ].filter(Boolean).join("; ") || "No day adjustment applied"
     const savedTable = request.adjustment_breakdown?.regional_manager_memo_table
+    const savedThrough = normalizeMemoThrough(request.adjustment_breakdown?.memo_through)
     const savedTableEntitledDays = Number(savedTable?.entitled_days)
     const savedTableGrantedDays = Number(savedTable?.granted_days)
     const useSavedTable = Boolean(savedTable)
@@ -3248,6 +3252,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       memo_preview_entitled_label: entitledLabel,
       memo_preview_remarks: remarks,
       memo_preview_return_date: previewResume,
+      memo_preview_through: savedThrough,
     }
     const annualYear = String(tableStartDate).match(/^\d{4}/)?.[0] || String(new Date().getFullYear() + 1)
     const defaultMemo = {
@@ -3291,6 +3296,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       endDate: previewEnd,
       remarks,
     })
+    setRegionalManagerMemoThrough(savedThrough)
     setRegionalManagerMemoReview({
       ...review,
       leave_plan_request: { ...previewRequest, memo_preview_has_saved_manager_draft: useSavedDraft },
@@ -3324,6 +3330,11 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       toast({ title: "Remarks too long", description: "Memo table remarks must be no more than 1,000 characters.", variant: "destructive" })
       return false
     }
+    const memoThrough = validateMemoThrough(regionalManagerMemoThrough)
+    if (!memoThrough) {
+      toast({ title: "THRO details required", description: "Complete the title, organization, and office/region fields before saving.", variant: "destructive" })
+      return false
+    }
 
     setRegionalManagerMemoSaving(true)
     try {
@@ -3335,6 +3346,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
           memo_draft_subject: memoSubject,
           memo_draft_body: memoBody,
           memo_draft_cc: memoCc,
+          memo_draft_through: memoThrough,
           memo_draft_table: {
             entitled_days: entitledDays,
             granted_days: grantedDays,
@@ -3346,6 +3358,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       if (!response.ok) throw new Error(result.error || "Could not save the memo draft.")
 
       const savedMemo = { subject: memoSubject, body: memoBody, cc: getAdditionalLeaveMemoCc(memoCc) }
+      const savedThrough = normalizeMemoThrough(result.memoThrough || memoThrough)
       const savedTable = result.memoTable || {
         entitled_days: entitledDays,
         granted_days: grantedDays,
@@ -3362,6 +3375,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
         endDate: String(savedTable.end_date || regionalManagerMemoTable.endDate),
         remarks: String(savedTable.remarks || ""),
       })
+      setRegionalManagerMemoThrough(savedThrough)
       setRegionalManagerMemoBase(savedMemo)
       setRegionalManagerMemoSubject(savedMemo.subject)
       setRegionalManagerMemoBody(savedMemo.body)
@@ -3374,7 +3388,9 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
               adjustment_breakdown: {
                 ...(current.leave_plan_request.adjustment_breakdown || {}),
                 regional_manager_memo_table: savedTable,
+                memo_through: savedThrough,
               },
+              memo_preview_through: savedThrough,
               memo_preview_start_date: String(savedTable.start_date || regionalManagerMemoTable.startDate),
               memo_preview_end_date: String(savedTable.end_date || regionalManagerMemoTable.endDate),
               memo_preview_days: Number(savedTable.granted_days),
@@ -3674,6 +3690,11 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
     const regionalMemoReference = String(
       officeRefNumber[requestId] || request?.memo_reference || request?.reference_number || "",
     ).trim()
+    const memoThrough = validateMemoThrough(officeMemoThrough[requestId] || DEFAULT_MEMO_THROUGH)
+    if (!memoThrough) {
+      toast({ title: "THRO details required", description: "Complete the title, organization, and office/region fields before forwarding.", variant: "destructive" })
+      return
+    }
 
     if (!adjStart || !adjEnd) { toast({ title: "Adjusted dates required", variant: "destructive" }); return }
     if (isRegionalHr && !getSavedRegionalReference({ memo_reference: regionalMemoReference })) {
@@ -3712,10 +3733,12 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
             adjusted_preferred_end_date: adjEnd,
             memo_reference: regionalMemoReference,
             adjustment_breakdown: {
+              ...(request?.adjustment_breakdown && typeof request.adjustment_breakdown === "object" ? request.adjustment_breakdown : {}),
               outstanding_days: Number(officeOutstandingDays[requestId] || 0),
               public_holiday_days: Number(officeHolidayDays[requestId] || 0),
               prior_leave_days: Number(officePriorDays[requestId] || 0),
               travelling_days: Number(officeTravelDays[requestId] || 0),
+              memo_through: memoThrough,
             },
           }),
         })
@@ -3824,6 +3847,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
           memo_draft_subject: officeMemoSubject[requestId] || null,
           memo_draft_body: memoDraftBodyForSave || null,
           memo_draft_cc: buildLeaveMemoCc(officeMemoCc[requestId]),
+          memo_through: memoThrough,
           forwarded_to_hr_approver_id: forwardToHrExecutiveId || null,
         }),
       })
@@ -4851,6 +4875,14 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                             <p className="uppercase text-muted-foreground">{memoRequest.user?.position || ""}</p>
                             <p className="uppercase text-muted-foreground">{memoRequest.user?.departments?.name || ""}</p>
                           </div>
+                          <div className="grid grid-cols-[auto_1fr] gap-x-4 text-sm leading-6">
+                            <p className="font-medium">THRO:</p>
+                            <div className="font-serif">
+                              <p>{regionalManagerMemoThrough.title.toUpperCase()}</p>
+                              <p>{regionalManagerMemoThrough.organization.toUpperCase()}</p>
+                              <p>{regionalManagerMemoThrough.office.toUpperCase()}</p>
+                            </div>
+                          </div>
                           <h2 className="border-y border-border py-3 text-center text-sm font-bold uppercase underline">
                             {regionalManagerMemoSubject || `ANNUAL LEAVE ADVICE FOR ${new Date().getFullYear()}`}
                           </h2>
@@ -4911,6 +4943,26 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                             You can prepare and save this memo now. Approval actions unlock {approvalOpensOn ? `on ${fmtDate(approvalOpensOn)}` : "within two months of the leave start date"}.
                           </div>
                         )}
+                        <section aria-labelledby="regional-manager-memo-through-title" className="space-y-3 rounded-lg border border-border bg-background p-4">
+                          <div>
+                            <h3 id="regional-manager-memo-through-title" className="text-sm font-semibold">THRO / Through routing</h3>
+                            <p className="mt-1 text-xs text-muted-foreground">These lines appear above the memo subject. Saved values carry into the approved PDF.</p>
+                          </div>
+                          <div className="grid gap-3 sm:grid-cols-2">
+                            <div className="space-y-1">
+                              <Label htmlFor="regional-memo-through-title">Through title</Label>
+                              <Input id="regional-memo-through-title" maxLength={120} value={regionalManagerMemoThrough.title} onChange={(event) => setRegionalManagerMemoThrough((current) => ({ ...current, title: event.target.value }))} placeholder="HR OFFICER" />
+                            </div>
+                            <div className="space-y-1">
+                              <Label htmlFor="regional-memo-through-office">Office / region</Label>
+                              <Input id="regional-memo-through-office" maxLength={120} value={regionalManagerMemoThrough.office} onChange={(event) => setRegionalManagerMemoThrough((current) => ({ ...current, office: event.target.value }))} placeholder="HR" />
+                            </div>
+                            <div className="space-y-1 sm:col-span-2">
+                              <Label htmlFor="regional-memo-through-organization">Organization</Label>
+                              <Input id="regional-memo-through-organization" maxLength={160} value={regionalManagerMemoThrough.organization} onChange={(event) => setRegionalManagerMemoThrough((current) => ({ ...current, organization: event.target.value }))} placeholder="QUALITY CONTROL COMPANY LIMITED" />
+                            </div>
+                          </div>
+                        </section>
                         <section aria-labelledby="regional-manager-memo-table-title" className="space-y-3 rounded-lg border border-blue-200 bg-blue-50/60 p-4">
                           <div>
                             <h3 id="regional-manager-memo-table-title" className="text-sm font-semibold text-blue-950">Annual leave table figures</h3>
@@ -5995,6 +6047,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                               setOfficeMemoBody((p) => ({ ...p, [req.id]: completeMemoBody }))
                               officeMemoDateSnapshots.current[String(req.id)] = currentMemoDates
                               setOfficeMemoCc((p) => ({ ...p, [req.id]: getAdditionalLeaveMemoCc(req.memo_draft_cc || renderedTemplate.cc || memoTpl.cc) }))
+                              setOfficeMemoThrough((p) => ({ ...p, [req.id]: normalizeMemoThrough(req.adjustment_breakdown?.memo_through) }))
                               
                               // Auto-populate travel days and fetch outstanding leave for annual leave
                               if (String(req.leave_type_key || "").toLowerCase() === "annual") {
@@ -6280,6 +6333,27 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                                   className="resize-y text-sm bg-white leading-6"
                                 />
                               </div>
+
+                              <section aria-labelledby={`office-memo-through-title-${req.id}`} className="space-y-3 rounded-lg border border-border bg-background p-3">
+                                <div>
+                                  <h4 id={`office-memo-through-title-${req.id}`} className="text-xs font-semibold text-slate-800">THRO / Through routing</h4>
+                                  <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">Edit the routing lines printed above the memo subject. They are saved when you forward this request.</p>
+                                </div>
+                                <div className="grid gap-3 sm:grid-cols-2">
+                                  <div className="space-y-1">
+                                    <Label htmlFor={`office-memo-through-title-${req.id}`} className="text-xs">Through title</Label>
+                                    <Input id={`office-memo-through-title-${req.id}`} maxLength={120} value={officeMemoThrough[req.id]?.title ?? DEFAULT_MEMO_THROUGH.title} onChange={(event) => setOfficeMemoThrough((current) => ({ ...current, [req.id]: { ...(current[req.id] || DEFAULT_MEMO_THROUGH), title: event.target.value } }))} />
+                                  </div>
+                                  <div className="space-y-1">
+                                    <Label htmlFor={`office-memo-through-office-${req.id}`} className="text-xs">Office / region</Label>
+                                    <Input id={`office-memo-through-office-${req.id}`} maxLength={120} value={officeMemoThrough[req.id]?.office ?? DEFAULT_MEMO_THROUGH.office} onChange={(event) => setOfficeMemoThrough((current) => ({ ...current, [req.id]: { ...(current[req.id] || DEFAULT_MEMO_THROUGH), office: event.target.value } }))} />
+                                  </div>
+                                  <div className="space-y-1 sm:col-span-2">
+                                    <Label htmlFor={`office-memo-through-organization-${req.id}`} className="text-xs">Organization</Label>
+                                    <Input id={`office-memo-through-organization-${req.id}`} maxLength={160} value={officeMemoThrough[req.id]?.organization ?? DEFAULT_MEMO_THROUGH.organization} onChange={(event) => setOfficeMemoThrough((current) => ({ ...current, [req.id]: { ...(current[req.id] || DEFAULT_MEMO_THROUGH), organization: event.target.value } }))} />
+                                  </div>
+                                </div>
+                              </section>
 
                               {/* CC List */}
                               <div className="space-y-2">
@@ -7245,7 +7319,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                         {isAdmin
                           ? adminAllRequestsLoading
                             ? "Loading selected month…"
-                            : `${allRequestsTotalItems === 0 ? 0 : Math.min((allRequestsPage - 1) * allRequestsPageSize + 1, allRequestsTotalItems)}���${Math.min(allRequestsPage * allRequestsPageSize, allRequestsTotalItems)} of ${allRequestsTotalItems} active requests`
+                            : `${allRequestsTotalItems === 0 ? 0 : Math.min((allRequestsPage - 1) * allRequestsPageSize + 1, allRequestsTotalItems)}�����${Math.min(allRequestsPage * allRequestsPageSize, allRequestsTotalItems)} of ${allRequestsTotalItems} active requests`
                           : `${allRequestsFiltered.length} of ${allRequestsSource.length} ${isRegionalHr ? "regional" : (isHrOffice || isHrApprover || isNationwideAnnualLeaveViewer) ? "nationwide" : "visible"} requests`}
                       </p>
                       {isAdmin && <p className="mt-1 text-xs text-slate-500">Only January loads by default. Select another month, or choose All years to search historical requests.</p>}

@@ -11,6 +11,7 @@ import { calculateAnnualLeaveMemoBreakdown, calculateAnnualLeaveMemoDates, extra
 import { ensureMemoSecurity, type MemoType } from "@/lib/memo-security"
 import { getLeaveMemoAccess } from "@/lib/leave-memo-access"
 import { formatDateDDMMYYYY } from "@/lib/date-utils"
+import { DEFAULT_MEMO_THROUGH, normalizeMemoThrough } from "@/lib/leave-memo-through"
 import { isRegionalManagerMemoTableSourceCurrent } from "@/lib/regional-leave-queue"
 
 export const runtime = "nodejs"
@@ -977,22 +978,30 @@ export async function GET(
     y += 4
 
     // ── THRO block ───────────────────────────────────────────────────
-    if (hodProfile) {
-      const hodPos  = String((hodProfile as any)?.position || (hodProfile as any)?.role || "").toUpperCase().trim()
-      const hodLoc  = String(lr.staff_location_name || (ap?.departments as any)?.name || "HEAD OFFICE").toUpperCase()
-      if (hodPos) {
-        doc.setFont("times", "normal")
-        doc.setFontSize(9.2)
-        doc.setTextColor(0, 0, 0)
-        doc.text("THRO:", marginLeft, y)
-        doc.text(hodPos, marginLeft + 14, y)
-        y += 5.5
-        doc.text("QUALITY CONTROL COMPANY LIMITED", marginLeft + 14, y)
-        y += 5.5
-        doc.setTextColor(60, 60, 60)
-        doc.text(hodLoc, marginLeft + 14, y)
-        y += 10
-      }
+    const savedMemoThrough = (lr.adjustment_breakdown as any)?.memo_through
+    const fallbackMemoThrough = isRegionalLeave
+      ? DEFAULT_MEMO_THROUGH
+      : {
+          title: String((hodProfile as any)?.position || (hodProfile as any)?.role || ""),
+          organization: DEFAULT_MEMO_THROUGH.organization,
+          office: String(lr.staff_location_name || (ap?.departments as any)?.name || "HEAD OFFICE"),
+        }
+    const memoThrough = normalizeMemoThrough(savedMemoThrough, fallbackMemoThrough)
+    const shouldRenderMemoThrough = Boolean(savedMemoThrough || hodProfile || isRegionalLeave)
+    if (shouldRenderMemoThrough) {
+      doc.setFont("times", "normal")
+      doc.setFontSize(9.2)
+      doc.setTextColor(0, 0, 0)
+      doc.text("THRO:", marginLeft, y)
+      doc.text(memoThrough.title.toUpperCase(), marginLeft + 14, y)
+      y += 5.5
+      const organizationLines = doc.splitTextToSize(memoThrough.organization.toUpperCase(), contentWidth - 14)
+      doc.text(organizationLines, marginLeft + 14, y)
+      y += organizationLines.length * 5.5
+      doc.setTextColor(60, 60, 60)
+      const officeLines = doc.splitTextToSize(memoThrough.office.toUpperCase(), contentWidth - 14)
+      doc.text(officeLines, marginLeft + 14, y)
+      y += officeLines.length * 5.5 + 4.5
     }
 
     // ── Subject line ─────────────────────────────────────────────────

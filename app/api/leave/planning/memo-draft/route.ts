@@ -2,6 +2,7 @@ import { NextResponse } from "next/server"
 import { createAdminClient, createClient } from "@/lib/supabase/server"
 import { isAnnualLeave } from "@/lib/hr-workflow"
 import { calculateAnnualLeaveMemoDates } from "@/lib/annual-leave-calculator"
+import { validateMemoThrough } from "@/lib/leave-memo-through"
 import {
   getSavedRegionalReference,
   isRegionalManagerApprovalFinalized,
@@ -52,6 +53,11 @@ export async function POST(request: Request) {
     const memoBody = String(body?.memo_draft_body || "").trim()
     const memoCc = String(body?.memo_draft_cc || "").trim()
     const memoTable = body?.memo_draft_table && typeof body.memo_draft_table === "object" ? body.memo_draft_table : null
+    const rawMemoThrough = body?.memo_draft_through
+    const memoThrough = rawMemoThrough == null ? null : validateMemoThrough(rawMemoThrough)
+    if (rawMemoThrough != null && !memoThrough) {
+      return NextResponse.json({ error: "Complete all THRO fields and keep each value within the allowed length." }, { status: 400 })
+    }
     const memoTableEntitledDays = Number(memoTable?.entitled_days)
     const memoTableGrantedDays = Number(memoTable?.granted_days)
     const memoTableRemarks = String(memoTable?.remarks || "").trim()
@@ -159,7 +165,14 @@ export async function POST(request: Request) {
     const currentBreakdown = leaveRequest.adjustment_breakdown && typeof leaveRequest.adjustment_breakdown === "object" && !Array.isArray(leaveRequest.adjustment_breakdown)
       ? leaveRequest.adjustment_breakdown
       : {}
-    const nextBreakdown = { ...currentBreakdown, regional_manager_memo_table: managerMemoTable }
+    const memoThroughRecord = memoThrough
+      ? { ...memoThrough, updated_by: user.id, updated_role: role, updated_at: savedAt }
+      : currentBreakdown.memo_through || null
+    const nextBreakdown = {
+      ...currentBreakdown,
+      regional_manager_memo_table: managerMemoTable,
+      ...(memoThroughRecord ? { memo_through: memoThroughRecord } : {}),
+    }
     let updateQuery: any = admin
       .from("leave_plan_requests")
       .update({
@@ -200,6 +213,7 @@ export async function POST(request: Request) {
         body_characters: memoBody.length,
         cc_characters: memoCc.length,
         memo_table: managerMemoTable,
+        memo_through: memoThroughRecord,
         saved_at: savedAt,
       },
     })
@@ -209,6 +223,7 @@ export async function POST(request: Request) {
       success: true,
       savedAt: updated.memo_draft_last_edited_at || savedAt,
       memoTable: (updated.adjustment_breakdown as any)?.regional_manager_memo_table || managerMemoTable,
+      memoThrough: (updated.adjustment_breakdown as any)?.memo_through || memoThroughRecord,
     })
   } catch (error) {
     console.error("[regional-manager-memo-draft] Save failed:", error)

@@ -6,6 +6,7 @@ import { hasReviewerActedOnLeaveStage, isAnnualLeave, canNonRegionalPipelineAct,
 import { isManagerLeaveCategory } from "@/lib/leave-memo-access"
 import { findRegionalManagerReviewersForStaff, isRegionalManagerScopeMatch, resolveOwnedLocationIdsForRegionalManager, resolveOwnedLocationIdsForRegionalOffice } from "@/lib/regional-manager-scope"
 import { getSavedRegionalReference, isRegionalManagerApprovalStageOpen, isRegionalManagerApprovalWindowOpen, isRegionalManagerMemoTableSourceCurrent } from "@/lib/regional-leave-queue"
+import { validateMemoThrough } from "@/lib/leave-memo-through"
 
 function isSchemaIssue(error: any) {
   const code = error?.code || ""
@@ -105,8 +106,13 @@ export async function POST(request: NextRequest) {
       : isRegionalHr
         ? await resolveOwnedLocationIdsForRegionalOffice(admin, profile.assigned_location_id, profile.region_id)
         : []
-    const isRegionalForward = action === "forward_to_regional_manager"
-    const isRegionalManagerAdjustedApproval = action === "approve_adjusted"
+  const isRegionalForward = action === "forward_to_regional_manager"
+  const rawMemoThrough = isRegionalForward ? adjustment_breakdown?.memo_through : null
+  const memoThrough = rawMemoThrough == null ? null : validateMemoThrough(rawMemoThrough)
+  if (rawMemoThrough != null && !memoThrough) {
+    return NextResponse.json({ error: "Complete all THRO fields and keep each value within the allowed length." }, { status: 400 })
+  }
+  const isRegionalManagerAdjustedApproval = action === "approve_adjusted"
     if (isRegionalForward && !isRegionalHr && !isAdmin) {
       return NextResponse.json({ error: "Only the assigned Regional HR Office can forward a regional leave request to the Regional Manager." }, { status: 403 })
     }
@@ -339,6 +345,21 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Leave plan request not found." }, { status: 404 })
     }
 
+    const currentBreakdown = leavePlan.adjustment_breakdown && typeof leavePlan.adjustment_breakdown === "object" && !Array.isArray(leavePlan.adjustment_breakdown)
+      ? leavePlan.adjustment_breakdown as Record<string, any>
+      : {}
+    const submittedBreakdown = adjustment_breakdown && typeof adjustment_breakdown === "object" && !Array.isArray(adjustment_breakdown)
+      ? adjustment_breakdown as Record<string, any>
+      : {}
+    const memoThroughRecord = memoThrough
+      ? { ...memoThrough, updated_by: user.id, updated_role: role, updated_at: new Date().toISOString() }
+      : currentBreakdown.memo_through || null
+    const nextBreakdown = {
+      ...currentBreakdown,
+      ...submittedBreakdown,
+      ...(memoThroughRecord ? { memo_through: memoThroughRecord } : {}),
+    }
+
     if (isSelfLeaveWorkflowRoute((leavePlan as any).workflow_route)) {
       return NextResponse.json({ error: "Self-leave requests do not require HOD, Regional HR, or Regional Manager endorsement." }, { status: 403 })
     }
@@ -492,11 +513,11 @@ export async function POST(request: NextRequest) {
       } : {}),
       ...(isRegionalManagerApprovalComplete ? { workflow_stage: requiresMdApproval ? "md_approval_pending" : "completed", memo_generated: true, memo_generated_at: new Date().toISOString(), hr_approver_id: user.id } : {}),
       manager_recommendation: mergedRecommendations || null,
+      ...(isRegionalForward ? { adjustment_breakdown: nextBreakdown } : {}),
       ...(isRegionalForward && isAnnualLeave((leavePlan as any).leave_type_key) ? {
         entitlement_days: effectiveEntitlement,
         outstanding_leave_days_added: Number(adjustment_breakdown?.outstanding_days || 0),
         travelling_days_added: Number(adjustment_breakdown?.travelling_days || 0),
-        adjustment_breakdown: adjustment_breakdown || {},
         adjustment_reason: String(recommendation || "").trim() || null,
       } : {}),
       ...((isRegionalForward || isRegionalManagerApprovalComplete) && normalizedMemoReference ? { memo_reference: normalizedMemoReference } : {}),
@@ -685,8 +706,9 @@ export async function POST(request: NextRequest) {
           adjusted_end_date: nextEndDate,
           adjusted_days: nextRequestedDays,
           recommendation: String(recommendation || "").trim() || null,
-          memo_reference: normalizedMemoReference || null,
-        },
+        memo_reference: normalizedMemoReference || null,
+        memo_through: memoThroughRecord || null,
+      },
       })
       if (regionalAdjustmentAuditError) console.warn("[leave-review] Regional HR adjustment audit failed:", regionalAdjustmentAuditError.message)
 
