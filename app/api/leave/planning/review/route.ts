@@ -2,9 +2,11 @@ import { NextRequest, NextResponse } from "next/server"
 import { notifyLeaveHodApproved, notifyLeaveHodDecision } from "@/lib/workflow-emails"
 import { createAdminClient, createClient } from "@/lib/supabase/server"
 import { calculateRequestedDays, summarizeManagerReviewStatus, type LeavePlanReviewDecision } from "@/lib/leave-planning"
-import { isAnnualLeave, canNonRegionalPipelineAct, canRegionalPipelineAct, isHodExemptRole, isSelfLeaveWorkflowRoute, resolveStaffAssignments } from "@/lib/hr-workflow"
+import { hasReviewerActedOnLeaveStage, isAnnualLeave, canNonRegionalPipelineAct, canRegionalPipelineAct, isHodExemptRole, isSelfLeaveWorkflowRoute } from "@/lib/hr-workflow"
 import { isManagerLeaveCategory } from "@/lib/leave-memo-access"
-import { isRegionalManagerScopeMatch, resolveOwnedLocationIdsForRegionalOffice } from "@/lib/regional-manager-scope"
+import { findRegionalManagerReviewersForStaff, isRegionalManagerScopeMatch, resolveOwnedLocationIdsForRegionalManager, resolveOwnedLocationIdsForRegionalOffice } from "@/lib/regional-manager-scope"
+import { getSavedRegionalReference, isRegionalManagerApprovalStageOpen, isRegionalManagerApprovalWindowOpen, isRegionalManagerMemoTableSourceCurrent } from "@/lib/regional-leave-queue"
+import { validateMemoThrough } from "@/lib/leave-memo-through"
 
 function isSchemaIssue(error: any) {
   const code = error?.code || ""
@@ -31,11 +33,17 @@ function schemaIssueResponse(error?: any) {
 const HOD_REVIEWER_ROLES = ["department_head", "hod", "transport_manager", "accounts_executive", "managing_director"]
 
 function normalizeDecision(action: string): LeavePlanReviewDecision | null {
-  if (action === "approve") return "approved"
+  if (action === "approve" || action === "approve_adjusted") return "approved"
   if (action === "forward_to_regional_manager") return "recommend_change"
   if (action === "recommend_change") return "recommend_change"
   if (action === "reject") return "rejected"
   return null
+}
+
+function isValidIsoDate(value: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const date = new Date(`${value}T00:00:00.000Z`)
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value
 }
 
 function normalizeReviewerRole(role: string) {
@@ -93,10 +101,18 @@ export async function POST(request: NextRequest) {
 
     const isRegionalManagerReviewer = ["regional_manager", "regional_manager_officer"].includes(role)
     const isRegionalHr = ["hr", "hr_office", "hr_leave_office", "leave_loan_officer", "regional_hr", "regional_hr_head", "regional_hr_office", "regional_hr_officer", "regional_hr_leave_office", "regional_leave_office"].includes(role)
-    const regionalOwnedLocationIds = (isRegionalManagerReviewer || isRegionalHr)
-      ? await resolveOwnedLocationIdsForRegionalOffice(admin, profile.assigned_location_id, profile.region_id)
-      : []
-    const isRegionalForward = action === "forward_to_regional_manager"
+    const regionalOwnedLocationIds = isRegionalManagerReviewer
+      ? await resolveOwnedLocationIdsForRegionalManager(admin, user.id, profile.assigned_location_id, profile.region_id)
+      : isRegionalHr
+        ? await resolveOwnedLocationIdsForRegionalOffice(admin, profile.assigned_location_id, profile.region_id)
+        : []
+  const isRegionalForward = action === "forward_to_regional_manager"
+  const rawMemoThrough = isRegionalForward ? adjustment_breakdown?.memo_through : null
+  const memoThrough = rawMemoThrough == null ? null : validateMemoThrough(rawMemoThrough)
+  if (rawMemoThrough != null && !memoThrough) {
+    return NextResponse.json({ error: "Complete all THRO fields and keep each value within the allowed length." }, { status: 400 })
+  }
+  const isRegionalManagerAdjustedApproval = action === "approve_adjusted"
     if (isRegionalForward && !isRegionalHr && !isAdmin) {
       return NextResponse.json({ error: "Only the assigned Regional HR Office can forward a regional leave request to the Regional Manager." }, { status: 403 })
     }
@@ -105,12 +121,19 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Invalid action. Use approve, recommend_change, or reject." }, { status: 400 })
     }
 
-    if (decision !== "approved" && !recommendation) {
-      return NextResponse.json({ error: "Recommendation is required for change request or rejection." }, { status: 400 })
+    if ((decision !== "approved" || isRegionalManagerAdjustedApproval) && !recommendation) {
+      return NextResponse.json({ error: "A note is required for this action." }, { status: 400 })
     }
 
     if (isRegionalForward && (!adjusted_preferred_start_date || !adjusted_preferred_end_date)) {
       return NextResponse.json({ error: "Adjusted start date and end date are required before forwarding to the Regional Manager." }, { status: 400 })
+    }
+    if (isRegionalForward) {
+      const startDate = String(adjusted_preferred_start_date || "")
+      const endDate = String(adjusted_preferred_end_date || "")
+      if (!isValidIsoDate(startDate) || !isValidIsoDate(endDate) || endDate < startDate) {
+        return NextResponse.json({ error: "Enter valid adjusted start and end dates before forwarding to the Regional Manager." }, { status: 400 })
+      }
     }
 
     const suppliedMemoReference = String(memo_reference || "").trim()
@@ -123,30 +146,50 @@ export async function POST(request: NextRequest) {
     // not authoritative and older review cards do not include workflow_route.
     const { data: workflowRequest, error: workflowRequestError } = await admin
       .from("leave_plan_requests")
-      .select("workflow_route, leave_type_key, memo_reference, status, preferred_start_date, staff_category, user_profiles:user_id(role, staff_category, position)")
+      .select("user_id, workflow_route, workflow_stage, leave_type_key, memo_reference, status, is_archived, hod_decision, preferred_start_date, adjusted_start_date, adjusted_end_date, staff_category, user_profiles:user_id(role, staff_category, position)")
       .eq("id", leave_plan_request_id)
       .maybeSingle()
     if (workflowRequestError && isSchemaIssue(workflowRequestError)) return schemaIssueResponse(workflowRequestError)
     if (workflowRequestError || !workflowRequest) return NextResponse.json({ error: "Leave request not found." }, { status: 404 })
+    if ((workflowRequest as any).is_archived) {
+      return NextResponse.json({ error: "This request was removed from active leave records and cannot be reviewed." }, { status: 409 })
+    }
 
-    const persistedMemoReference = String((workflowRequest as any).memo_reference || "").trim()
-    const normalizedMemoReference = persistedMemoReference || suppliedMemoReference
+    const persistedMemoReference = getSavedRegionalReference(workflowRequest)
+    let isExplicitlyLinkedRegionalManager = false
+    if (isRegionalManagerReviewer) {
+      const { data: regionalManagerLink, error: regionalManagerLinkError } = await admin
+        .from("loan_hod_linkages")
+        .select("id")
+        .eq("hod_user_id", user.id)
+        .eq("staff_user_id", String((workflowRequest as any).user_id || ""))
+        .maybeSingle()
+      if (regionalManagerLinkError) throw regionalManagerLinkError
+      isExplicitlyLinkedRegionalManager = Boolean(regionalManagerLink)
+    }
 
     const isRegionalManagerApproval = isRegionalManagerReviewer
     const isAdminApproval = isAdmin
-    const isAnnualRegionalManagerApprovalBlocked =
-      isRegionalManagerApproval &&
-      String((workflowRequest as any).workflow_route || "").toLowerCase() === "regional" &&
-      isAnnualLeave(String((workflowRequest as any).leave_type_key || "")) &&
-      new Date().getFullYear() < 2027
-    if (isAnnualRegionalManagerApprovalBlocked) {
-      return NextResponse.json(
-        { error: "Regional Managers cannot approve annual leave until 2027. Annual leave approvals may resume from 1 January 2027.", code: "REGIONAL_MANAGER_ANNUAL_APPROVAL_LOCKED" },
-        { status: 423 },
-      )
-    }
     const isRegionalRequest = action === "forward_to_regional_manager"
       || String(workflowRequest.workflow_route || "").toLowerCase() === "regional"
+    const suppliedSavedReference = getSavedRegionalReference({ memo_reference: suppliedMemoReference })
+    const normalizedMemoReference = isRegionalForward
+      ? (suppliedSavedReference || persistedMemoReference)
+      : isRegionalRequest
+        ? persistedMemoReference
+        : (persistedMemoReference || suppliedSavedReference)
+    if (isRegionalForward && !normalizedMemoReference) {
+      return NextResponse.json({ error: "The Regional HR Office reference number is required before forwarding this regional leave request to the Regional Manager." }, { status: 400 })
+    }
+    if ((isRegionalManagerReviewer || isAdmin) && isRegionalRequest && decision === "approved" && isAnnualLeave(String(workflowRequest.leave_type_key || "")) && !normalizedMemoReference) {
+      return NextResponse.json({ error: "The Regional HR reference number is required before final Regional Manager approval." }, { status: 400 })
+    }
+    if (isRegionalManagerAdjustedApproval && (!isRegionalManagerReviewer || !isRegionalRequest)) {
+      return NextResponse.json({ error: "Only a Regional Manager can approve regional annual leave with adjusted dates." }, { status: 403 })
+    }
+    if (isRegionalManagerAdjustedApproval && !isAnnualLeave(String(workflowRequest.leave_type_key || ""))) {
+      return NextResponse.json({ error: "Adjusted-date final approval is available for annual leave only." }, { status: 400 })
+    }
     const requestUserProfile = Array.isArray((workflowRequest as any).user_profiles) ? (workflowRequest as any).user_profiles[0] : (workflowRequest as any).user_profiles
     if (isHodExemptRole(requestUserProfile?.role) && !isAdmin && !isRegionalRequest && HOD_REVIEWER_ROLES.includes(role)) {
       return NextResponse.json({ error: "NSP and Intern leave requests do not require HOD review." }, { status: 403 })
@@ -158,17 +201,22 @@ export async function POST(request: NextRequest) {
     // same request. Check the persisted status (not the client's stale copy)
     // right before doing anything else.
     const currentStatus = String((workflowRequest as any).status || "")
+    const reviewerStageAlreadyActioned = !isRegionalForward && hasReviewerActedOnLeaveStage((workflowRequest as any).hod_decision)
     const stillActionableForThisStage = isRegionalForward
-      ? ["pending_regional_hr_office_review", "pending_regional_hr_review"].includes(currentStatus)
+      ? ["pending_regional_hr_office_review", "pending_regional_hr_review", "regional_changes_requested"].includes(currentStatus)
         || (isRegionalRequest && ["pending_hod_review", "pending_hod", "submitted", "pending_review"].includes(currentStatus))
       : isRegionalManagerApproval
         ? currentStatus === "pending_regional_manager_approval"
+          || (isRegionalRequest && String((workflowRequest as any).workflow_stage || "").toLowerCase() === "pending_regional_manager_approval")
         : ["pending_hod_review", "pending_manager_review"].includes(currentStatus)
-    if (!stillActionableForThisStage) {
+    if (!stillActionableForThisStage || reviewerStageAlreadyActioned) {
       return NextResponse.json(
         { error: "This request has already been reviewed by another supervisor and no longer needs your action." },
         { status: 409 },
       )
+    }
+    if (isRegionalManagerApproval && isRegionalRequest && isAnnualLeave(String(workflowRequest.leave_type_key || "")) && !isRegionalManagerApprovalWindowOpen(workflowRequest)) {
+      return NextResponse.json({ error: "Regional Manager actions open only when annual leave starts within the next two months.", code: "REGIONAL_APPROVAL_TOO_EARLY" }, { status: 409 })
     }
     if (isRegionalManagerApproval && !isAdminApproval && isRegionalRequest && decision === "approved" && !isRegionalForward) {
       const profileHasSignature = Boolean(String((profile as any).signature_data_url || "").trim())
@@ -187,7 +235,7 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    if (decision === "recommend_change" && !isRegionalForward && (!adjusted_preferred_start_date || !adjusted_preferred_end_date)) {
+    if (((decision === "recommend_change" && !isRegionalForward) || isRegionalManagerAdjustedApproval) && (!adjusted_preferred_start_date || !adjusted_preferred_end_date)) {
       return NextResponse.json(
         { error: "Adjusted start and end dates are required when recommending changes." },
         { status: 400 },
@@ -196,12 +244,16 @@ export async function POST(request: NextRequest) {
 
     const { data: reviews, error: reviewError } = await admin
       .from("leave_plan_reviews")
-      .select("id")
+      .select("id, decision")
       .eq("leave_plan_request_id", leave_plan_request_id)
       .eq("reviewer_id", user.id)
 
     if (reviewError && isSchemaIssue(reviewError)) {
       return schemaIssueResponse(reviewError)
+    }
+    const regionalManagerStageOpen = isRegionalManagerReviewer && isRegionalManagerApprovalStageOpen(workflowRequest)
+    if (!isRegionalForward && !regionalManagerStageOpen && (reviews || []).some((review: any) => hasReviewerActedOnLeaveStage(review.decision))) {
+      return NextResponse.json({ error: "You have already acted on this request stage." }, { status: 409 })
     }
 
     if (reviewError || !reviews || reviews.length === 0) {
@@ -263,8 +315,8 @@ export async function POST(request: NextRequest) {
           targetProfile?.assigned_location_id,
           targetProfile?.region_id,
         )
-        if (!sameScope) {
-          return NextResponse.json({ error: "This request is outside your assigned location or region." }, { status: 403 })
+        if (!sameScope && !isExplicitlyLinkedRegionalManager) {
+          return NextResponse.json({ error: "This request is outside your assigned location or Regional Manager assignment." }, { status: 403 })
         }
       }
 
@@ -279,28 +331,9 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // Update all review records for this manager for this request
-    const { error: updateReviewError } = await admin
-      .from("leave_plan_reviews")
-      .update({
-        decision,
-        recommendation: recommendation || null,
-        reviewed_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      })
-      .eq("leave_plan_request_id", leave_plan_request_id)
-      .eq("reviewer_id", user.id)
-
-    if (updateReviewError) {
-      if (isSchemaIssue(updateReviewError)) {
-        return schemaIssueResponse(updateReviewError)
-      }
-      throw updateReviewError
-    }
-
     const { data: leavePlan, error: leavePlanError } = await admin
       .from("leave_plan_requests")
-      .select("id, user_id, preferred_start_date, preferred_end_date, adjusted_start_date, adjusted_end_date, adjusted_days, entitlement_days, workflow_route, leave_type_key, requested_days, memo_reference, user_profiles:user_id(assigned_location_id, region_id)")
+      .select("id, user_id, leave_year_period, preferred_start_date, preferred_end_date, adjusted_start_date, adjusted_end_date, adjusted_days, entitlement_days, workflow_route, leave_type_key, requested_days, adjustment_breakdown, memo_reference, user_profiles:user_id(assigned_location_id, region_id)")
       .eq("id", leave_plan_request_id)
       .single()
 
@@ -310,6 +343,21 @@ export async function POST(request: NextRequest) {
 
     if (leavePlanError || !leavePlan) {
       return NextResponse.json({ error: "Leave plan request not found." }, { status: 404 })
+    }
+
+    const currentBreakdown = leavePlan.adjustment_breakdown && typeof leavePlan.adjustment_breakdown === "object" && !Array.isArray(leavePlan.adjustment_breakdown)
+      ? leavePlan.adjustment_breakdown as Record<string, any>
+      : {}
+    const submittedBreakdown = adjustment_breakdown && typeof adjustment_breakdown === "object" && !Array.isArray(adjustment_breakdown)
+      ? adjustment_breakdown as Record<string, any>
+      : {}
+    const memoThroughRecord = memoThrough
+      ? { ...memoThrough, updated_by: user.id, updated_role: role, updated_at: new Date().toISOString() }
+      : currentBreakdown.memo_through || null
+    const nextBreakdown = {
+      ...currentBreakdown,
+      ...submittedBreakdown,
+      ...(memoThroughRecord ? { memo_through: memoThroughRecord } : {}),
     }
 
     if (isSelfLeaveWorkflowRoute((leavePlan as any).workflow_route)) {
@@ -338,8 +386,8 @@ export async function POST(request: NextRequest) {
         staffProfile?.assigned_location_id,
         staffProfile?.region_id,
       )
-      if (!sameScope) {
-        return NextResponse.json({ error: "This regional request is outside your assigned region or location." }, { status: 403 })
+      if (!sameScope && !isExplicitlyLinkedRegionalManager) {
+        return NextResponse.json({ error: "This regional request is outside your assigned region, location, or explicit reviewer assignment." }, { status: 403 })
       }
     }
 
@@ -349,9 +397,23 @@ export async function POST(request: NextRequest) {
     let effectiveEntitlement = Number(leavePlan.entitlement_days || 0)
     let entitlementExceededWarning: string | null = null
 
-    if (isRegionalForward || decision === "recommend_change") {
+    if (isRegionalForward || decision === "recommend_change" || isRegionalManagerAdjustedApproval) {
       nextStartDate = adjusted_preferred_start_date
       nextEndDate = adjusted_preferred_end_date
+      if (isRegionalManagerAdjustedApproval) {
+        const startDate = String(nextStartDate || "")
+        const endDate = String(nextEndDate || "")
+        if (!isValidIsoDate(startDate) || !isValidIsoDate(endDate) || endDate < startDate) {
+          return NextResponse.json({ error: "Enter a valid final start and end date." }, { status: 400 })
+        }
+        const leaveYear = String((leavePlan as any).leave_year_period || leavePlan.preferred_start_date || "").slice(0, 4)
+        if (leaveYear && startDate.slice(0, 4) !== leaveYear) {
+          return NextResponse.json({ error: `The final start date must be within the ${leaveYear} annual leave year.` }, { status: 400 })
+        }
+        if (!isRegionalManagerApprovalWindowOpen({ ...workflowRequest, adjusted_start_date: startDate })) {
+          return NextResponse.json({ error: "The final adjusted annual leave must also start within the next two months for Regional Manager approval." }, { status: 409 })
+        }
+      }
       nextRequestedDays = calculateRequestedDays(nextStartDate, nextEndDate)
 
       if (nextRequestedDays <= 0) {
@@ -372,32 +434,55 @@ export async function POST(request: NextRequest) {
   }
     }
 
-    const { data: allReviews, error: allReviewsError } = await admin
-      .from("leave_plan_reviews")
-      .select("decision, recommendation")
-      .eq("leave_plan_request_id", leave_plan_request_id)
-
-    if (allReviewsError) {
-      if (isSchemaIssue(allReviewsError)) {
-        return schemaIssueResponse(allReviewsError)
-      }
-      throw allReviewsError
-    }
-
-    const decisions = (allReviews || []).map((r: any) => r.decision as LeavePlanReviewDecision)
-    const nextStatus = summarizeManagerReviewStatus(decisions)
-
-    const mergedRecommendations = (allReviews || [])
-      .map((r: any) => r.recommendation)
-      .filter((r: string | null) => !!r)
-      .join("\n\n")
+    // The first reviewer who claims this request decides the stage outcome.
+    // Other linked reviewers remain assigned for visibility, but their pending
+    // records must not influence this reviewer’s outcome or be able to double-act.
+    const nextStatus = isRegionalForward ? "pending_hod_review" : summarizeManagerReviewStatus([decision])
+    const mergedRecommendations = String(recommendation || "").trim() || ""
 
     const isRegionalManagerApprovalComplete = isRegionalWorkflow && isRegionalManagerApproval && decision === "approved" && !isRegionalForward
     const requiresMdApproval = isRegionalManagerApprovalComplete && isManagerLeaveCategory(
       String((workflowRequest as any).staff_category || requestUserProfile?.staff_category || ""),
       String(requestUserProfile?.position || ""),
     )
+    const savedRegionalMemoTable = isRegionalManagerApprovalComplete && isAnnualLeave(String(leavePlan.leave_type_key || ""))
+      ? (leavePlan.adjustment_breakdown as any)?.regional_manager_memo_table || null
+      : null
+    if (savedRegionalMemoTable && !isRegionalManagerMemoTableSourceCurrent(leavePlan)) {
+      return NextResponse.json({ error: "Regional HR changed the leave dates after this memo draft was saved. Reopen and save the memo again before approving." }, { status: 409 })
+    }
+    if (savedRegionalMemoTable) {
+      const tableStart = String(isRegionalManagerAdjustedApproval ? nextStartDate : savedRegionalMemoTable.start_date || nextStartDate || "")
+      const tableEnd = String(isRegionalManagerAdjustedApproval ? nextEndDate : savedRegionalMemoTable.end_date || nextEndDate || "")
+      const tableGrantedDays = Number(isRegionalManagerAdjustedApproval ? nextRequestedDays : savedRegionalMemoTable.granted_days)
+      const tableEntitledDays = Number(savedRegionalMemoTable.entitled_days)
+      if (!isValidIsoDate(tableStart) || !isValidIsoDate(tableEnd) || tableEnd < tableStart
+        || !Number.isInteger(tableGrantedDays) || tableGrantedDays < 1 || tableGrantedDays > 365
+        || !Number.isInteger(tableEntitledDays) || tableEntitledDays < 0 || tableEntitledDays > 365) {
+        return NextResponse.json({ error: "The saved memo table figures or date range are invalid. Reopen the memo and save valid values." }, { status: 400 })
+      }
+      if (!isRegionalManagerApprovalWindowOpen({ ...workflowRequest, adjusted_start_date: tableStart })) {
+        return NextResponse.json({ error: "Regional Manager approval is available only when the final annual leave starts within the next two months." }, { status: 409 })
+      }
+      nextStartDate = tableStart
+      nextEndDate = tableEnd
+      nextRequestedDays = tableGrantedDays
+      effectiveEntitlement = tableEntitledDays
+      entitlementExceededWarning = tableEntitledDays > 0 && tableGrantedDays > tableEntitledDays
+        ? `The saved memo grants ${tableGrantedDays} day(s), exceeding the memo entitlement of ${tableEntitledDays} day(s).`
+        : null
+    }
     const isDepartmentHeadApproval = decision === "approved" && !isRegionalForward && !isRegionalManagerApproval
+    const regionalManagerReviewers = isRegionalForward
+      ? await findRegionalManagerReviewersForStaff(admin, String((leavePlan as any).user_id || ""))
+      : []
+    if (isRegionalForward && regionalManagerReviewers.length === 0) {
+      return NextResponse.json(
+        { error: "No Regional Manager is mapped to this staff member's location. Ask an admin to configure the regional office mapping before forwarding." },
+        { status: 400 },
+      )
+    }
+
     // HR Records only steps in at the end of the non-regional pipeline, after
     // HR Executive approval — HOD approval must never hold a request for an
     // early reference. It always proceeds straight to nextStatus (hod_approved),
@@ -417,14 +502,22 @@ export async function POST(request: NextRequest) {
           : isRegionalManagerApprovalComplete
             ? "approved"
             : nextStatus,
-      ...(isRegionalForward ? { workflow_stage: "pending_regional_manager_approval" } : {}),
+      ...(isRegionalForward ? {
+        workflow_stage: "pending_regional_manager_approval",
+        hod_decision: null,
+        regional_hr_office_user_id: user.id,
+        hr_office_reviewer_id: user.id,
+        hr_office_reviewer_name: `${String((profile as any).first_name || "").trim()} ${String((profile as any).last_name || "").trim()}`.trim() || "Regional HR Office",
+        hr_office_reviewed_at: new Date().toISOString(),
+        regional_manager_user_id: regionalManagerReviewers[0]?.id || null,
+      } : {}),
       ...(isRegionalManagerApprovalComplete ? { workflow_stage: requiresMdApproval ? "md_approval_pending" : "completed", memo_generated: true, memo_generated_at: new Date().toISOString(), hr_approver_id: user.id } : {}),
       manager_recommendation: mergedRecommendations || null,
+      ...(isRegionalForward ? { adjustment_breakdown: nextBreakdown } : {}),
       ...(isRegionalForward && isAnnualLeave((leavePlan as any).leave_type_key) ? {
         entitlement_days: effectiveEntitlement,
         outstanding_leave_days_added: Number(adjustment_breakdown?.outstanding_days || 0),
         travelling_days_added: Number(adjustment_breakdown?.travelling_days || 0),
-        adjustment_breakdown: adjustment_breakdown || {},
         adjustment_reason: String(recommendation || "").trim() || null,
       } : {}),
       ...((isRegionalForward || isRegionalManagerApprovalComplete) && normalizedMemoReference ? { memo_reference: normalizedMemoReference } : {}),
@@ -444,6 +537,7 @@ export async function POST(request: NextRequest) {
       "memo_generated", "memo_generated_at", "hr_approver_id", "hod_reviewer_id", "hod_reviewed_at",
       "hod_decision", "preferred_start_date", "preferred_end_date", "requested_days", "adjusted_start_date", "adjusted_end_date", "adjusted_days",
       "hr_approver_name", "hr_signature_data_url", "hr_approved_at", "hr_approval_note",
+      "regional_hr_office_user_id", "hr_office_reviewer_id", "hr_office_reviewer_name", "hr_office_reviewed_at", "regional_manager_user_id",
       "regional_manager_id", "regional_manager_name", "regional_manager_signature_data_url", "regional_manager_signature_text", "regional_manager_approved_at", "regional_manager_approval_note",
     ])
     for (const key of Object.keys(requestUpdatePayload)) {
@@ -481,15 +575,66 @@ export async function POST(request: NextRequest) {
       requestUpdatePayload.hod_decision = "changes_requested"
     }
 
-    if (isRegionalForward) {
-      requestUpdatePayload.adjusted_start_date = nextStartDate
-      requestUpdatePayload.adjusted_end_date = nextEndDate
-      requestUpdatePayload.adjusted_days = nextRequestedDays
-    } else if (decision === "recommend_change") {
-      requestUpdatePayload.preferred_start_date = nextStartDate
-      requestUpdatePayload.preferred_end_date = nextEndDate
-      requestUpdatePayload.requested_days = nextRequestedDays
+  if (isRegionalForward) {
+    requestUpdatePayload.adjusted_start_date = nextStartDate
+    requestUpdatePayload.adjusted_end_date = nextEndDate
+    requestUpdatePayload.adjusted_days = nextRequestedDays
+  } else if (decision === "recommend_change") {
+    requestUpdatePayload.preferred_start_date = nextStartDate
+    requestUpdatePayload.preferred_end_date = nextEndDate
+    requestUpdatePayload.requested_days = nextRequestedDays
+  } else if (isRegionalManagerAdjustedApproval) {
+    const existingBreakdown = (leavePlan as any).adjustment_breakdown && typeof (leavePlan as any).adjustment_breakdown === "object"
+      ? (leavePlan as any).adjustment_breakdown
+      : {}
+    const savedMemoTable = savedRegionalMemoTable && typeof savedRegionalMemoTable === "object"
+      ? {
+          ...savedRegionalMemoTable,
+          granted_days: nextRequestedDays,
+          start_date: nextStartDate,
+          end_date: nextEndDate,
+          source_start_date: nextStartDate,
+          source_end_date: nextEndDate,
+        }
+      : null
+    requestUpdatePayload.adjusted_start_date = nextStartDate
+    requestUpdatePayload.adjusted_end_date = nextEndDate
+    requestUpdatePayload.adjusted_days = nextRequestedDays
+    requestUpdatePayload.adjustment_reason = mergedRecommendations
+    requestUpdatePayload.adjustment_breakdown = {
+      ...existingBreakdown,
+      regional_manager_adjustment: {
+        previous_start_date: leavePlan.adjusted_start_date || leavePlan.preferred_start_date,
+        previous_end_date: leavePlan.adjusted_end_date || leavePlan.preferred_end_date,
+        start_date: nextStartDate,
+        end_date: nextEndDate,
+        days: nextRequestedDays,
+        reason: mergedRecommendations,
+        changed_by: user.id,
+        changed_at: new Date().toISOString(),
+      },
+      ...(savedMemoTable ? { regional_manager_memo_table: savedMemoTable } : {}),
     }
+  } else if (isRegionalManagerApprovalComplete && savedRegionalMemoTable) {
+    const existingBreakdown = (leavePlan as any).adjustment_breakdown && typeof (leavePlan as any).adjustment_breakdown === "object"
+      ? (leavePlan as any).adjustment_breakdown
+      : {}
+    const finalMemoTable = {
+      ...savedRegionalMemoTable,
+      start_date: nextStartDate,
+      end_date: nextEndDate,
+      granted_days: nextRequestedDays,
+      source_start_date: nextStartDate,
+      source_end_date: nextEndDate,
+    }
+    requestUpdatePayload.adjusted_start_date = nextStartDate
+    requestUpdatePayload.adjusted_end_date = nextEndDate
+    requestUpdatePayload.adjusted_days = nextRequestedDays
+    requestUpdatePayload.adjustment_breakdown = {
+      ...existingBreakdown,
+      regional_manager_memo_table: finalMemoTable,
+    }
+  }
 
     // Apply the allow-list after all role-specific fields have been added.
     // This prevents optional Regional Manager fields from bypassing the
@@ -498,39 +643,48 @@ export async function POST(request: NextRequest) {
       if (!leavePlanColumns.has(key)) delete requestUpdatePayload[key]
     }
 
-    const regionalManagerAssignment = isRegionalForward
-      ? await resolveStaffAssignments(admin, (leavePlan as any).user_id)
-      : null
-    if (isRegionalForward && !regionalManagerAssignment?.regionalManagerId) {
-      return NextResponse.json(
-        { error: "No Regional Manager is mapped to this staff member's location. Ask an admin to configure the regional office mapping before forwarding." },
-        { status: 400 },
-      )
+    const updateRequestWithStageLock = () => {
+      let query = admin
+        .from("leave_plan_requests")
+        .update(requestUpdatePayload)
+        .eq("id", leave_plan_request_id)
+        .eq("status", currentStatus)
+      if (!isRegionalForward) query = query.or("hod_decision.is.null,hod_decision.eq.pending")
+      return query.select("id").maybeSingle()
     }
 
-    let { error: requestUpdateError } = await admin
-      .from("leave_plan_requests")
-      .update(requestUpdatePayload)
-      .eq("id", leave_plan_request_id)
-
-    // Older projects may not have every optional approval column yet. Retry
-    // once without the exact missing column so the core approval can complete.
-    if (requestUpdateError && isSchemaIssue(requestUpdateError)) {
-      const missingColumn = String((requestUpdateError as any).message || "").match(/column [^.]*\.([^ ]+) does not exist/i)?.[1]
-        || String((requestUpdateError as any).message || "").match(/column ([^ ]+) does not exist/i)?.[1]
+    let requestUpdateResult = await updateRequestWithStageLock()
+    if (requestUpdateResult.error && isSchemaIssue(requestUpdateResult.error)) {
+      const missingColumn = String((requestUpdateResult.error as any).message || "").match(/column [^.]*\.([^ ]+) does not exist/i)?.[1]
+        || String((requestUpdateResult.error as any).message || "").match(/column ([^ ]+) does not exist/i)?.[1]
       if (missingColumn && Object.prototype.hasOwnProperty.call(requestUpdatePayload, missingColumn)) {
         delete requestUpdatePayload[missingColumn]
-        const retry = await admin
-          .from("leave_plan_requests")
-          .update(requestUpdatePayload)
-          .eq("id", leave_plan_request_id)
-        requestUpdateError = retry.error
+        requestUpdateResult = await updateRequestWithStageLock()
       }
     }
 
-    if (requestUpdateError) {
-      if (isSchemaIssue(requestUpdateError)) return schemaIssueResponse(requestUpdateError)
-      throw requestUpdateError
+    if (requestUpdateResult.error) {
+      if (isSchemaIssue(requestUpdateResult.error)) return schemaIssueResponse(requestUpdateResult.error)
+      throw requestUpdateResult.error
+    }
+    if (!requestUpdateResult.data?.id) {
+      return NextResponse.json({ error: "Another linked reviewer has already acted on this request stage." }, { status: 409 })
+    }
+
+    if (!isRegionalForward) {
+      const { error: reviewUpdateError } = await admin
+        .from("leave_plan_reviews")
+        .update({
+          decision,
+          recommendation: recommendation || null,
+          reviewed_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        })
+        .eq("leave_plan_request_id", leave_plan_request_id)
+        .eq("reviewer_id", user.id)
+      if (reviewUpdateError) {
+        console.warn("[leave-review] Request advanced but reviewer decision could not be recorded:", reviewUpdateError.message)
+      }
     }
 
     // Regional HR Office forwarding a request must hand it off to the Regional
@@ -552,29 +706,50 @@ export async function POST(request: NextRequest) {
           adjusted_end_date: nextEndDate,
           adjusted_days: nextRequestedDays,
           recommendation: String(recommendation || "").trim() || null,
-          memo_reference: normalizedMemoReference || null,
-        },
+        memo_reference: normalizedMemoReference || null,
+        memo_through: memoThroughRecord || null,
+      },
       })
       if (regionalAdjustmentAuditError) console.warn("[leave-review] Regional HR adjustment audit failed:", regionalAdjustmentAuditError.message)
 
+      const managerReviewRows = regionalManagerReviewers.map((reviewer) => ({
+        leave_plan_request_id,
+        reviewer_id: reviewer.id,
+        reviewer_role: "regional_manager",
+        decision: "pending",
+        recommendation: null,
+        reviewed_at: null,
+      }))
       const { error: assignManagerError } = await admin
         .from("leave_plan_reviews")
-        .upsert(
-          {
-            leave_plan_request_id,
-            reviewer_id: regionalManagerAssignment!.regionalManagerId!,
-            reviewer_role: "regional_manager",
-            decision: "pending",
-            recommendation: null,
-            reviewed_at: null,
-          },
-          { onConflict: "leave_plan_request_id,reviewer_id" },
-        )
+        .upsert(managerReviewRows, { onConflict: "leave_plan_request_id,reviewer_id" })
       if (assignManagerError) {
         if (isSchemaIssue(assignManagerError)) {
           return schemaIssueResponse(assignManagerError)
         }
         throw assignManagerError
+      }
+
+      const { data: staffProfile } = await admin
+        .from("user_profiles")
+        .select("first_name, last_name")
+        .eq("id", (leavePlan as any).user_id)
+        .maybeSingle()
+      const staffName = `${staffProfile?.first_name || ""} ${staffProfile?.last_name || ""}`.trim() || "Staff member"
+      const forwardedMessages = regionalManagerReviewers.map((reviewer) => ({
+        recipient_id: reviewer.id,
+        sender_id: user.id,
+        sender_role: role,
+        sender_label: "Regional HR Office",
+        notification_type: "regional_leave_manager_review_required",
+        message: `${staffName}'s regional annual leave request has been reviewed by Regional HR and is awaiting Regional Manager approval.`,
+        action_url: "/dashboard/leave-management?tab=leave-planning",
+        data: { leave_plan_request_id, workflow_stage: "pending_regional_manager_approval" },
+        is_read: false,
+      }))
+      if (forwardedMessages.length > 0) {
+        const { error: notificationError } = await admin.from("staff_notifications").insert(forwardedMessages)
+        if (notificationError) console.warn("[leave-review] Regional Manager notifications failed:", notificationError.message)
       }
     }
 

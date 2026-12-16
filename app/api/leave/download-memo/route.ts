@@ -128,6 +128,7 @@ export async function GET(request: NextRequest) {
       staffCategory: String(req.staff_category || staff?.staff_category || ''),
       staffPosition: String(staff?.position || ''),
       memoReference: String(req.memo_reference || ''),
+      referenceNumber: String(req.reference_number || ''),
       memoReferenceLocked: Boolean(req.memo_reference_locked),
     })
     if (!memoAccess.canDownload) {

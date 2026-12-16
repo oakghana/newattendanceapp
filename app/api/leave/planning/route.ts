@@ -18,7 +18,8 @@ import {
   buildAnnualLeaveEntitlementSummary,
 } from "@/lib/annual-leave-entitlement"
 import { isHodExemptRole, resolveRegionalHrOffice, resolveSelfLeaveRoute, routeLeave } from "@/lib/hr-workflow"
-import { resolveOwnedLocationIdsForRegionalOffice } from "@/lib/regional-manager-scope"
+import { resolveOwnedLocationIdsForRegionalManager, resolveOwnedLocationIdsForRegionalOffice } from "@/lib/regional-manager-scope"
+import { isRegionalAnnualReadyForApproval, isRegionalManagerApprovalStageOpen, isRegionalManagerForwardedRequest } from "@/lib/regional-leave-queue"
 import { hasAssignedReviewer, REVIEWER_LINKAGE_REQUIRED_MESSAGE } from "@/lib/reviewer-linkage"
 import { isManagerLeaveCategory } from "@/lib/leave-memo-access"
 import { isAnnualLeaveDeadlinePassed, isAnnualLeaveSubmissionAllowed, isTargetAnnualLeaveSubmission, readAnnualLeaveWindowSettings } from "@/lib/annual-leave-window"
@@ -331,7 +332,8 @@ async function resolveManagerReviewers(admin: any, userId: string, departmentId:
 }
 
 async function syncManagerReviews(admin: any, leavePlanRequestId: string, reviewers: Array<{ id: string; role: string }>) {
-  await admin.from("leave_plan_reviews").delete().eq("leave_plan_request_id", leavePlanRequestId)
+  const { error: deleteError } = await admin.from("leave_plan_reviews").delete().eq("leave_plan_request_id", leavePlanRequestId)
+  if (deleteError) throw deleteError
   if (reviewers.length === 0) return
 
   const reviewRows = reviewers.map((reviewer) => ({
@@ -341,7 +343,8 @@ async function syncManagerReviews(admin: any, leavePlanRequestId: string, review
     decision: "pending",
   }))
 
-  await admin.from("leave_plan_reviews").insert(reviewRows)
+  const { error: insertError } = await admin.from("leave_plan_reviews").insert(reviewRows)
+  if (insertError) throw insertError
 }
 
 async function resolveEntitlementDays(admin: any, leaveTypeKey: string, leaveYearPeriod: string) {
@@ -941,6 +944,10 @@ export async function GET(request: NextRequest) {
         officeQuery = officeQuery.in("user_id", regionalScopedStaffIds.length ? regionalScopedStaffIds : ["00000000-0000-0000-0000-000000000000"])
       }
 
+      if (isAdmin && !includeArchived) {
+        officeQuery = officeQuery.in("status", HR_OFFICE_PENDING_STATUSES as string[])
+      }
+
       let requests: any[] | null = null
       let reqError: any = null
       try {
@@ -981,10 +988,9 @@ export async function GET(request: NextRequest) {
         }
       }
 
-      // Admins already received the complete request set from officeQuery.
-      // Re-fetching the same wide relation tree here doubled the Supabase
-      // payload and caused Leave Center to fail with `TypeError: fetch failed`.
-      let allRegionalRequests: any[] = isAdmin ? requests || [] : []
+      // Admin All Requests is loaded separately by month and page after the
+      // dashboard opens; keep the initial workflow response limited to queues.
+      let allRegionalRequests: any[] = []
       if (!isAdmin && isRegionalHr && regionalScopedStaffIds.length > 0) {
         const regionalChunks = await Promise.all(
           chunkArray(regionalScopedStaffIds, 150).map((ids) =>
@@ -1038,19 +1044,23 @@ export async function GET(request: NextRequest) {
         daily_leave_counts: [],
         monthly_leave_counts: [],
       }
-      try {
-        analytics = await fetchHrOfficeAnalytics(admin)
-      } catch (analyticsError) {
-        console.error("[v0] Leave planning analytics unavailable; continuing with empty analytics", analyticsError)
+      if (!isAdmin) {
+        try {
+          analytics = await fetchHrOfficeAnalytics(admin)
+        } catch (analyticsError) {
+          console.error("[v0] Leave planning analytics unavailable; continuing with empty analytics", analyticsError)
+        }
       }
 
       // Fetch staff leave history so HR office can review prior leave taken
       const requestUserIds = Array.from(new Set((requests || []).map((r: any) => String(r.user_id || r.user?.id || "")).filter(Boolean)))
       let staffHistoryByUser: Record<string, any[]> = {}
-      try {
-        staffHistoryByUser = await fetchStaffLeaveHistory(admin, requestUserIds)
-      } catch (historyError) {
-        console.error("[v0] Leave planning staff history unavailable; continuing without history", historyError)
+      if (!isAdmin) {
+        try {
+          staffHistoryByUser = await fetchStaffLeaveHistory(admin, requestUserIds)
+        } catch (historyError) {
+          console.error("[v0] Leave planning staff history unavailable; continuing without history", historyError)
+        }
       }
 
       // Fetch outstanding leave balances for all staff with pending requests
@@ -1272,6 +1282,21 @@ export async function GET(request: NextRequest) {
   // Admin sees ALL HOD reviews nationwide; regular managers see only their assigned reviews
   if ((isAdmin || isHodRole(role) || isLinkedHodEarly)) {
       let nonArchivedReviews: any[] = []
+      const isRegionalManagerReviewer = ["regional_manager", "regional_manager_officer"].includes(role)
+      const regionalManagerOwnedLocationIds = isRegionalManagerReviewer
+        ? await resolveOwnedLocationIdsForRegionalManager(admin, user.id, profile.assigned_location_id, profile.region_id)
+        : []
+      const regionalManagerLinkedStaffIds = new Set<string>()
+      if (isRegionalManagerReviewer) {
+        const { data: linkedStaffRows, error: linkedStaffError } = await admin
+          .from("loan_hod_linkages")
+          .select("staff_user_id")
+          .eq("hod_user_id", user.id)
+        if (linkedStaffError) throw linkedStaffError
+        for (const row of linkedStaffRows || []) {
+          if (row.staff_user_id) regionalManagerLinkedStaffIds.add(String(row.staff_user_id))
+        }
+      }
 
       // Admin sees ALL pending HOD requests nationwide (directly from leave_plan_requests)
       if (isAdmin) {
@@ -1293,10 +1318,11 @@ export async function GET(request: NextRequest) {
               requested_days,
               reason,
               status,
+              hod_decision,
               memo_reference,
-            is_archived,
-            submitted_at,
-            hod_reviewer_name,
+              is_archived,
+              submitted_at,
+              hod_reviewer_name,
             hod_reviewed_at,
             user:user_profiles!leave_plan_requests_user_id_fkey (
               id,
@@ -1341,11 +1367,42 @@ export async function GET(request: NextRequest) {
               leave_year_period,
               preferred_start_date,
               preferred_end_date,
+              adjusted_start_date,
+              adjusted_end_date,
+              adjusted_days,
               leave_type_key,
+              workflow_route,
+              workflow_stage,
+              regional_hr_office_user_id,
+              hr_office_reviewer_id,
+              hr_office_reviewer_name,
+              hr_office_reviewed_at,
+              hod_reviewer_id,
+              hod_reviewer_name,
+              hod_reviewed_at,
+              regional_manager_user_id,
+              regional_manager_id,
+              regional_manager_name,
+              regional_manager_approved_at,
+              regional_manager_approval_note,
+              memo_reference,
+              memo_draft_subject,
+              memo_draft_body,
+              memo_draft_cc,
+              memo_draft_last_edited_at,
+              memo_draft_last_edited_by,
+              memo_draft_last_edited_role,
               entitlement_days,
               requested_days,
+              adjustment_reason,
+              adjustment_breakdown,
+              travelling_days_added,
+              prior_leave_days_deducted,
+              holiday_days_deducted,
+              outstanding_leave_days_added,
               reason,
               status,
+              hod_decision,
               is_archived,
               submitted_at,
               user:user_profiles!leave_plan_requests_user_id_fkey (
@@ -1354,6 +1411,11 @@ export async function GET(request: NextRequest) {
                 last_name,
                 employee_id,
                 position,
+                staff_category,
+                date_of_appointment,
+                years_of_service,
+                assigned_location_id,
+                region_id,
                 departments(name, code),
                 geofence_locations!user_profiles_assigned_location_id_fkey(name)
               )
@@ -1371,7 +1433,24 @@ export async function GET(request: NextRequest) {
           throw error
         }
 
-        nonArchivedReviews = (data || []).filter((row: any) => !row?.leave_plan_request?.is_archived)
+        nonArchivedReviews = (data || [])
+          .filter((row: any) => {
+            const request = row?.leave_plan_request
+            if (!request || request.is_archived) return false
+            if (!isRegionalManagerReviewer) return true
+            const staffLocationId = String(request.user?.assigned_location_id || "")
+            const staffRegionId = String(request.user?.region_id || "")
+            const staffId = String(request.user?.id || "")
+            const explicitlyLinked = regionalManagerLinkedStaffIds.has(staffId)
+            return String(request.workflow_route || "").toLowerCase() === "regional" && (
+              explicitlyLinked ||
+              (staffLocationId && regionalManagerOwnedLocationIds.includes(staffLocationId)) ||
+              (profile.region_id && staffRegionId === String(profile.region_id))
+            )
+          })
+          .map((row: any) => isRegionalManagerReviewer && isRegionalManagerApprovalStageOpen(row?.leave_plan_request)
+            ? { ...row, decision: "pending", recommendation: null, reviewed_at: null }
+            : row)
 
         // Regional HR may have forwarded older requests before the manager
         // review assignment row was created. Recover those requests directly
@@ -1395,17 +1474,36 @@ export async function GET(request: NextRequest) {
               status,
               workflow_route,
               workflow_stage,
+              regional_hr_office_user_id,
+              regional_manager_user_id,
+              regional_manager_id,
+              regional_manager_approved_at,
               memo_reference,
+              memo_draft_subject,
+              memo_draft_body,
+              memo_draft_cc,
+              memo_draft_last_edited_at,
+              memo_draft_last_edited_by,
+              memo_draft_last_edited_role,
+              adjustment_reason,
+              adjustment_breakdown,
+              travelling_days_added,
+              prior_leave_days_deducted,
+              holiday_days_deducted,
+              outstanding_leave_days_added,
+              hod_decision,
               is_archived,
               submitted_at,
               manager_recommendation,
-              memo_reference,
               user:user_profiles!leave_plan_requests_user_id_fkey (
                 id,
                 first_name,
                 last_name,
                 employee_id,
                 position,
+                staff_category,
+                date_of_appointment,
+                years_of_service,
                 departments(name, code),
                 assigned_location_id,
                 region_id,
@@ -1413,41 +1511,58 @@ export async function GET(request: NextRequest) {
               )
             `)
             .eq("workflow_route", "regional")
-            .eq("status", "pending_regional_manager_approval")
+            .or("status.eq.pending_regional_manager_approval,workflow_stage.eq.pending_regional_manager_approval,status.eq.approved,status.eq.regional_manager_approved,status.eq.regional_rejected,status.eq.manager_rejected,status.eq.hod_changes_requested,status.eq.hod_rejected,regional_manager_approved_at.not.is.null")
             .eq("is_archived", false)
 
-          const ownedLocationIds = await resolveOwnedLocationIdsForRegionalOffice(
-            admin,
-            profile.assigned_location_id,
-            profile.region_id,
-          )
+          const ownedLocationIds = regionalManagerOwnedLocationIds
+          let scopedStaffIds: string[] = []
           if (ownedLocationIds.length > 0) {
-            const { data: scopedStaff } = await admin
+            const { data: scopedStaff, error: scopedStaffError } = await admin
               .from("user_profiles")
               .select("id")
               .in("assigned_location_id", ownedLocationIds)
-            regionalPendingQuery = regionalPendingQuery.in("user_id", (scopedStaff || []).map((row: any) => row.id))
+            if (scopedStaffError) throw scopedStaffError
+            scopedStaffIds = (scopedStaff || []).map((row: any) => String(row.id)).filter(Boolean)
           } else if (profile.region_id) {
-            const { data: scopedStaff } = await admin
+            const { data: scopedStaff, error: scopedStaffError } = await admin
               .from("user_profiles")
               .select("id")
               .eq("region_id", profile.region_id)
-            regionalPendingQuery = regionalPendingQuery.in("user_id", (scopedStaff || []).map((row: any) => row.id))
+            if (scopedStaffError) throw scopedStaffError
+            scopedStaffIds = (scopedStaff || []).map((row: any) => String(row.id)).filter(Boolean)
           }
+          scopedStaffIds = Array.from(new Set([...scopedStaffIds, ...regionalManagerLinkedStaffIds]))
+          regionalPendingQuery = regionalPendingQuery.in(
+            "user_id",
+            scopedStaffIds.length ? scopedStaffIds : ["00000000-0000-0000-0000-000000000000"],
+          )
 
           const { data: regionalPending, error: regionalPendingError } = await regionalPendingQuery
           if (regionalPendingError) throw regionalPendingError
           const existingIds = new Set(nonArchivedReviews.map((row: any) => String(row?.leave_plan_request?.id || "")))
           const recoveredReviews = (regionalPending || [])
-            .filter((request: any) => !existingIds.has(String(request.id)))
-            .map((request: any) => ({
-              id: `recovered-regional-${request.id}`,
-              decision: "pending",
-              recommendation: request.manager_recommendation || null,
-              reviewed_at: null,
-              reviewer_id: user.id,
-              leave_plan_request: request,
-            }))
+            .filter((request: any) => isRegionalManagerForwardedRequest(request) && !existingIds.has(String(request.id)))
+            .map((request: any) => {
+              const status = String(request.status || "").toLowerCase().replace(/[-\s]+/g, "_")
+              const storedDecision = String(request.hod_decision || "").toLowerCase()
+              const decision = storedDecision || (
+                ["approved", "regional_manager_approved"].includes(status) || request.regional_manager_approved_at
+                  ? "approved"
+                  : ["regional_rejected", "manager_rejected", "hod_rejected"].includes(status)
+                    ? "rejected"
+                    : status === "hod_changes_requested"
+                      ? "changes_requested"
+                      : "pending"
+              )
+              return {
+                id: `recovered-regional-${request.id}`,
+                decision,
+                recommendation: request.manager_recommendation || null,
+                reviewed_at: request.regional_manager_approved_at || null,
+                reviewer_id: user.id,
+                leave_plan_request: request,
+              }
+            })
           nonArchivedReviews = [...recoveredReviews, ...nonArchivedReviews]
         }
 
@@ -2412,6 +2527,7 @@ export async function PUT(request: NextRequest) {
         ? exemptWorkflowRoute === "regional" ? "pending_regional_hr_review" : "pending_hr_leave_processing"
         : "pending_manager_review",
       manager_recommendation: null,
+      hod_decision: null,
       ...(exemptHodRole ? {
         workflow_route: exemptWorkflowRoute,
         workflow_stage: exemptWorkflowRoute === "regional" ? "regional_hr_review" : "hr_leave_office",

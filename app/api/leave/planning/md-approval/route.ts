@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { createAdminClient, createClientAndGetUser } from "@/lib/supabase/server"
 import { createLeaveResumptionTrackingForLeaveRequest } from "@/lib/leave-resumption-service"
 import { isManagerLeaveCategory } from "@/lib/leave-memo-access"
+import { getSavedRegionalReference } from "@/lib/regional-leave-queue"
 
 export async function POST(request: NextRequest) {
   try {
@@ -27,7 +28,7 @@ export async function POST(request: NextRequest) {
 
     const { data: leaveRequest, error: requestError } = await admin
       .from("leave_plan_requests")
-      .select("id, user_id, status, workflow_stage, staff_category, leave_type_key, preferred_start_date, preferred_end_date, adjusted_start_date, adjusted_end_date, requested_days, adjusted_days")
+      .select("id, user_id, status, workflow_stage, staff_category, leave_type_key, workflow_route, memo_reference, preferred_start_date, preferred_end_date, adjusted_start_date, adjusted_end_date, requested_days, adjusted_days")
       .eq("id", requestId)
       .maybeSingle()
 
@@ -36,6 +37,12 @@ export async function POST(request: NextRequest) {
     const priorStage = String(leaveRequest.workflow_stage || "")
     if (!["hr_approved", "approved", "regional_manager_approved"].includes(priorStatus) || priorStage === "md_approved") {
       return NextResponse.json({ error: "This leave request is no longer awaiting Managing Director approval." }, { status: 409 })
+    }
+
+    const isRegionalAnnual = String(leaveRequest.workflow_route || "").toLowerCase() === "regional"
+      && String(leaveRequest.leave_type_key || "").toLowerCase().startsWith("annual")
+    if (isRegionalAnnual && !getSavedRegionalReference(leaveRequest)) {
+      return NextResponse.json({ error: "The Regional HR reference number is required before final manager-category approval." }, { status: 400 })
     }
 
     const { data: staffProfile } = await admin

@@ -3,6 +3,7 @@ import { LeaveManagementModuleClient } from "./leave-management-module-client"
 import { LeaveManagementPageWrapper } from "@/components/leave/leave-management-page-wrapper"
 import { isExcludedLocation, resolveSelfLeaveRoute } from "@/lib/hr-workflow"
 import { hasAssignedReviewer } from "@/lib/reviewer-linkage"
+import { resolveOwnedLocationIdsForRegionalManager } from "@/lib/regional-manager-scope"
 import { Suspense } from "react"
 
 export default async function LeaveManagementPage() {
@@ -73,7 +74,7 @@ export default async function LeaveManagementPage() {
       // Preloading the same source keeps the Request tab aligned with the Apply flow.
       admin
         .from("leave_plan_requests")
-        .select("id, user_id, preferred_start_date, preferred_end_date, reason, leave_type_key, status, workflow_route, workflow_stage, created_at, adjusted_start_date, adjusted_end_date, hod_decision, memo_token, memo_reference, reference_number, user_profiles:user_id(first_name, last_name, position)")
+        .select("id, user_id, preferred_start_date, preferred_end_date, reason, leave_type_key, status, workflow_route, workflow_stage, created_at, adjusted_start_date, adjusted_end_date, hod_decision, memo_token, memo_reference, user_profiles:user_id(first_name, last_name, position)")
         .eq("user_id", user.id)
         .order("created_at", { ascending: false })
         .limit(50),
@@ -110,7 +111,7 @@ export default async function LeaveManagementPage() {
     if (isAdmin) {
       const { data: adminRequests } = await admin
         .from("leave_plan_requests")
-        .select("id, user_id, preferred_start_date, preferred_end_date, reason, leave_type_key, status, workflow_route, workflow_stage, created_at, hod_decision, memo_token, memo_reference, reference_number, user_profiles:user_id(first_name, last_name, employee_id, assigned_location_id)")
+        .select("id, user_id, leave_year_period, preferred_start_date, preferred_end_date, adjusted_start_date, adjusted_end_date, requested_days, adjusted_days, entitlement_days, adjustment_breakdown, reason, leave_type_key, status, hod_decision, workflow_route, workflow_stage, created_at, submitted_at, memo_token, memo_reference, memo_generated, hr_office_reviewer_name, hr_office_reviewed_at, hod_reviewer_name, hod_reviewed_at, regional_manager_name, regional_manager_approved_at, regional_manager_approval_note, is_archived, user_profiles:user_id(first_name, last_name, employee_id, assigned_location_id)")
         .in("status", ["pending_hod_review", "pending_hod", "pending_manager_review", "pending_regional_hr_review", "pending_regional_manager_approval", "pending_review", "submitted"])
         .order("created_at", { ascending: true })
         .limit(500)
@@ -124,11 +125,11 @@ export default async function LeaveManagementPage() {
         const staff = request.user_profiles || {}
         const location = adminLocationMap.get(staff.assigned_location_id)
         return {
-          id: request.id,
-          status: request.status || "pending_review",
-          workflow_route: request.workflow_route,
-          workflow_stage: request.workflow_stage,
-          review_decision: request.hod_decision || "pending",
+            id: request.id,
+            status: request.status || "pending_review",
+            review_decision: request.hod_decision || "pending",
+            workflow_route: request.workflow_route,
+            workflow_stage: request.workflow_stage,
           requester_name: `${staff.first_name || ""} ${staff.last_name || ""}`.trim(),
           requester_role: "staff",
           staff_location_name: location?.name || null,
@@ -136,18 +137,34 @@ export default async function LeaveManagementPage() {
           leave_requests: {
             id: request.id,
             user_id: request.user_id,
-            start_date: request.preferred_start_date,
-            end_date: request.preferred_end_date,
+            start_date: request.adjusted_start_date || request.preferred_start_date,
+            end_date: request.adjusted_end_date || request.preferred_end_date,
+            preferred_start_date: request.preferred_start_date,
+            preferred_end_date: request.preferred_end_date,
+            adjusted_start_date: request.adjusted_start_date,
+            adjusted_end_date: request.adjusted_end_date,
+            requested_days: request.requested_days,
+            adjusted_days: request.adjusted_days,
+            entitlement_days: request.entitlement_days,
+            adjustment_breakdown: request.adjustment_breakdown,
             reason: request.reason || "",
             leave_type: request.leave_type_key || "",
+            leave_type_key: request.leave_type_key || "",
             status: request.status || "pending_review",
             workflow_route: request.workflow_route,
             workflow_stage: request.workflow_stage,
             created_at: request.created_at,
             memo_token: request.memo_token || null,
             memo_reference: request.memo_reference || null,
-            reference_number: request.reference_number || null,
-            user_name: `${staff.first_name || ""} ${staff.last_name || ""}`.trim(),
+            hr_office_reviewer_name: request.hr_office_reviewer_name,
+            hr_office_reviewed_at: request.hr_office_reviewed_at,
+            hod_reviewer_name: request.hod_reviewer_name,
+            hod_reviewed_at: request.hod_reviewed_at,
+            hod_decision: request.hod_decision,
+            regional_manager_name: request.regional_manager_name,
+            regional_manager_approved_at: request.regional_manager_approved_at,
+            is_archived: request.is_archived,
+                  user_name: `${staff.first_name || ""} ${staff.last_name || ""}`.trim(),
           },
         }
       })
@@ -213,26 +230,59 @@ export default async function LeaveManagementPage() {
       }
     }
 
-    if ((isRegionalHr || isRegionalManager || isItAdmin) && (locationId || (profile as any)?.region_id)) {
-      const staffQuery = admin
-        .from("user_profiles")
-        .select("id")
-        .neq("id", user.id)
-      const { data: locationStaff } = locationId
-        ? await staffQuery.eq("assigned_location_id", locationId)
-        : { data: [] }
-      const { data: regionStaff } = (profile as any)?.region_id
-        ? await admin
+    if ((isRegionalHr || isRegionalManager || isItAdmin) && (isRegionalManager || locationId || (profile as any)?.region_id)) {
+      let locationStaff: any[] = []
+      let regionStaff: any[] = []
+
+      if (isRegionalManager) {
+        const ownedLocationIds = await resolveOwnedLocationIdsForRegionalManager(
+          admin,
+          user.id,
+          locationId,
+          (profile as any)?.region_id,
+        )
+        if (ownedLocationIds.length > 0) {
+          const { data, error } = await admin
             .from("user_profiles")
             .select("id")
-            .eq("region_id", (profile as any).region_id)
+            .in("assigned_location_id", ownedLocationIds)
             .neq("id", user.id)
-        : { data: [] }
+          if (error) throw error
+          locationStaff = data || []
+        }
+        const { data: linkedRows, error: linkedRowsError } = await admin
+          .from("loan_hod_linkages")
+          .select("staff_user_id")
+          .eq("hod_user_id", user.id)
+        if (linkedRowsError) throw linkedRowsError
+        locationStaff = [
+          ...locationStaff,
+          ...(linkedRows || []).map((row: any) => ({ id: row.staff_user_id })),
+        ]
+      } else {
+        const staffQuery = admin
+          .from("user_profiles")
+          .select("id")
+          .neq("id", user.id)
+        const locationResult = locationId
+          ? await staffQuery.eq("assigned_location_id", locationId)
+          : { data: [] }
+        const regionResult = (profile as any)?.region_id
+          ? await admin
+              .from("user_profiles")
+              .select("id")
+              .eq("region_id", (profile as any).region_id)
+              .neq("id", user.id)
+          : { data: [] }
+        locationStaff = locationResult.data || []
+        regionStaff = regionResult.data || []
+      }
+
       const regionalStaffIds = Array.from(new Set([...(locationStaff || []), ...(regionStaff || [])].map((row: any) => row.id).filter(Boolean)))
       if (regionalStaffIds.length > 0) {
         const { data: regionalRequests } = await admin
           .from("leave_plan_requests")
-          .select("id, user_id, preferred_start_date, preferred_end_date, reason, leave_type_key, status, workflow_route, workflow_stage, created_at, memo_token, memo_reference, user_profiles:user_id(first_name, last_name, employee_id, assigned_location_id, region_id)")
+          .select("id, user_id, preferred_start_date, preferred_end_date, adjusted_start_date, adjusted_end_date, adjusted_days, reason, leave_type_key, status, hod_decision, workflow_route, workflow_stage, created_at, memo_token, memo_reference, user_profiles:user_id(first_name, last_name, employee_id, assigned_location_id, region_id)")
           .in("user_id", regionalStaffIds)
           .eq("workflow_route", "regional")
           .in("status", isRegionalManager ? ["pending_regional_manager_approval", "approved", "regional_manager_approved"] : ["pending_regional_hr_office_review", "pending_regional_hr_review", "regional_hr_office_review", "pending_regional_manager_approval"])
@@ -256,6 +306,7 @@ export default async function LeaveManagementPage() {
         managerNotifications = (regionalRequests || []).map((request: any) => ({
           id: request.id,
           status: request.status,
+          review_decision: request.hod_decision || "pending",
           workflow_route: request.workflow_route,
           workflow_stage: request.workflow_stage,
           requester_name: `${request.user_profiles?.first_name || ""} ${request.user_profiles?.last_name || ""}`.trim(),
@@ -268,15 +319,21 @@ export default async function LeaveManagementPage() {
           leave_requests: {
             id: request.id,
             user_id: request.user_id,
-            start_date: request.preferred_start_date,
-            end_date: request.preferred_end_date,
+            start_date: request.adjusted_start_date || request.preferred_start_date,
+            end_date: request.adjusted_end_date || request.preferred_end_date,
+            adjusted_start_date: request.adjusted_start_date || null,
+            adjusted_end_date: request.adjusted_end_date || null,
+            adjusted_days: request.adjusted_days ?? null,
             reason: request.reason || "",
             leave_type: request.leave_type_key || "",
+            leave_type_key: request.leave_type_key || "",
             status: request.status,
+            workflow_route: request.workflow_route,
+            workflow_stage: request.workflow_stage,
             created_at: request.created_at,
             memo_token: request.memo_token || null,
             memo_reference: request.memo_reference || null,
-            user_name: `${request.user_profiles?.first_name || ""} ${request.user_profiles?.last_name || ""}`.trim(),
+                  user_name: `${request.user_profiles?.first_name || ""} ${request.user_profiles?.last_name || ""}`.trim(),
           },
         }))
       }
@@ -306,11 +363,14 @@ export default async function LeaveManagementPage() {
       status: request.status,
       workflow_route: request.workflow_route,
       workflow_stage: request.workflow_stage,
+      leave_type_key: request.leave_type_key,
       created_at: request.created_at,
       adjusted_start_date: request.adjusted_start_date,
       adjusted_end_date: request.adjusted_end_date,
+      adjusted_days: request.adjusted_days,
       hod_decision: request.hod_decision,
       memo_token: request.memo_token || null,
+      memo_reference: request.memo_reference || null,
       user_name: `${request.user_profiles?.first_name || profile.first_name || ""} ${request.user_profiles?.last_name || profile.last_name || ""}`.trim() || user.email || "Staff member",
       department: (profileWithDepartment.departments as any)?.name || "",
       location: userLocationName || "",

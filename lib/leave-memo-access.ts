@@ -1,3 +1,5 @@
+import { getSavedRegionalReference } from "./regional-leave-queue"
+
 export interface LeaveMemoAccessInput {
   status: string | null | undefined
   workflowStage: string | null | undefined
@@ -7,6 +9,7 @@ export interface LeaveMemoAccessInput {
   staffPosition?: string | null
   workflowRoute?: string | null
   memoReference: string | null | undefined
+  referenceNumber?: string | null
   memoReferenceLocked: boolean | null | undefined
 }
 
@@ -33,16 +36,6 @@ function daysUntilDate(dateValue: string, now: Date) {
   return Math.floor((startUtc - todayUtc) / 86_400_000)
 }
 
-function formatDate(dateValue: string) {
-  const [year, month, day] = dateValue.split("-").map(Number)
-  return new Date(Date.UTC(year, month - 1, day)).toLocaleDateString("en-GB", {
-    day: "2-digit",
-    month: "long",
-    year: "numeric",
-    timeZone: "UTC",
-  })
-}
-
 export function getLeaveMemoAccess(
   input: LeaveMemoAccessInput,
   now = new Date(),
@@ -60,12 +53,20 @@ export function getLeaveMemoAccess(
   }
 
   const isRegionalWorkflow = ["regional", "regional_hr"].includes(String(input.workflowRoute || "").toLowerCase())
-  if (!isRegionalWorkflow && (!String(input.memoReference || "").trim() || input.memoReferenceLocked !== true)) {
+  const leaveType = String(input.leaveType || "").trim().toLowerCase().replace(/_/g, " ")
+  const memoReference = String(input.memoReference || "").trim()
+  const hasMemoReference = Boolean(memoReference) && !/^(?:n\/?a|not[\s-]?recorded|none|pending|awaiting(?:\s+.*)?|[-–—]+)$/i.test(memoReference)
+  const hasRegionalMemoReference = Boolean(getSavedRegionalReference({ memo_reference: input.memoReference, reference_number: input.referenceNumber }))
+  const isAnnualLeave = ANNUAL_LEAVE_TYPES.has(leaveType)
+
+  if (isRegionalWorkflow && isAnnualLeave && !hasRegionalMemoReference) {
+    return { canDownload: false, reason: "Regional HR must save the official reference before the annual leave memo is available.", daysUntilStart: null }
+  }
+  if (!isRegionalWorkflow && (!hasMemoReference || input.memoReferenceLocked !== true)) {
     return { canDownload: false, reason: "HR Records must enter and lock the official memo reference first.", daysUntilStart: null }
   }
 
-  const leaveType = String(input.leaveType || "").trim().toLowerCase().replace(/_/g, " ")
-  if (!ANNUAL_LEAVE_TYPES.has(leaveType)) {
+  if (!isAnnualLeave) {
     return { canDownload: true, reason: null, daysUntilStart: null }
   }
 
@@ -73,18 +74,6 @@ export function getLeaveMemoAccess(
   const daysUntilStart = daysUntilDate(startDate, now)
   if (daysUntilStart === null) {
     return { canDownload: false, reason: "The approved annual leave start date is unavailable.", daysUntilStart: null }
-  }
-  if (daysUntilStart < 0) {
-    return { canDownload: false, reason: "The annual leave start date has passed; this memo is no longer available for pre-leave download.", daysUntilStart }
-  }
-  if (daysUntilStart > 14) {
-    const opensAt = new Date(`${startDate}T00:00:00Z`)
-    opensAt.setUTCDate(opensAt.getUTCDate() - 14)
-    return {
-      canDownload: false,
-      reason: `Available from ${formatDate(opensAt.toISOString().slice(0, 10))}, 14 days before leave starts.`,
-      daysUntilStart,
-    }
   }
 
   return { canDownload: true, reason: null, daysUntilStart }

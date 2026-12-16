@@ -2,6 +2,7 @@ import { createClientAndGetUser, createAdminClient } from "@/lib/supabase/server
 import { redirect } from "next/navigation"
 import { SecretaryMemosClient } from "./secretary-memos-client"
 import { regionalSecretaryRoles, resolveMemoVisibilityScope } from "@/lib/hr-workflow"
+import { resolveOwnedLocationIdsForRegionalManager } from "@/lib/regional-manager-scope"
 import { canAccessMemoConsole, isHrExecutiveRole } from "@/lib/role-capabilities"
 
 export default async function SecretaryMemosPage() {
@@ -27,13 +28,27 @@ export default async function SecretaryMemosPage() {
   const isAdministrator = normalizedRole === "admin" || normalizedRole === "administrator"
 
   const visibility = await resolveMemoVisibilityScope(admin, user.id, normalizedRole)
-  const effectiveVisibility = normalizedRole === "regional_manager"
+  const isRegionalManager = normalizedRole === "regional_manager"
+  const effectiveVisibility = isRegionalManager
     ? { ...visibility, regionIds: profile.region_id ? [profile.region_id] : [], locationIds: profile.assigned_location_id ? [profile.assigned_location_id] : [] }
     : visibility
-  const scopedStaffIds = effectiveVisibility.staffIds
+  let scopedStaffIds = effectiveVisibility.staffIds
+  if (isRegionalManager) {
+    const managerLocationIds = await resolveOwnedLocationIdsForRegionalManager(admin, user.id, profile.assigned_location_id, profile.region_id)
+    const [staffByLocation, staffByRegion] = await Promise.all([
+      managerLocationIds.length
+        ? admin.from("user_profiles").select("id").in("assigned_location_id", managerLocationIds)
+        : Promise.resolve({ data: [], error: null }),
+      profile.region_id
+        ? admin.from("user_profiles").select("id").eq("region_id", profile.region_id)
+        : Promise.resolve({ data: [], error: null }),
+    ])
+    if (staffByLocation.error) throw staffByLocation.error
+    if (staffByRegion.error) throw staffByRegion.error
+    scopedStaffIds = [...new Set([...(staffByLocation.data || []), ...(staffByRegion.data || [])].map((row: any) => String(row.id || "")).filter(Boolean))]
+  }
   const isHrRecords = ["hr_records", "hr_records_officer", "hr_records_manager"].includes(normalizedRole)
-  const isRegionalManager = normalizedRole === "regional_manager"
-  const isRhedOffice = ["regional_hr_leave_office", "regional_leave_office"].includes(normalizedRole)
+  const isRhedOffice = ["regional_hr_head", "regional_hr_officer", "regional_hr_office", "regional_hr_leave_office", "regional_hr", "regional_leave_office"].includes(normalizedRole)
 
   // Fetch approved loan memos (HR Executive approved stage and above)
   // Includes: awaiting_director_hr (HR signed, awaiting MD), approved_director (MD approved), staff_receiving_funds, partially_recovered
@@ -82,19 +97,61 @@ export default async function SecretaryMemosPage() {
     ? (loanMemos || []).filter((memo: any) => !historicLoan(memo) && memo.user_id && scopedStaffIds.includes(memo.user_id))
     : (loanMemos || []).filter((memo: any) => !historicLoan(memo) && (isAdministrator || memo.status !== "archived"))
 
-  // Fetch approved leave memos from leave_plan_requests (the correct table)
-  const { data: rawLeaveMemos } = await admin
-    .from("leave_plan_requests")
-    .select("id, leave_type_key, status, workflow_route, workflow_stage, staff_category, preferred_start_date, preferred_end_date, adjusted_start_date, adjusted_end_date, memo_reference, memo_reference_locked, reason, created_at, hr_approved_at, memo_token, user_id, hr_approver_id")
-    .in("status", ["hod_approved", "hr_approved", "approved", "regional_manager_approved"])
-    .order("created_at", { ascending: false })
-    .limit(300)
+  // Approved regional annual memos must be scoped before the cap so busy
+  // nationwide traffic cannot crowd a Regional HR head's staff out of the list.
+  const leaveMemoSelect = "id, leave_type_key, status, workflow_route, workflow_stage, staff_category, preferred_start_date, preferred_end_date, adjusted_start_date, adjusted_end_date, memo_reference, memo_reference_locked, reason, created_at, hr_approved_at, memo_token, user_id, hr_approver_id"
+  const leaveMemoStatuses = ["hod_approved", "hr_approved", "approved", "regional_manager_approved"]
+  let rawLeaveMemos: any[] = []
+
+  if (isHrExecutive) {
+    const { data, error } = await admin
+      .from("leave_plan_requests")
+      .select(leaveMemoSelect)
+      .in("status", leaveMemoStatuses)
+      .eq("hr_approver_id", user.id)
+      .order("created_at", { ascending: false })
+      .limit(300)
+    if (error) console.error("[secretary-memos] HR approver leave memo query failed:", error.message)
+    rawLeaveMemos = data || []
+  } else if (scopedStaffIds !== null) {
+    const staffChunks: string[][] = []
+    for (let index = 0; index < scopedStaffIds.length; index += 150) {
+      staffChunks.push(scopedStaffIds.slice(index, index + 150))
+    }
+    const scopedResults = await Promise.all(staffChunks.map((staffIds) =>
+      admin
+        .from("leave_plan_requests")
+        .select(leaveMemoSelect)
+        .in("status", leaveMemoStatuses)
+        .in("user_id", staffIds)
+        .order("created_at", { ascending: false })
+        .limit(300),
+    ))
+    const scopeError = scopedResults.find((result) => result.error)?.error
+    if (scopeError) {
+      console.error("[secretary-memos] Regional leave memo query failed:", scopeError.message)
+    } else {
+      rawLeaveMemos = scopedResults
+        .flatMap((result) => result.data || [])
+        .sort((left: any, right: any) => String(right.created_at || "").localeCompare(String(left.created_at || "")))
+        .slice(0, 300)
+    }
+  } else {
+    const { data, error } = await admin
+      .from("leave_plan_requests")
+      .select(leaveMemoSelect)
+      .in("status", leaveMemoStatuses)
+      .order("created_at", { ascending: false })
+      .limit(300)
+    if (error) console.error("[secretary-memos] Leave memo query failed:", error.message)
+    rawLeaveMemos = data || []
+  }
 
   const visibleRawLeaveMemos = isHrExecutive
-    ? (rawLeaveMemos || []).filter((memo: any) => memo.hr_approver_id === user.id && ["hr_approved", "approved"].includes(String(memo.status || "")))
-    : scopedStaffIds
-    ? (rawLeaveMemos || []).filter((memo: any) => memo.user_id && scopedStaffIds.includes(memo.user_id))
-    : rawLeaveMemos || []
+    ? rawLeaveMemos.filter((memo: any) => memo.hr_approver_id === user.id && ["hr_approved", "approved"].includes(String(memo.status || "")))
+    : scopedStaffIds !== null
+      ? rawLeaveMemos.filter((memo: any) => memo.user_id && scopedStaffIds.includes(memo.user_id))
+      : rawLeaveMemos
 
   // Fetch user profiles for those leave memos separately
   const leaveUserIds = [...new Set(visibleRawLeaveMemos.map((l: any) => l.user_id).filter(Boolean))]

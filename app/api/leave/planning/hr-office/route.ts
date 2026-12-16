@@ -5,10 +5,7 @@ import { createAdminClient, createClient } from "@/lib/supabase/server"
 import { isHrLeaveOfficeRole, isHrApproverRole, HR_OFFICE_PENDING_STATUSES } from "@/lib/leave-planning"
 import { canNonRegionalPipelineAct, canSelfLeavePipelineAct } from "@/lib/hr-workflow"
 import { isAnnualLeaveType } from "@/lib/annual-leave-processing"
-import {
-  resolveEntitlementFromProfile,
-  buildAnnualLeaveEntitlementSummary,
-} from "@/lib/annual-leave-entitlement"
+import { validateMemoThrough } from "@/lib/leave-memo-through"
 
 const MANDATORY_LEAVE_MEMO_CC = [
   "Managing Director",
@@ -159,6 +156,7 @@ export async function POST(request: NextRequest) {
       memo_draft_subject,
       memo_draft_body,
       memo_draft_cc,
+      memo_through,
       // Support both field names — client sends forwarded_to_hr_approver_id
       hr_approver_id,
       forwarded_to_hr_approver_id,
@@ -181,7 +179,7 @@ export async function POST(request: NextRequest) {
     // Verify the request exists and is in a state the HR office can process
     const { data: leaveRequest, error: fetchError } = await admin
       .from("leave_plan_requests")
-      .select("id, user_id, status, requested_days, preferred_start_date, preferred_end_date, leave_type_key, entitlement_days, memo_reference, memo_reference_locked, workflow_route, memo_draft_cc")
+      .select("id, user_id, status, requested_days, preferred_start_date, preferred_end_date, leave_type_key, entitlement_days, memo_reference, memo_reference_locked, workflow_route, memo_draft_cc, adjustment_breakdown")
       .eq("id", leave_plan_request_id)
       .single()
 
@@ -255,6 +253,21 @@ export async function POST(request: NextRequest) {
       .join(" ")
       .trim() || "HR Leave Office"
     const resolvedMemoCc = buildLeaveMemoCc(memo_draft_cc || (leaveRequest as any).memo_draft_cc || "")
+    const memoThrough = memo_through == null ? null : validateMemoThrough(memo_through)
+    if (memo_through != null && !memoThrough) {
+      return NextResponse.json({ error: "Complete all THRO fields and keep each value within the allowed length." }, { status: 400 })
+    }
+    const currentBreakdown = (leaveRequest as any).adjustment_breakdown && typeof (leaveRequest as any).adjustment_breakdown === "object" && !Array.isArray((leaveRequest as any).adjustment_breakdown)
+      ? (leaveRequest as any).adjustment_breakdown
+      : {}
+    const memoSavedAt = new Date().toISOString()
+    const memoThroughRecord = memoThrough
+      ? { ...memoThrough, updated_by: user.id, updated_role: role, updated_at: memoSavedAt }
+      : currentBreakdown.memo_through || null
+    const nextBreakdown = {
+      ...currentBreakdown,
+      ...(memoThroughRecord ? { memo_through: memoThroughRecord } : {}),
+    }
 
     const { error: updateError } = await admin
       .from("leave_plan_requests")
@@ -269,6 +282,7 @@ export async function POST(request: NextRequest) {
         holiday_days_deducted: Number(holiday_days_deducted || 0),
         travelling_days_added: Number(travelling_days_added || 0),
         prior_leave_days_deducted: Number(prior_leave_days_deducted || 0),
+        adjustment_breakdown: nextBreakdown,
         hr_office_reviewer_id: user.id,
         hr_office_reviewer_name: reviewerName,
         hr_office_reviewed_at: new Date().toISOString(),
@@ -309,6 +323,7 @@ export async function POST(request: NextRequest) {
           holiday_days_deducted: Number(holiday_days_deducted || 0),
           travelling_days_added: Number(travelling_days_added || 0),
           prior_leave_days_deducted: Number(prior_leave_days_deducted || 0),
+          adjustment_breakdown: nextBreakdown,
           hr_office_reviewer_id: user.id,
           hr_office_reviewer_name: reviewerName,
           hr_office_reviewed_at: new Date().toISOString(),
@@ -349,6 +364,18 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    if (memoThrough) {
+      const { error: memoThroughAuditError } = await admin.from("leave_workflow_audit_events").insert({
+        request_id: leave_plan_request_id,
+        actor_user_id: user.id,
+        event_type: "hr_leave_office_saved_memo_through",
+        from_status: currentStatus,
+        to_status: "hr_office_forwarded",
+        metadata: { memo_through: memoThroughRecord, leave_type_key: leaveTypeKey, saved_at: memoSavedAt },
+      })
+      if (memoThroughAuditError) console.error("[hr-office] THRO memo audit failed:", memoThroughAuditError.message)
+    }
+
     // Persist the outstanding days selected by HR so memo generation can add them
     // to the base entitlement instead of recalculating them from the request size.
     if (requestIsAnnual && outstanding_leave_days_added != null) {
@@ -381,7 +408,7 @@ export async function POST(request: NextRequest) {
     }
 
     // In-app notification to staff
-    await admin.from("staff_notifications").insert({
+    const { error: notificationError } = await admin.from("staff_notifications").insert({
       recipient_id: (leaveRequest as any).user_id,
       type: "leave_plan_hr_office_review",
       title: "Leave Request Reviewed by HR Leave Office",
@@ -393,7 +420,8 @@ export async function POST(request: NextRequest) {
         adjusted_end_date,
         adjustment_reason: trimmedReason,
       },
-    }).then(() => {}).catch(() => {}) // Non-fatal
+    })
+    if (notificationError) console.error("[hr-office] Notification insert failed:", notificationError.message)
 
 
     const { data: staffProfile } = await admin
@@ -406,24 +434,6 @@ export async function POST(request: NextRequest) {
       String((staffProfile as any)?.first_name || "").trim(),
       String((staffProfile as any)?.last_name || "").trim(),
     ].filter(Boolean).join(" ") || String((staffProfile as any)?.employee_id || "Staff")
-    const employeeId = String((staffProfile as any)?.employee_id || "N/A")
-
-    // Build annual leave entitlement summary for notification (only for annual leave)
-    let entitlementBlock = ""
-    if (requestIsAnnual && staffProfile) {
-      const entitlement = resolveEntitlementFromProfile(staffProfile as any)
-      const { summary } = buildAnnualLeaveEntitlementSummary(
-        staffName,
-        employeeId,
-        entitlement,
-        computedAdjustedDays,
-      )
-      entitlementBlock = "\n\nAnnual Leave Entitlement Summary:\n" +
-        Object.entries(summary)
-          .map(([k, v]) => `  ${k}: ${v}`)
-          .join("\n")
-    }
-
     // Email HR Approvers that a request is ready for final approval
     notifyLeaveHrOfficeForwarded(admin, {
       leavePlanRequestId: leave_plan_request_id,
@@ -433,7 +443,6 @@ export async function POST(request: NextRequest) {
       adjustedEndDate: adjusted_end_date,
       adjustedDays: computedAdjustedDays,
       reviewerName,
-      extraNote: entitlementBlock || undefined,
     }).catch(() => {})
 
     return NextResponse.json({

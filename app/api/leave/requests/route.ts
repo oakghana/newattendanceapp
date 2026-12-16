@@ -1,23 +1,46 @@
-import { createClient } from "@supabase/supabase-js"
 import { NextRequest, NextResponse } from "next/server"
+import { createAdminClient, createClient } from "@/lib/supabase/server"
+import { normalizeAppRole } from "@/lib/role-capabilities"
 import { resolveSelfLeaveRoute } from "@/lib/hr-workflow"
-
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!
-const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
 
 export async function GET(request: NextRequest) {
   try {
-    const supabase = createClient(supabaseUrl, supabaseKey)
+    const supabase = await createClient()
+    const { data: { user }, error: authError } = await supabase.auth.getUser()
+    if (authError || !user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+
+    const admin = await createAdminClient()
     const { searchParams } = new URL(request.url)
-    const userId = searchParams.get("userId")
+    const { data: profile, error: profileError } = await admin
+      .from("user_profiles")
+      .select("role")
+      .eq("id", user.id)
+      .maybeSingle()
+    if (profileError || !profile) return NextResponse.json({ error: "Profile not found" }, { status: 404 })
+
+    const role = normalizeAppRole(profile.role)
+    const canViewAll = new Set([
+      "admin", "administrator", "it_admin", "hr", "hr_office", "hr_leave_office",
+      "hr_executive", "director_hr", "manager_hr", "leave_loan_officer", "hr_loan_office",
+    ]).has(role)
+    const requestedUserId = searchParams.get("userId")
+    if (requestedUserId && requestedUserId !== user.id && !canViewAll) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 })
+    }
+    const userId = requestedUserId || (canViewAll ? null : user.id)
     const status = searchParams.get("status")
-    const limit = parseInt(searchParams.get("limit") || "200")
-    const offset = parseInt(searchParams.get("offset") || "0")
+    const rawSearch = String(searchParams.get("search") || "").trim()
+    const searchParam = rawSearch.replace(/[^\p{L}\p{N}\s@._-]/gu, " ").replace(/\s+/g, " ").slice(0, 80)
+    const departmentParam = searchParams.get("department")
+    const limit = Math.min(1000, Math.max(1, parseInt(searchParams.get("limit") || "200", 10) || 200))
+    const offset = Math.min(100000, Math.max(0, parseInt(searchParams.get("offset") || "0", 10) || 0))
+    const includeArchived = searchParams.get("includeArchived") === "true"
+    if (includeArchived && !canViewAll) return NextResponse.json({ error: "Forbidden" }, { status: 403 })
 
     // Use leave_plan_requests which has leave_type_key, hod_decision, status, etc.
     // Join with unified_user_management view to get full staff details including rank, position, department
     // Also join with leave_resumption_confirmations for staff and HOD confirmation status
-    let query = supabase.from("leave_plan_requests").select(`
+    let query = admin.from("leave_plan_requests").select(`
       id,
       user_id,
       leave_type_key,
@@ -32,6 +55,7 @@ export async function GET(request: NextRequest) {
       travelling_days_added,
       leave_year_period,
       status,
+      is_archived,
       workflow_route,
       workflow_stage,
       hod_decision,
@@ -50,6 +74,7 @@ export async function GET(request: NextRequest) {
       memo_body
     `, { count: "exact" })
 
+    if (!includeArchived) query = query.eq("is_archived", false)
     if (userId) query = query.eq("user_id", userId)
     if (status) query = query.eq("status", status)
 
@@ -67,7 +92,7 @@ export async function GET(request: NextRequest) {
 
     const userMap: Record<string, any> = {}
     if (userIds.length > 0) {
-      const { data: users, error: usersError } = await supabase
+      const { data: users, error: usersError } = await admin
         .from("user_profiles")
         .select("id, first_name, last_name, position, role, employee_id, assigned_location_id, departments(name)")
         .in("id", userIds)
@@ -95,7 +120,7 @@ export async function GET(request: NextRequest) {
     const profileMap: Record<string, any> = {}
     const locationIds: string[] = []
     if (userIds.length > 0) {
-      const { data: profiles } = await supabase.from("user_profiles").select("id, role, assigned_location_id").in("id", userIds)
+      const { data: profiles } = await admin.from("user_profiles").select("id, role, assigned_location_id").in("id", userIds)
       for (const profile of profiles || []) {
         profileMap[profile.id] = profile
         if (profile.assigned_location_id) locationIds.push(profile.assigned_location_id)
@@ -103,14 +128,14 @@ export async function GET(request: NextRequest) {
     }
     const locationMap: Record<string, string> = {}
     if (locationIds.length > 0) {
-      const { data: locations } = await supabase.from("geofence_locations").select("id, name").in("id", locationIds)
+      const { data: locations } = await admin.from("geofence_locations").select("id, name").in("id", locationIds)
       for (const location of locations || []) locationMap[location.id] = location.name
     }
     for (const req of planRequests || []) {
       const profile = profileMap[req.user_id]
       const resolution = resolveSelfLeaveRoute({ role: profile?.role, locationName: locationMap[profile?.assigned_location_id] })
       if (resolution.isSelfLeave && (req.workflow_route !== "self_leave" || req.status === "pending_regional_hr_review" || req.status === "pending" || req.workflow_stage === "regional_hr_review" || req.workflow_stage === "hod_review")) {
-        await supabase.from("leave_plan_requests").update({ status: "pending_hr_leave_processing", workflow_route: "self_leave", workflow_stage: "hr_leave_office" }).eq("id", req.id)
+        await admin.from("leave_plan_requests").update({ status: "pending_hr_leave_processing", workflow_route: "self_leave", workflow_stage: "hr_leave_office" }).eq("id", req.id)
         req.status = "pending_hr_leave_processing"
         req.workflow_route = "self_leave"
         req.workflow_stage = "hr_leave_office"
@@ -239,30 +264,35 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
-    const supabase = createClient(supabaseUrl, supabaseKey)
-    const body = await request.json()
+    const supabase = await createClient()
+    const { data: { user }, error: authError } = await supabase.auth.getUser()
+    if (authError || !user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
 
-    // Generate a reference number
+    const body = await request.json().catch(() => null)
+    const requestedUserId = String(body?.userId || user.id)
+    const startDate = String(body?.startDate || "")
+    const endDate = String(body?.endDate || "")
+    const reason = String(body?.reason || `${body?.leaveType || "Annual"} Leave Request`).trim()
+    if (requestedUserId !== user.id) return NextResponse.json({ error: "You may only create a request for your own account." }, { status: 403 })
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(endDate) || endDate < startDate) {
+      return NextResponse.json({ error: "Enter a valid leave start and end date." }, { status: 400 })
+    }
+    if (reason.length > 2000) return NextResponse.json({ error: "The leave reason is too long." }, { status: 400 })
+
     const refNumber = `LR-${Date.now().toString(36).toUpperCase()}`
-
-    const { data, error } = await supabase.from("leave_requests").insert([
-      {
-        user_id: body.userId,
-        start_date: body.startDate,
-        end_date: body.endDate,
-        reason: body.reason || `${body.leaveType || "Annual"} Leave Request`,
-        status: "pending",
-        reference_number: refNumber,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      },
-    ]).select()
+    const { data, error } = await supabase.from("leave_requests").insert([{
+      user_id: user.id,
+      start_date: startDate,
+      end_date: endDate,
+      reason,
+      status: "pending",
+      reference_number: refNumber,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    }]).select()
 
     if (error) throw error
-
-    // Return with leave_type added to the response
-    const result = data[0] ? { ...data[0], leave_type: body.leaveType || "Annual Leave" } : null
-
+    const result = data?.[0] ? { ...data[0], leave_type: body?.leaveType || "Annual Leave" } : null
     return NextResponse.json({ data: result, success: true }, { status: 201 })
   } catch (error) {
     console.error("[v0] Error creating leave request:", error)
@@ -272,17 +302,26 @@ export async function POST(request: NextRequest) {
 
 export async function PATCH(request: NextRequest) {
   try {
-    const supabase = createClient(supabaseUrl, supabaseKey)
-    const body = await request.json()
+    const supabase = await createClient()
+    const { data: { user }, error: authError } = await supabase.auth.getUser()
+    if (authError || !user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+
+    const body = await request.json().catch(() => null)
+    const requestId = String(body?.id || "")
+    const nextStatus = String(body?.status || "").toLowerCase().trim()
+    if (!/^[0-9a-f-]{36}$/i.test(requestId)) return NextResponse.json({ error: "A valid request ID is required." }, { status: 400 })
+    if (!new Set(["pending", "approved", "rejected"]).has(nextStatus)) {
+      return NextResponse.json({ error: "Unsupported leave status." }, { status: 400 })
+    }
 
     const { data, error } = await supabase
       .from("leave_requests")
-      .update({ status: body.status, updated_at: new Date().toISOString() })
-      .eq("id", body.id)
+      .update({ status: nextStatus, updated_at: new Date().toISOString() })
+      .eq("id", requestId)
       .select()
 
     if (error) throw error
-
+    if (!data?.length) return NextResponse.json({ error: "Request not found or you are not allowed to update it." }, { status: 404 })
     return NextResponse.json({ data: data[0], success: true })
   } catch (error) {
     console.error("[v0] Error updating leave request:", error)
@@ -292,17 +331,23 @@ export async function PATCH(request: NextRequest) {
 
 export async function DELETE(request: NextRequest) {
   try {
-    const supabase = createClient(supabaseUrl, supabaseKey)
-    const { searchParams } = new URL(request.url)
-    const id = searchParams.get("id")
+    const supabase = await createClient()
+    const { data: { user }, error: authError } = await supabase.auth.getUser()
+    if (authError || !user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
 
-    const { error } = await supabase.from("leave_requests").delete().eq("id", id)
+    const id = new URL(request.url).searchParams.get("id") || ""
+    if (!/^[0-9a-f-]{36}$/i.test(id)) return NextResponse.json({ error: "A valid request ID is required." }, { status: 400 })
+    const { data: profile } = await supabase.from("user_profiles").select("role").eq("id", user.id).maybeSingle()
+    if (normalizeAppRole(profile?.role) !== "admin") return NextResponse.json({ error: "Only administrators can delete legacy leave requests." }, { status: 403 })
 
-    if (error) throw error
-
+    // New workflow requests are removed through /api/leave/delete-request,
+    // which records an audit entry and allows a staff member to resubmit.
+    const { data: deleted, error } = await supabase.from("leave_requests").delete().eq("id", id).select("id").maybeSingle()
+    if (error) return NextResponse.json({ error: "Legacy leave request deletion is unavailable; use the Leave Administration request action." }, { status: 409 })
+    if (!deleted) return NextResponse.json({ error: "Request not found or deletion is not permitted." }, { status: 404 })
     return NextResponse.json({ success: true })
   } catch (error) {
-    console.error("[v0] Error deleting leave request:", error)
+    console.error("[v0] Error deleting legacy leave request:", error)
     return NextResponse.json({ error: "Failed to delete request", success: false }, { status: 500 })
   }
 }

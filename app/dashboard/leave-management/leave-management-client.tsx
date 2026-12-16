@@ -44,6 +44,7 @@ import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { useToast } from "@/hooks/use-toast"
 import { placeholderDescriptions } from "@/lib/leave-templates"
+import { getSavedRegionalReference, getRegionalManagerApprovalOpensOn, isRegionalManagerApprovalWindowOpen, isRegionalManagerMemoTableSourceCurrent } from "@/lib/regional-leave-queue"
 
 interface LeaveRequest {
   id: string
@@ -61,9 +62,14 @@ interface LeaveRequest {
   rank?: string
   adjusted_start_date?: string
   adjusted_end_date?: string
+  adjusted_days?: number | null
+  leave_type_key?: string
+  workflow_route?: string
+  workflow_stage?: string
   hod_decision?: string
   memo_token?: string | null
   memo_reference?: string | null
+  reference_number?: string | null
 }
 
 interface LeaveNotification {
@@ -73,6 +79,8 @@ interface LeaveNotification {
   user_id?: string
   status: string
   review_decision?: string
+  workflow_route?: string
+  workflow_stage?: string
   leave_requests: LeaveRequest
   requester_role?: string
   requester_name?: string
@@ -698,13 +706,19 @@ export function LeaveManagementClient({
     const adjustedStart = window.prompt("Adjusted start date (YYYY-MM-DD)", String(notification?.leave_requests?.start_date || "")) || ""
     const adjustedEnd = window.prompt("Adjusted end date (YYYY-MM-DD)", String(notification?.leave_requests?.end_date || "")) || ""
     const recommendation = window.prompt("Enter the adjustment note to forward this request to the Regional Manager") || ""
+    const referenceInput = window.prompt("Official Regional HR reference number (required)", getSavedRegionalReference(notification?.leave_requests)) || ""
+    const regionalReference = getSavedRegionalReference({ memo_reference: referenceInput })
     if (!requestId || !adjustedStart.trim() || !adjustedEnd.trim() || !recommendation.trim()) return
+    if (!regionalReference) {
+      toast({ title: "Regional HR reference required", description: "Enter a valid official reference before forwarding to the Regional Manager.", variant: "destructive" })
+      return
+    }
     setProcessingId(notificationId)
     try {
       const response = await fetch("/api/leave/planning/review", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "forward_to_regional_manager", leave_plan_request_id: requestId, recommendation, adjusted_preferred_start_date: adjustedStart, adjusted_preferred_end_date: adjustedEnd }),
+        body: JSON.stringify({ action: "forward_to_regional_manager", leave_plan_request_id: requestId, recommendation, adjusted_preferred_start_date: adjustedStart, adjusted_preferred_end_date: adjustedEnd, memo_reference: regionalReference }),
       })
       if (!response.ok) {
         const raw = await response.text()
@@ -726,7 +740,7 @@ export function LeaveManagementClient({
 
   const handleApprove = async (notificationId: string) => {
     const normalized = String(userRole || "").toLowerCase().replace(/[\s-]+/g, "_")
-    const canManageLeave = isAssignedHod || ["admin", "department_head", "accounts_executive", "regional_manager", "hr_officer", "manager_hr", "director_hr", "hr_director", "hr_leave_office", "leave_loan_officer", "regional_hr", "regional_hr_leave_office", "regional_leave_office"].includes(normalized)
+    const canManageLeave = isAssignedHod || ["admin", "department_head", "accounts_executive", "regional_manager", "regional_manager_officer", "hr_officer", "manager_hr", "director_hr", "hr_director", "hr_leave_office", "leave_loan_officer", "regional_hr", "regional_hr_leave_office", "regional_leave_office"].includes(normalized)
     if (!canManageLeave) {
       showUnderReviewToast()
       return
@@ -736,17 +750,6 @@ export function LeaveManagementClient({
     const requestId = String(notification?.leave_plan_request_id || notification?.leave_requests?.id || "")
     if (!requestId) {
       toast({ title: "Missing assignment", description: "Leave planning request id was not found.", variant: "destructive" })
-      return
-    }
-
-    const isRegionalManager = normalized === "regional_manager"
-    const isAnnualLeave = String(notification?.leave_requests?.leave_type || notification?.leave_type_key || "").toLowerCase().includes("annual")
-    if (isRegionalManager && isAnnualLeave && new Date().getFullYear() < 2027) {
-      toast({
-        title: "Annual leave approval unavailable",
-        description: "Regional Managers cannot approve annual leave until 2027. Annual leave approvals may resume from 1 January 2027.",
-        variant: "destructive",
-      })
       return
     }
 
@@ -782,7 +785,7 @@ export function LeaveManagementClient({
 
   const handleDismiss = async (notificationId: string, reason: string) => {
     const normalized = String(userRole || "").toLowerCase().replace(/[\s-]+/g, "_")
-    const canManageLeave = isAssignedHod || ["admin", "department_head", "accounts_executive", "regional_manager", "hr_officer", "manager_hr", "director_hr", "hr_director", "hr_leave_office", "leave_loan_officer", "regional_hr", "regional_hr_leave_office", "regional_leave_office"].includes(normalized)
+    const canManageLeave = isAssignedHod || ["admin", "department_head", "accounts_executive", "regional_manager", "regional_manager_officer", "hr_officer", "manager_hr", "director_hr", "hr_director", "hr_leave_office", "leave_loan_officer", "regional_hr", "regional_hr_leave_office", "regional_leave_office"].includes(normalized)
     if (!canManageLeave) {
       showUnderReviewToast()
       return
@@ -864,6 +867,8 @@ export function LeaveManagementClient({
   const status = String(n.status || n.leave_requests?.status || "").toLowerCase().replace(/[\s-]+/g, "_")
   const terminalStatus = ["approved", "regional_manager_approved", "hr_approved", "hr_rejected", "regional_rejected", "withdrawn", "completed"].includes(status)
   if (terminalStatus) return false
+  const regionalManagerStageActioned = status === "pending_regional_manager_approval" && ["approved", "rejected", "changes_requested"].includes(String(n.review_decision || n.leave_requests?.hod_decision || "").toLowerCase())
+  if (regionalManagerStageActioned) return false
   const isRegionalReview = ["pending_regional_hr_office_review", "pending_regional_hr_review", "regional_hr_office_review", "pending_regional_manager_approval"].includes(status)
   return isRegionalReview || String(n.review_decision || "pending").toLowerCase() === "pending"
   }), [managerNotifications])
@@ -1038,7 +1043,7 @@ export function LeaveManagementClient({
   // Fetch approved memos for HOD/RM/HR staff
   useEffect(() => {
     const normalizedRole = String(userRole || "").toLowerCase().replace(/[-\s]+/g, "_")
-    const isManagerRole = ["department_head", "regional_manager", "admin", "director_hr", "manager_hr", "hr_officer", "hr_leave_office", "leave_loan_officer", "hr_office", "hr"].includes(normalizedRole)
+    const isManagerRole = ["department_head", "regional_manager", "regional_manager_officer", "admin", "director_hr", "manager_hr", "hr_officer", "hr_leave_office", "leave_loan_officer", "hr_office", "hr"].includes(normalizedRole)
     if (isManagerRole) {
       fetchStaffApprovedMemos()
     }
@@ -1482,8 +1487,20 @@ export function LeaveManagementClient({
                   const normalizedStatus = String(notification.status || leave.status || "").toLowerCase().replace(/[\s_-]+/g, "_")
   const regionalHrReviewPending = normalizedStatus === "pending_regional_hr_office_review" || normalizedStatus === "pending_regional_hr_review" || normalizedStatus === "regional_hr_office_review"
   const regionalManagerReviewPending = normalizedStatus === "pending_regional_manager_approval"
-  const regionalHrActionAvailable = regionalHrMode && regionalHrReviewPending && String((notification as any).workflow_route || (leave as any).workflow_route || "regional").toLowerCase() === "regional"
-  const approvalLocked = processingId === notification.id || (regionalHrReviewPending && !regionalHrActionAvailable)
+  const notificationWorkflowRoute = String((notification as any).workflow_route || (leave as any).workflow_route || "").toLowerCase()
+  const isRegionalAnnualNotification = notificationWorkflowRoute === "regional"
+    && ["annual", "annual_leave"].includes(String((leave as any).leave_type_key || leave.leave_type || "").toLowerCase())
+  const regionalReferenceMissing = isRegionalAnnualNotification && !getSavedRegionalReference(leave)
+  const regionalManagerReferenceMissing = regionalManagerReviewPending && isRegionalAnnualNotification && !getSavedRegionalReference(leave)
+  const regionalManagerWindowOpen = !isRegionalAnnualNotification || isRegionalManagerApprovalWindowOpen({ ...leave, workflow_route: notificationWorkflowRoute })
+  const regionalManagerOpensOn = isRegionalAnnualNotification ? getRegionalManagerApprovalOpensOn({ ...leave, workflow_route: notificationWorkflowRoute }) : null
+  const regionalManagerApprovalTooEarly = regionalManagerReviewPending && isRegionalAnnualNotification && !regionalManagerWindowOpen
+  const regionalManagerMemoTableStale = regionalManagerReviewPending
+    && isRegionalAnnualNotification
+    && Boolean((leave as any).adjustment_breakdown?.regional_manager_memo_table)
+    && !isRegionalManagerMemoTableSourceCurrent(leave)
+  const regionalHrActionAvailable = regionalHrMode && regionalHrReviewPending && notificationWorkflowRoute === "regional"
+  const approvalLocked = processingId === notification.id || (regionalHrReviewPending && !regionalHrActionAvailable) || regionalManagerReferenceMissing || regionalManagerApprovalTooEarly || regionalManagerMemoTableStale
   const regionalManagerMode = isRegionalManager && regionalManagerReviewPending
                   return (
                     <tr key={notification.id} className="border-t border-slate-100 align-top">
@@ -1504,68 +1521,84 @@ export function LeaveManagementClient({
                       </td>
                       <td className="max-w-[320px] px-4 py-3 text-xs text-slate-600">{String(leave.reason || "-")}</td>
                       <td className="px-4 py-3">
-                        <div className="flex gap-2">
-  {(!regionalHrMode || regionalManagerMode) && <Button
-  onClick={() => handleApprove(notification.id)}
-  disabled={approvalLocked}
-                            title={regionalHrReviewPending ? "Regional HR Office must complete its review first" : undefined}
-                            size="sm"
-                            className="gap-1 bg-emerald-600 hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
-                          >
-                            {processingId === notification.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
-                            Approve
-                          </Button>}
-                          {regionalHrReviewPending && !regionalHrMode && <p className="mt-1 text-xs text-amber-700">Waiting for Regional HR Office review</p>}
-  {isRegionalManager && ["approved", "regional_manager_approved"].includes(normalizedStatus) && <Button
-    onClick={() => {
-      const requestId = String(notification.leave_plan_request_id || leave.id)
-      const token = String(leave.memo_token || "").trim()
-      const query = token ? `memo_token=${encodeURIComponent(token)}` : `leave_plan_request_id=${encodeURIComponent(requestId)}`
-      window.open(`/api/leave/download-memo?${query}`, "_blank", "noopener,noreferrer")
-    }}
-    size="sm"
-    variant="outline"
-    className="gap-1"
-  >
-    <FileText className="h-4 w-4" />
-    View memo
-  </Button>}
-  {regionalManagerMode && <Button
-    onClick={() => {
-      const changeReason = window.prompt("Describe the changes required") || ""
-      if (changeReason.trim()) void handleDismiss(notification.id, changeReason)
-    }}
-    disabled={processingId === notification.id}
-    size="sm"
-    variant="outline"
-    className="gap-1"
-  >
-    <Pencil className="h-4 w-4" />
-    Changes
-  </Button>}
-  {regionalHrActionAvailable ? <Button
-  onClick={() => void handleForwardToRegionalManager(notification.id)}
-  disabled={processingId === notification.id}
-  size="sm"
-  className="gap-1 bg-violet-600 hover:bg-violet-700"
-  >
-  <ArrowUpRight className="h-4 w-4" />
-  Adjust & forward
-  </Button> : <Button
-  onClick={() => {
-  const rejectReason = window.prompt("Provide rejection reason") || ""
-                              if (!rejectReason.trim()) return
-                              void handleDismiss(notification.id, rejectReason)
-                            }}
-                            disabled={processingId === notification.id}
-                            size="sm"
-                            variant="destructive"
-                            className="gap-1"
-                          >
-                            {processingId === notification.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <XCircle className="h-4 w-4" />}
-  Deny
-  </Button>}
-  </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {regionalManagerReferenceMissing ? (
+                            <p className="max-w-xs rounded border border-amber-200 bg-amber-50 px-2 py-1 text-xs text-amber-800">
+                              Regional HR reference missing. Approval actions are hidden; use the Needs HR Reference tab to return this request.
+                            </p>
+                          ) : regionalManagerMemoTableStale ? (
+                            <p className="max-w-xs rounded border border-amber-200 bg-amber-50 px-2 py-1 text-xs text-amber-800">
+                              Regional HR changed the dates after this memo was saved. Refresh the memo draft before taking approval action.
+                            </p>
+                          ) : regionalManagerApprovalTooEarly ? (
+                            <p className="max-w-xs rounded border border-amber-200 bg-amber-50 px-2 py-1 text-xs text-amber-800">
+                              This annual leave remains visible, but Regional Manager actions open {regionalManagerOpensOn ? `on ${formatDateSafe(regionalManagerOpensOn)}` : "within two months of its start date"}.
+                            </p>
+                          ) : (
+                            <>
+                              {(!regionalHrMode || regionalManagerMode) && <Button
+                                onClick={() => handleApprove(notification.id)}
+                                disabled={approvalLocked}
+                                title={regionalHrReviewPending ? "Regional HR Office must complete its review first" : undefined}
+                                size="sm"
+                                className="gap-1 bg-emerald-600 hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+                              >
+                                {processingId === notification.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
+                                Approve
+                              </Button>}
+                              {regionalHrReviewPending && !regionalHrMode && <p className="mt-1 text-xs text-amber-700">Waiting for Regional HR Office review</p>}
+                              {isRegionalManager && ["approved", "regional_manager_approved"].includes(normalizedStatus) && !regionalReferenceMissing && <Button
+                                onClick={() => {
+                                  const requestId = String(notification.leave_plan_request_id || leave.id)
+                                  const token = String(leave.memo_token || "").trim()
+                                  const query = token ? `memo_token=${encodeURIComponent(token)}` : `leave_plan_request_id=${encodeURIComponent(requestId)}`
+                                  window.open(`/api/leave/download-memo?${query}`, "_blank", "noopener,noreferrer")
+                                }}
+                                size="sm"
+                                variant="outline"
+                                className="gap-1"
+                              >
+                                <FileText className="h-4 w-4" />
+                                View memo
+                              </Button>}
+                              {regionalManagerMode && <Button
+                                onClick={() => {
+                                  const changeReason = window.prompt("Describe the changes required") || ""
+                                  if (changeReason.trim()) void handleDismiss(notification.id, changeReason)
+                                }}
+                                disabled={processingId === notification.id}
+                                size="sm"
+                                variant="outline"
+                                className="gap-1"
+                              >
+                                <Pencil className="h-4 w-4" />
+                                Changes
+                              </Button>}
+                              {regionalHrActionAvailable ? <Button
+                                onClick={() => void handleForwardToRegionalManager(notification.id)}
+                                disabled={processingId === notification.id}
+                                size="sm"
+                                className="gap-1 bg-violet-600 hover:bg-violet-700"
+                              >
+                                <ArrowUpRight className="h-4 w-4" />
+                                Adjust & forward
+                              </Button> : <Button
+                                onClick={() => {
+                                  const rejectReason = window.prompt("Provide rejection reason") || ""
+                                  if (!rejectReason.trim()) return
+                                  void handleDismiss(notification.id, rejectReason)
+                                }}
+                                disabled={processingId === notification.id}
+                                size="sm"
+                                variant="destructive"
+                                className="gap-1"
+                              >
+                                {processingId === notification.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <XCircle className="h-4 w-4" />}
+                                Deny
+                              </Button>}
+                            </>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   )

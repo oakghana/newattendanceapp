@@ -265,11 +265,12 @@ export async function processStaffResumptionCheckIn(userId: string, checkInDateS
         notification_type: 'leave_resumption_needs_hod_verification',
         is_read: false,
       }))
-      await getSupabase().from('staff_notifications').insert(hodNotifs).catch(() => {})
+      const { error: hodNotificationError } = await getSupabase().from('staff_notifications').insert(hodNotifs)
+      if (hodNotificationError) console.error('[leave-resumption] HOD notification insert failed:', hodNotificationError.message)
     }
 
     // 2. Notify the Staff Member
-    await getSupabase().from('staff_notifications').insert({
+    const { error: staffNotificationError } = await getSupabase().from('staff_notifications').insert({
       recipient_id: userId,
       sender_id: userId,
       sender_role: 'system',
@@ -277,7 +278,8 @@ export async function processStaffResumptionCheckIn(userId: string, checkInDateS
       message: `Welcome back! You have checked in on ${today}. Your leave resumption notice has been logged and sent to your HOD/Regional Manager for verification.`,
       notification_type: 'leave_resumption_staff_checked_in',
       is_read: false,
-    }).catch(() => {})
+    })
+    if (staffNotificationError) console.error('[leave-resumption] Staff notification insert failed:', staffNotificationError.message)
 
     // 3. Notify HR Leave Office / HR Executive
     const { data: hrUsers } = await getSupabase()
@@ -297,7 +299,8 @@ export async function processStaffResumptionCheckIn(userId: string, checkInDateS
         notification_type: 'leave_resumption_claimed',
         is_read: false,
       }))
-      await getSupabase().from('staff_notifications').insert(hrNotifs).catch(() => {})
+      const { error: hrNotificationError } = await getSupabase().from('staff_notifications').insert(hrNotifs)
+      if (hrNotificationError) console.error('[leave-resumption] HR notification insert failed:', hrNotificationError.message)
     }
 
     return {
@@ -429,9 +432,9 @@ export function getResumptionEscalationLevel(
   daysOverdue: number,
   currentStatus: LeaveResumptionRecord['status']
 ): 'warning' | 'letter' | 'memo' | null {
-  if (daysOverdue >= 10 && !['memo_sent'].includes(currentStatus)) return 'memo'
-  if (daysOverdue >= 5 && !['warning_sent', 'memo_sent'].includes(currentStatus)) return 'warning'
-  return null
+  if (daysOverdue >= 10 && currentStatus !== 'memo_sent') return 'memo'
+  if (daysOverdue >= 5 && !['letter_sent', 'memo_sent'].includes(currentStatus)) return 'letter'
+  if (daysOverdue >= 2 && !['warning_sent', 'letter_sent', 'memo_sent'].includes(currentStatus)) return 'warning'
   return null
 }
 
@@ -490,13 +493,14 @@ export async function sendEscalationNotification(
       .from('user_profiles')
       .select('*')
       .or(`id.eq.${staffUser.supervisor_id},role.in.("department_head","regional_manager","hr_executive","hr_leave_office", "leave_loan_officer","director_hr")`)
+    const supervisorProfiles = supervisors || []
 
     if (level === 'warning') {
-      await sendWarningNotification(staffUser, daysOverdue, supervisors)
+      await sendWarningNotification(staffUser, daysOverdue, supervisorProfiles)
     } else if (level === 'letter') {
-      await sendWarningLetter(staffUser, daysOverdue, supervisors)
+      await sendWarningLetter(staffUser, daysOverdue, supervisorProfiles)
     } else if (level === 'memo') {
-      await sendQueryMemo(staffUser, daysOverdue, supervisors)
+      await sendQueryMemo(staffUser, daysOverdue, supervisorProfiles)
     }
 
     // Update record status

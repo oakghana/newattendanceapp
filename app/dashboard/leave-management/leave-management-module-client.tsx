@@ -67,6 +67,7 @@ export function LeaveManagementModuleClient({
   const normalizedRole = normalizeRole(userRole)
   const isHrOffice = isHrLeaveOfficeRole(normalizedRole)
   const isRegionalHR = isRegionalHrOfficerRole(normalizedRole) || (normalizedRole.includes("regional") && normalizedRole.includes("hr"))
+  const isRegionalManager = ["regional_manager", "regional_manager_officer"].includes(normalizedRole)
   const isHrExecutive = ['hr_executive', 'hr_director', 'director_hr', 'manager_hr'].includes(normalizedRole)
   const isLoanOffice = [
     "loan_officer",
@@ -76,7 +77,7 @@ export function LeaveManagementModuleClient({
     "accounts_loan_office",
   ].includes(normalizedRole)
   const searchParams = useSearchParams()
-  const defaultTab = isRegionalHR ? "leave-planning" : "leave-management"
+  const defaultTab = isRegionalHR || isRegionalManager ? "leave-planning" : "leave-management"
   const requestedTab = searchParams.get("tab")
   const shouldOpenApplyForm = requestedTab === "leave-planning"
   const [activeTab, setActiveTab] = useState(() => requestedTab || defaultTab)
