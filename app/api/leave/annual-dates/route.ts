@@ -51,7 +51,7 @@ export async function PATCH(request: NextRequest) {
 
     const { data: leave, error: leaveError } = await admin
       .from("leave_plan_requests")
-      .select("id, user_id, status, leave_type_key, workflow_route, regional_hr_office_user_id, regional_manager_approved_at, hr_approved_at, memo_reference_locked")
+      .select("id, user_id, status, workflow_stage, leave_type_key, workflow_route, regional_hr_office_user_id, regional_manager_approved_at, hr_approved_at, memo_reference_locked")
       .eq("id", requestId)
       .maybeSingle()
     if (leaveError) throw leaveError
@@ -61,13 +61,15 @@ export async function PATCH(request: NextRequest) {
     }
 
     const status = String(leave.status || "")
+    const workflowStage = String((leave as any).workflow_stage || "").toLowerCase()
     const isRegionalRoute = String(leave.workflow_route || "").toLowerCase() === "regional"
 
     if (isRegionalRoute) {
       if (!isRegionalHrRole(actor.role)) {
         return NextResponse.json({ error: "Only Regional HR can change regional annual leave dates." }, { status: 403 })
       }
-      if (!REGIONAL_DATE_EDIT_STATUSES.includes(status) || leave.regional_manager_approved_at) {
+      const alreadyForwarded = status === "pending_regional_manager_approval" || workflowStage === "pending_regional_manager_approval"
+      if (!REGIONAL_DATE_EDIT_STATUSES.includes(status) || alreadyForwarded || leave.regional_manager_approved_at) {
         return NextResponse.json(
           { error: "The Regional Manager has approved this request, so its dates are locked.", code: "DATES_LOCKED" },
           { status: 409 },

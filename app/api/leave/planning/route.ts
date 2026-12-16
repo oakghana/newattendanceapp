@@ -19,7 +19,7 @@ import {
 } from "@/lib/annual-leave-entitlement"
 import { isHodExemptRole, resolveRegionalHrOffice, resolveSelfLeaveRoute, routeLeave } from "@/lib/hr-workflow"
 import { resolveOwnedLocationIdsForRegionalManager, resolveOwnedLocationIdsForRegionalOffice } from "@/lib/regional-manager-scope"
-import { isRegionalAnnualReadyForApproval, isRegionalManagerForwardedRequest } from "@/lib/regional-leave-queue"
+import { isRegionalAnnualReadyForApproval, isRegionalManagerApprovalStageOpen, isRegionalManagerForwardedRequest } from "@/lib/regional-leave-queue"
 import { hasAssignedReviewer, REVIEWER_LINKAGE_REQUIRED_MESSAGE } from "@/lib/reviewer-linkage"
 import { isManagerLeaveCategory } from "@/lib/leave-memo-access"
 import { isAnnualLeaveDeadlinePassed, isAnnualLeaveSubmissionAllowed, isTargetAnnualLeaveSubmission, readAnnualLeaveWindowSettings } from "@/lib/annual-leave-window"
@@ -1368,6 +1368,8 @@ export async function GET(request: NextRequest) {
               workflow_stage,
               regional_hr_office_user_id,
               regional_manager_user_id,
+              regional_manager_id,
+              regional_manager_approved_at,
               memo_reference,
               entitlement_days,
               requested_days,
@@ -1401,20 +1403,24 @@ export async function GET(request: NextRequest) {
           throw error
         }
 
-        nonArchivedReviews = (data || []).filter((row: any) => {
-          const request = row?.leave_plan_request
-          if (!request || request.is_archived) return false
-          if (!isRegionalManagerReviewer) return true
-          const staffLocationId = String(request.user?.assigned_location_id || "")
-          const staffRegionId = String(request.user?.region_id || "")
-          const staffId = String(request.user?.id || "")
-          const explicitlyLinked = regionalManagerLinkedStaffIds.has(staffId)
-          return String(request.workflow_route || "").toLowerCase() === "regional" && (
-            explicitlyLinked ||
-            (staffLocationId && regionalManagerOwnedLocationIds.includes(staffLocationId)) ||
-            (profile.region_id && staffRegionId === String(profile.region_id))
-          )
-        })
+        nonArchivedReviews = (data || [])
+          .filter((row: any) => {
+            const request = row?.leave_plan_request
+            if (!request || request.is_archived) return false
+            if (!isRegionalManagerReviewer) return true
+            const staffLocationId = String(request.user?.assigned_location_id || "")
+            const staffRegionId = String(request.user?.region_id || "")
+            const staffId = String(request.user?.id || "")
+            const explicitlyLinked = regionalManagerLinkedStaffIds.has(staffId)
+            return String(request.workflow_route || "").toLowerCase() === "regional" && (
+              explicitlyLinked ||
+              (staffLocationId && regionalManagerOwnedLocationIds.includes(staffLocationId)) ||
+              (profile.region_id && staffRegionId === String(profile.region_id))
+            )
+          })
+          .map((row: any) => isRegionalManagerReviewer && isRegionalManagerApprovalStageOpen(row?.leave_plan_request)
+            ? { ...row, decision: "pending", recommendation: null, reviewed_at: null }
+            : row)
 
         // Regional HR may have forwarded older requests before the manager
         // review assignment row was created. Recover those requests directly
@@ -1440,6 +1446,7 @@ export async function GET(request: NextRequest) {
               workflow_stage,
               regional_hr_office_user_id,
               regional_manager_user_id,
+              regional_manager_id,
               regional_manager_approved_at,
               memo_reference,
               hod_decision,

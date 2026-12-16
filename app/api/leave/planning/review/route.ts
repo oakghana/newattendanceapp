@@ -5,6 +5,7 @@ import { calculateRequestedDays, summarizeManagerReviewStatus, type LeavePlanRev
 import { hasReviewerActedOnLeaveStage, isAnnualLeave, canNonRegionalPipelineAct, canRegionalPipelineAct, isHodExemptRole, isSelfLeaveWorkflowRoute } from "@/lib/hr-workflow"
 import { isManagerLeaveCategory } from "@/lib/leave-memo-access"
 import { findRegionalManagerReviewersForStaff, isRegionalManagerScopeMatch, resolveOwnedLocationIdsForRegionalManager, resolveOwnedLocationIdsForRegionalOffice } from "@/lib/regional-manager-scope"
+import { isRegionalManagerApprovalStageOpen } from "@/lib/regional-leave-queue"
 
 function isSchemaIssue(error: any) {
   const code = error?.code || ""
@@ -31,11 +32,17 @@ function schemaIssueResponse(error?: any) {
 const HOD_REVIEWER_ROLES = ["department_head", "hod", "transport_manager", "accounts_executive", "managing_director"]
 
 function normalizeDecision(action: string): LeavePlanReviewDecision | null {
-  if (action === "approve") return "approved"
+  if (action === "approve" || action === "approve_adjusted") return "approved"
   if (action === "forward_to_regional_manager") return "recommend_change"
   if (action === "recommend_change") return "recommend_change"
   if (action === "reject") return "rejected"
   return null
+}
+
+function isValidIsoDate(value: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const date = new Date(`${value}T00:00:00.000Z`)
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value
 }
 
 function normalizeReviewerRole(role: string) {
@@ -99,6 +106,7 @@ export async function POST(request: NextRequest) {
         ? await resolveOwnedLocationIdsForRegionalOffice(admin, profile.assigned_location_id, profile.region_id)
         : []
     const isRegionalForward = action === "forward_to_regional_manager"
+    const isRegionalManagerAdjustedApproval = action === "approve_adjusted"
     if (isRegionalForward && !isRegionalHr && !isAdmin) {
       return NextResponse.json({ error: "Only the assigned Regional HR Office can forward a regional leave request to the Regional Manager." }, { status: 403 })
     }
@@ -107,8 +115,8 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Invalid action. Use approve, recommend_change, or reject." }, { status: 400 })
     }
 
-    if (decision !== "approved" && !recommendation) {
-      return NextResponse.json({ error: "Recommendation is required for change request or rejection." }, { status: 400 })
+    if ((decision !== "approved" || isRegionalManagerAdjustedApproval) && !recommendation) {
+      return NextResponse.json({ error: "A note is required for this action." }, { status: 400 })
     }
 
     if (isRegionalForward && (!adjusted_preferred_start_date || !adjusted_preferred_end_date)) {
@@ -116,6 +124,9 @@ export async function POST(request: NextRequest) {
     }
 
     const suppliedMemoReference = String(memo_reference || "").trim()
+    if (isRegionalForward && !suppliedMemoReference) {
+      return NextResponse.json({ error: "The Regional HR Office reference number is required before forwarding this regional leave request to the Regional Manager." }, { status: 400 })
+    }
 
     // Resolve the workflow and the authoritative memo reference from the
     // persisted request. Recovered/older review cards may not carry the memo
@@ -149,6 +160,15 @@ export async function POST(request: NextRequest) {
     const isAdminApproval = isAdmin
     const isRegionalRequest = action === "forward_to_regional_manager"
       || String(workflowRequest.workflow_route || "").toLowerCase() === "regional"
+    if (isRegionalManagerReviewer && isRegionalRequest && isAnnualLeave(String(workflowRequest.leave_type_key || "")) && !normalizedMemoReference) {
+      return NextResponse.json({ error: "The Regional HR reference number is required before final Regional Manager approval." }, { status: 400 })
+    }
+    if (isRegionalManagerAdjustedApproval && (!isRegionalManagerReviewer || !isRegionalRequest)) {
+      return NextResponse.json({ error: "Only a Regional Manager can approve regional annual leave with adjusted dates." }, { status: 403 })
+    }
+    if (isRegionalManagerAdjustedApproval && !isAnnualLeave(String(workflowRequest.leave_type_key || ""))) {
+      return NextResponse.json({ error: "Adjusted-date final approval is available for annual leave only." }, { status: 400 })
+    }
     const requestUserProfile = Array.isArray((workflowRequest as any).user_profiles) ? (workflowRequest as any).user_profiles[0] : (workflowRequest as any).user_profiles
     if (isHodExemptRole(requestUserProfile?.role) && !isAdmin && !isRegionalRequest && HOD_REVIEWER_ROLES.includes(role)) {
       return NextResponse.json({ error: "NSP and Intern leave requests do not require HOD review." }, { status: 403 })
@@ -191,7 +211,7 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    if (decision === "recommend_change" && !isRegionalForward && (!adjusted_preferred_start_date || !adjusted_preferred_end_date)) {
+    if (((decision === "recommend_change" && !isRegionalForward) || isRegionalManagerAdjustedApproval) && (!adjusted_preferred_start_date || !adjusted_preferred_end_date)) {
       return NextResponse.json(
         { error: "Adjusted start and end dates are required when recommending changes." },
         { status: 400 },
@@ -207,7 +227,8 @@ export async function POST(request: NextRequest) {
     if (reviewError && isSchemaIssue(reviewError)) {
       return schemaIssueResponse(reviewError)
     }
-    if (!isRegionalForward && (reviews || []).some((review: any) => hasReviewerActedOnLeaveStage(review.decision))) {
+    const regionalManagerStageOpen = isRegionalManagerReviewer && isRegionalManagerApprovalStageOpen(workflowRequest)
+    if (!isRegionalForward && !regionalManagerStageOpen && (reviews || []).some((review: any) => hasReviewerActedOnLeaveStage(review.decision))) {
       return NextResponse.json({ error: "You have already acted on this request stage." }, { status: 409 })
     }
 
@@ -288,7 +309,7 @@ export async function POST(request: NextRequest) {
 
     const { data: leavePlan, error: leavePlanError } = await admin
       .from("leave_plan_requests")
-      .select("id, user_id, preferred_start_date, preferred_end_date, adjusted_start_date, adjusted_end_date, adjusted_days, entitlement_days, workflow_route, leave_type_key, requested_days, memo_reference, user_profiles:user_id(assigned_location_id, region_id)")
+      .select("id, user_id, leave_year_period, preferred_start_date, preferred_end_date, adjusted_start_date, adjusted_end_date, adjusted_days, entitlement_days, workflow_route, leave_type_key, requested_days, adjustment_breakdown, memo_reference, user_profiles:user_id(assigned_location_id, region_id)")
       .eq("id", leave_plan_request_id)
       .single()
 
@@ -337,9 +358,20 @@ export async function POST(request: NextRequest) {
     let effectiveEntitlement = Number(leavePlan.entitlement_days || 0)
     let entitlementExceededWarning: string | null = null
 
-    if (isRegionalForward || decision === "recommend_change") {
+    if (isRegionalForward || decision === "recommend_change" || isRegionalManagerAdjustedApproval) {
       nextStartDate = adjusted_preferred_start_date
       nextEndDate = adjusted_preferred_end_date
+      if (isRegionalManagerAdjustedApproval) {
+        const startDate = String(nextStartDate || "")
+        const endDate = String(nextEndDate || "")
+        if (!isValidIsoDate(startDate) || !isValidIsoDate(endDate) || endDate < startDate) {
+          return NextResponse.json({ error: "Enter a valid final start and end date." }, { status: 400 })
+        }
+        const leaveYear = String((leavePlan as any).leave_year_period || leavePlan.preferred_start_date || "").slice(0, 4)
+        if (leaveYear && startDate.slice(0, 4) !== leaveYear) {
+          return NextResponse.json({ error: `The final start date must be within the ${leaveYear} annual leave year.` }, { status: 400 })
+        }
+      }
       nextRequestedDays = calculateRequestedDays(nextStartDate, nextEndDate)
 
       if (nextRequestedDays <= 0) {
@@ -471,15 +503,36 @@ export async function POST(request: NextRequest) {
       requestUpdatePayload.hod_decision = "changes_requested"
     }
 
-    if (isRegionalForward) {
-      requestUpdatePayload.adjusted_start_date = nextStartDate
-      requestUpdatePayload.adjusted_end_date = nextEndDate
-      requestUpdatePayload.adjusted_days = nextRequestedDays
-    } else if (decision === "recommend_change") {
-      requestUpdatePayload.preferred_start_date = nextStartDate
-      requestUpdatePayload.preferred_end_date = nextEndDate
-      requestUpdatePayload.requested_days = nextRequestedDays
+  if (isRegionalForward) {
+    requestUpdatePayload.adjusted_start_date = nextStartDate
+    requestUpdatePayload.adjusted_end_date = nextEndDate
+    requestUpdatePayload.adjusted_days = nextRequestedDays
+  } else if (decision === "recommend_change") {
+    requestUpdatePayload.preferred_start_date = nextStartDate
+    requestUpdatePayload.preferred_end_date = nextEndDate
+    requestUpdatePayload.requested_days = nextRequestedDays
+  } else if (isRegionalManagerAdjustedApproval) {
+    const existingBreakdown = (leavePlan as any).adjustment_breakdown && typeof (leavePlan as any).adjustment_breakdown === "object"
+      ? (leavePlan as any).adjustment_breakdown
+      : {}
+    requestUpdatePayload.adjusted_start_date = nextStartDate
+    requestUpdatePayload.adjusted_end_date = nextEndDate
+    requestUpdatePayload.adjusted_days = nextRequestedDays
+    requestUpdatePayload.adjustment_reason = mergedRecommendations
+    requestUpdatePayload.adjustment_breakdown = {
+      ...existingBreakdown,
+      regional_manager_adjustment: {
+        previous_start_date: leavePlan.adjusted_start_date || leavePlan.preferred_start_date,
+        previous_end_date: leavePlan.adjusted_end_date || leavePlan.preferred_end_date,
+        start_date: nextStartDate,
+        end_date: nextEndDate,
+        days: nextRequestedDays,
+        reason: mergedRecommendations,
+        changed_by: user.id,
+        changed_at: new Date().toISOString(),
+      },
     }
+  }
 
     // Apply the allow-list after all role-specific fields have been added.
     // This prevents optional Regional Manager fields from bypassing the

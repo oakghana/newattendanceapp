@@ -28,16 +28,36 @@ export function isRegionalManagerForwardedRequest(row: any, routeHint?: string |
   )
 }
 
+export function isRegionalManagerApprovalStageOpen(row: any): boolean {
+  const request = requestFromReview(row)
+  const status = normalizeStatus(request?.status)
+  const workflowStage = normalizeStatus(request?.workflow_stage)
+  const decision = normalizeStatus(request?.hod_decision)
+  return (status === "pending_regional_manager_approval" || workflowStage === "pending_regional_manager_approval")
+    && !ACTIONED_DECISIONS.has(decision)
+}
+
 export function isRegionalAnnualReadyForApproval(row: any): boolean {
   const request = requestFromReview(row)
   const leaveType = String(request?.leave_type_key || "").toLowerCase()
-  const isWaitingForManager = normalizeStatus(request?.status) === "pending_regional_manager_approval"
-    || normalizeStatus(request?.workflow_stage) === "pending_regional_manager_approval"
-  const decision = normalizeStatus(request?.hod_decision)
   const reviewerDecision = normalizeStatus(row?.decision)
 
   return ANNUAL_LEAVE_TYPES.has(leaveType)
-    && isWaitingForManager
-    && !ACTIONED_DECISIONS.has(decision)
+    && isRegionalManagerApprovalStageOpen(request)
     && (!reviewerDecision || reviewerDecision === "pending")
+}
+
+export function isRegionalAnnualApprovedReview(row: any): boolean {
+  const request = requestFromReview(row)
+  const leaveType = String(request?.leave_type_key || "").toLowerCase()
+  const status = normalizeStatus(request?.status)
+  const reviewerDecision = normalizeStatus(row?.decision)
+  const hasRegionalManagerApproval = Boolean(request?.regional_manager_approved_at)
+    || Boolean(request?.regional_manager_id)
+    || reviewerDecision === "approved"
+
+  return String(request?.workflow_route || "").toLowerCase() === "regional"
+    && ANNUAL_LEAVE_TYPES.has(leaveType)
+    && ["approved", "regional_manager_approved"].includes(status)
+    && hasRegionalManagerApproval
 }

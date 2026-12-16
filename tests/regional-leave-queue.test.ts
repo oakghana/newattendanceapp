@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest"
 import {
+  isRegionalAnnualApprovedReview,
   isRegionalAnnualReadyForApproval,
+  isRegionalManagerApprovalStageOpen,
   isRegionalManagerForwardedRequest,
 } from "../lib/regional-leave-queue"
 
@@ -73,6 +75,38 @@ describe("regional annual leave queue stages", () => {
 
     expect(isRegionalManagerForwardedRequest(request)).toBe(true)
     expect(isRegionalAnnualReadyForApproval(request)).toBe(false)
+  })
+
+  it("includes final manager-approved annual leave in the approved review tab", () => {
+    const review = {
+      decision: "approved",
+      leave_plan_request: {
+        leave_type_key: "annual",
+        workflow_route: "regional",
+        status: "approved",
+        regional_manager_id: "manager-1",
+        regional_manager_approved_at: "2026-12-10T12:00:00.000Z",
+      },
+    }
+
+    expect(isRegionalAnnualApprovedReview(review)).toBe(true)
+    expect(isRegionalAnnualReadyForApproval(review)).toBe(false)
+  })
+
+  it("reopens the approval stage based on the current request state, not stale review rows", () => {
+    const staleReview = {
+      decision: "approved",
+      leave_plan_request: {
+        leave_type_key: "annual",
+        workflow_route: "regional",
+        status: "pending_regional_manager_approval",
+        workflow_stage: "pending_regional_manager_approval",
+        hod_decision: null,
+      },
+    }
+
+    expect(isRegionalManagerApprovalStageOpen(staleReview)).toBe(true)
+    expect(isRegionalManagerForwardedRequest(staleReview)).toBe(true)
   })
 
   it("hides a request from the ready queue after a linked reviewer has acted", () => {

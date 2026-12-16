@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { createAdminClient, createClient } from "@/lib/supabase/server"
 import { calculateRequestedDays, isRegionalHrOfficerRole } from "@/lib/leave-planning"
-import { isRegionalManagerScopeMatch, resolveOwnedLocationIdsForRegionalOffice } from "@/lib/regional-manager-scope"
+import { isRegionalManagerScopeMatch, resolveOwnedLocationIdsForRegionalManager, resolveOwnedLocationIdsForRegionalOffice } from "@/lib/regional-manager-scope"
 import { sendWebPushToUsers } from "@/lib/web-push"
 
 // Once a request is decided or locked, its dates can no longer be changed.
@@ -90,7 +90,7 @@ export async function POST(request: NextRequest) {
     const { data: existing, error: fetchError } = await admin
       .from("leave_plan_requests")
       .select(
-        "id, user_id, status, leave_type_key, preferred_start_date, preferred_end_date, requested_days, hr_approved_at, memo_reference_locked, date_change_original_start, date_change_original_end, user_profiles:user_id(assigned_location_id, region_id)",
+        "id, user_id, status, workflow_stage, workflow_route, leave_type_key, preferred_start_date, preferred_end_date, requested_days, hr_approved_at, memo_reference_locked, date_change_original_start, date_change_original_end, user_profiles:user_id(assigned_location_id, region_id)",
       )
       .eq("id", requestId)
       .maybeSingle()
@@ -98,11 +98,22 @@ export async function POST(request: NextRequest) {
     if (!existing) return NextResponse.json({ error: "Leave request not found." }, { status: 404 })
 
     const status = String((existing as any).status || "")
+    const workflowRoute = String((existing as any).workflow_route || "").toLowerCase()
+    const workflowStage = String((existing as any).workflow_stage || "").toLowerCase()
     if (CLOSED_STATUSES.has(status) || (existing as any).hr_approved_at || (existing as any).memo_reference_locked) {
       return NextResponse.json(
         { error: "This leave request has already been decided, so its dates can no longer be changed." },
         { status: 409 },
       )
+    }
+    if ((isRegionalHr || isRegionalManager) && workflowRoute !== "regional") {
+      return NextResponse.json({ error: "Regional date changes apply only to requests on the regional workflow." }, { status: 403 })
+    }
+    if (isRegionalHr && !["pending_regional_hr_review", "pending_regional_hr_office_review", "regional_changes_requested"].includes(status)) {
+      return NextResponse.json({ error: "Regional HR can change dates only while the request is in the Regional HR review stage." }, { status: 409 })
+    }
+    if (isRegionalManager && status !== "pending_regional_manager_approval" && workflowStage !== "pending_regional_manager_approval") {
+      return NextResponse.json({ error: "Regional Managers can change dates only after Regional HR forwards the request for final approval." }, { status: 409 })
     }
 
     const staffProfile = Array.isArray((existing as any).user_profiles)
@@ -126,7 +137,9 @@ export async function POST(request: NextRequest) {
             String(targetLocation?.parent_location_id || "") === officerLocationId ||
             Boolean(base && String(targetLocation?.name || "").toLowerCase().startsWith(`${base} `)))
       } else if (isRegionalHr || isRegionalManager) {
-        const owned = await resolveOwnedLocationIdsForRegionalOffice(admin, profile.assigned_location_id, profile.region_id)
+        const owned = isRegionalManager
+          ? await resolveOwnedLocationIdsForRegionalManager(admin, user.id, profile.assigned_location_id, profile.region_id)
+          : await resolveOwnedLocationIdsForRegionalOffice(admin, profile.assigned_location_id, profile.region_id)
         inScope = isRegionalManagerScopeMatch(
           profile.region_id,
           owned,
