@@ -160,7 +160,18 @@ export async function findRegionalManagerReviewersForStaff(
   const staffLocation = locationMap.get(staffLocationId) || (staffLocationId ? { id: staffLocationId } : null)
   if (staffLocationId && isNonRegionalLocation(staffLocation?.name)) return []
 
-  const eligibleLocationIds = staffLocation ? regionalManagerEligibleLocationIds(staffLocation, locationMap) : []
+  const eligibleLocationIdSet = new Set(staffLocation ? regionalManagerEligibleLocationIds(staffLocation, locationMap) : [])
+  if (staffLocationId) {
+    const { data: regionalMappings, error: regionalMappingsError } = await admin
+      .from("region_location_mappings")
+      .select("regional_location_id")
+      .eq("district_location_id", staffLocationId)
+    if (regionalMappingsError) throw regionalMappingsError
+    for (const mapping of regionalMappings || []) {
+      if (mapping.regional_location_id) eligibleLocationIdSet.add(String(mapping.regional_location_id))
+    }
+  }
+  const eligibleLocationIds = Array.from(eligibleLocationIdSet)
   const regionIds = Array.from(new Set([
     staffRegionId,
     ...Array.from(locationMap.values()).map((location) => String(location.district_id || "")),
@@ -273,13 +284,22 @@ export async function findRegionalManagersForLocation(
   const limit = options?.limit ?? 20
   const locations = await loadLocationHierarchyMap(admin, [locationId])
   const staffLocation = locations.get(String(locationId)) || { id: String(locationId) }
-  const eligibleIds = regionalManagerEligibleLocationIds(staffLocation, locations)
-  if (eligibleIds.length === 0) return []
+  const eligibleIds = new Set(regionalManagerEligibleLocationIds(staffLocation, locations))
+  const { data: mappedOffices, error: mappingError } = await admin
+    .from("region_location_mappings")
+    .select("regional_location_id")
+    .eq("district_location_id", locationId)
+  if (mappingError) throw mappingError
+  for (const mapping of mappedOffices || []) {
+    if (mapping.regional_location_id) eligibleIds.add(String(mapping.regional_location_id))
+  }
+  const eligibleLocationIds = Array.from(eligibleIds)
+  if (eligibleLocationIds.length === 0) return []
 
   const { data, error } = await admin
     .from("user_profiles")
     .select("id, role, assigned_location_id, position, created_at")
-    .in("assigned_location_id", eligibleIds)
+    .in("assigned_location_id", eligibleLocationIds)
     .eq("role", "regional_manager")
     .eq("is_active", true)
     .order("created_at", { ascending: true })
@@ -291,8 +311,8 @@ export async function findRegionalManagersForLocation(
 
 /**
  * Locations "owned" by a Regional Manager/Regional HR Office's own regional office:
- * the regional office itself plus every district office linked to it via parent_location_id
- * or linked to the same region through districts.region_id.
+ * the regional office itself plus district offices linked by parent_location_id,
+ * region_location_mappings, or districts.region_id.
  */
 export async function resolveOwnedLocationIdsForRegionalOffice(
   admin: SupabaseClient,
@@ -331,6 +351,27 @@ export async function resolveOwnedLocationIdsForRegionalOffice(
       .eq("parent_location_id", regionalOfficeLocationId)
     if (error) throw error
     for (const row of data || []) ids.add(String((row as any).id))
+
+    // Some regional offices link district locations through this mapping table
+    // instead of geofence_locations.parent_location_id or districts.region_id.
+    const { data: mappings, error: mappingError } = await admin
+      .from("region_location_mappings")
+      .select("district_location_id")
+      .eq("regional_location_id", regionalOfficeLocationId)
+    if (mappingError) throw mappingError
+    const mappedDistrictLocationIds = Array.from(new Set((mappings || [])
+      .map((mapping: any) => String(mapping.district_location_id || ""))
+      .filter(Boolean)))
+    for (const id of mappedDistrictLocationIds) ids.add(id)
+
+    if (mappedDistrictLocationIds.length > 0) {
+      const { data: mappedChildren, error: mappedChildrenError } = await admin
+        .from("geofence_locations")
+        .select("id")
+        .in("parent_location_id", mappedDistrictLocationIds)
+      if (mappedChildrenError) throw mappedChildrenError
+      for (const row of mappedChildren || []) ids.add(String((row as any).id))
+    }
   }
 
   if (resolvedRegionId) {

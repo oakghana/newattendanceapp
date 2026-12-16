@@ -19,6 +19,7 @@ import {
 } from "@/lib/annual-leave-entitlement"
 import { isHodExemptRole, resolveRegionalHrOffice, resolveSelfLeaveRoute, routeLeave } from "@/lib/hr-workflow"
 import { resolveOwnedLocationIdsForRegionalManager, resolveOwnedLocationIdsForRegionalOffice } from "@/lib/regional-manager-scope"
+import { isRegionalAnnualReadyForApproval, isRegionalManagerForwardedRequest } from "@/lib/regional-leave-queue"
 import { hasAssignedReviewer, REVIEWER_LINKAGE_REQUIRED_MESSAGE } from "@/lib/reviewer-linkage"
 import { isManagerLeaveCategory } from "@/lib/leave-memo-access"
 import { isAnnualLeaveDeadlinePassed, isAnnualLeaveSubmissionAllowed, isTargetAnnualLeaveSubmission, readAnnualLeaveWindowSettings } from "@/lib/annual-leave-window"
@@ -1437,6 +1438,9 @@ export async function GET(request: NextRequest) {
               status,
               workflow_route,
               workflow_stage,
+              regional_hr_office_user_id,
+              regional_manager_user_id,
+              regional_manager_approved_at,
               memo_reference,
               hod_decision,
               is_archived,
@@ -1456,7 +1460,7 @@ export async function GET(request: NextRequest) {
               )
             `)
             .eq("workflow_route", "regional")
-            .eq("status", "pending_regional_manager_approval")
+            .or("status.eq.pending_regional_manager_approval,workflow_stage.eq.pending_regional_manager_approval,status.eq.approved,status.eq.regional_manager_approved,status.eq.regional_rejected,status.eq.manager_rejected,status.eq.hod_changes_requested,status.eq.hod_rejected,regional_manager_approved_at.not.is.null")
             .eq("is_archived", false)
 
           const ownedLocationIds = regionalManagerOwnedLocationIds
@@ -1486,15 +1490,28 @@ export async function GET(request: NextRequest) {
           if (regionalPendingError) throw regionalPendingError
           const existingIds = new Set(nonArchivedReviews.map((row: any) => String(row?.leave_plan_request?.id || "")))
           const recoveredReviews = (regionalPending || [])
-            .filter((request: any) => !existingIds.has(String(request.id)))
-            .map((request: any) => ({
-              id: `recovered-regional-${request.id}`,
-              decision: "pending",
-              recommendation: request.manager_recommendation || null,
-              reviewed_at: null,
-              reviewer_id: user.id,
-              leave_plan_request: request,
-            }))
+            .filter((request: any) => isRegionalManagerForwardedRequest(request) && !existingIds.has(String(request.id)))
+            .map((request: any) => {
+              const status = String(request.status || "").toLowerCase().replace(/[-\s]+/g, "_")
+              const storedDecision = String(request.hod_decision || "").toLowerCase()
+              const decision = storedDecision || (
+                ["approved", "regional_manager_approved"].includes(status) || request.regional_manager_approved_at
+                  ? "approved"
+                  : ["regional_rejected", "manager_rejected", "hod_rejected"].includes(status)
+                    ? "rejected"
+                    : status === "hod_changes_requested"
+                      ? "changes_requested"
+                      : "pending"
+              )
+              return {
+                id: `recovered-regional-${request.id}`,
+                decision,
+                recommendation: request.manager_recommendation || null,
+                reviewed_at: request.regional_manager_approved_at || null,
+                reviewer_id: user.id,
+                leave_plan_request: request,
+              }
+            })
           nonArchivedReviews = [...recoveredReviews, ...nonArchivedReviews]
         }
 

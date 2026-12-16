@@ -166,6 +166,7 @@ export async function POST(request: NextRequest) {
         || (isRegionalRequest && ["pending_hod_review", "pending_hod", "submitted", "pending_review"].includes(currentStatus))
       : isRegionalManagerApproval
         ? currentStatus === "pending_regional_manager_approval"
+          || (isRegionalRequest && String((workflowRequest as any).workflow_stage || "").toLowerCase() === "pending_regional_manager_approval")
         : ["pending_hod_review", "pending_manager_review"].includes(currentStatus)
     if (!stillActionableForThisStage || reviewerStageAlreadyActioned) {
       return NextResponse.json(

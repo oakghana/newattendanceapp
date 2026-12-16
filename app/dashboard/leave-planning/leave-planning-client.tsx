@@ -1255,7 +1255,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [data, setData] = useState<any>(null)
-  const [activeTab, setActiveTab] = useState(initialActiveTab || "my-leaves")
+  const [activeTab, setActiveTab] = useState(initialActiveTab || (isRegionalManager ? "hod-review" : "my-leaves"))
   const [hrOfficeShowArchived, setHrOfficeShowArchived] = useState(false)
   const [hrOfficePageSize, setHrOfficePageSize] = useState(100)
   const [isArchivingAllLeaves, setIsArchivingAllLeaves] = useState(false)
@@ -2195,11 +2195,15 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       const request = r?.leave_plan_request
       const status = String(request?.status || "")
       const stageDecision = String(request?.hod_decision || "").toLowerCase()
+      const workflowStage = String(request?.workflow_stage || "").toLowerCase()
       const stageAlreadyActed = ["approved", "rejected", "changes_requested"].includes(stageDecision)
       const reviewerDecision = String(r?.decision || "pending").toLowerCase()
-      return request && !stageAlreadyActed && (HOD_PENDING_STATUSES as string[]).includes(status) && reviewerDecision === "pending"
+      const isRegionalManagerStage = isRegionalManager
+        && String(request?.workflow_route || "").toLowerCase() === "regional"
+        && workflowStage === "pending_regional_manager_approval"
+      return request && !stageAlreadyActed && ((HOD_PENDING_STATUSES as string[]).includes(status) || isRegionalManagerStage) && reviewerDecision === "pending"
     })
-  }, [data])
+  }, [data, isRegionalManager])
 
   const regionalManagerReadyReviews: any[] = useMemo(() =>
     isRegionalManager ? hodPendingReviews.filter(isRegionalAnnualReadyForApproval) : [],
@@ -3653,6 +3657,8 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                   const effectiveEnd = req.adjusted_end_date || req.preferred_end_date
                   const effectiveDays = req.adjusted_days ?? req.requested_days
                   const isRegionalRoute = String(req.workflow_route || "").toLowerCase() === "regional"
+                  const isManagerStage = isRegionalManager && isRegionalRoute && (String(req.status || "") === "pending_regional_manager_approval" || String(req.workflow_stage || "").toLowerCase() === "pending_regional_manager_approval")
+                  const displayStatus = isManagerStage ? "pending_regional_manager_approval" : req.status
                   const canAct = !isRegionalRoute || ["regional_manager", "regional_manager_officer"].includes(normalizedRole)
                   return (
                     <Card key={rId} className="border shadow-sm">
@@ -3664,8 +3670,8 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                               {String(req.user?.departments?.name || "—")} · {String(req.user?.employee_id || "")}
                             </p>
                           </div>
-                          <Badge className={`text-xs border ${getStatusColor(req.status)}`}>
-                            {getStatusLabel(req.status)}
+                          <Badge className={`text-xs border ${getStatusColor(displayStatus)}`}>
+                            {getStatusLabel(displayStatus)}
                           </Badge>
                         </div>
                         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-4">

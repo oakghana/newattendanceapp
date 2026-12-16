@@ -20,12 +20,30 @@ describe("regional annual leave queue stages", () => {
     expect(isRegionalAnnualReadyForApproval(review)).toBe(true)
   })
 
+  it("uses a resolved regional route hint for legacy rows without workflow_route", () => {
+    const request = { status: "pending_regional_manager_approval" }
+    expect(isRegionalManagerForwardedRequest(request, "regional")).toBe(true)
+    expect(isRegionalManagerForwardedRequest(request, "nonregional")).toBe(false)
+  })
+
   it("treats status as authoritative when the saved workflow stage is stale", () => {
     const request = {
       leave_type_key: "annual_leave",
       workflow_route: "regional",
       status: "pending_regional_manager_approval",
       workflow_stage: "regional_hr_review",
+    }
+
+    expect(isRegionalManagerForwardedRequest(request)).toBe(true)
+    expect(isRegionalAnnualReadyForApproval(request)).toBe(true)
+  })
+
+  it("uses the manager workflow stage to recover a stale HR status", () => {
+    const request = {
+      leave_type_key: "annual",
+      workflow_route: "regional",
+      status: "pending_regional_hr_review",
+      workflow_stage: "pending_regional_manager_approval",
     }
 
     expect(isRegionalManagerForwardedRequest(request)).toBe(true)
@@ -41,6 +59,19 @@ describe("regional annual leave queue stages", () => {
     }
 
     expect(isRegionalManagerForwardedRequest(request)).toBe(false)
+    expect(isRegionalAnnualReadyForApproval(request)).toBe(false)
+  })
+
+  it("keeps an approved request in forwarded history but out of the ready queue", () => {
+    const request = {
+      leave_type_key: "annual",
+      workflow_route: "regional",
+      status: "approved",
+      workflow_stage: "completed",
+      regional_manager_approved_at: "2026-12-10T12:00:00.000Z",
+    }
+
+    expect(isRegionalManagerForwardedRequest(request)).toBe(true)
     expect(isRegionalAnnualReadyForApproval(request)).toBe(false)
   })
 
