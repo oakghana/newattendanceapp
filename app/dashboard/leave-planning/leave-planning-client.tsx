@@ -235,6 +235,15 @@ function fmtDate(val?: string | null) {
   } catch { return val }
 }
 
+function isInUpcomingLeaveMonth(value?: string | null) {
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const start = new Date(`${value}T00:00:00`)
+  if (Number.isNaN(start.getTime())) return false
+  const now = new Date()
+  const nextMonth = new Date(now.getFullYear(), now.getMonth() + 1, 1)
+  return start.getFullYear() === nextMonth.getFullYear() && start.getMonth() === nextMonth.getMonth()
+}
+
 function fmtName(user?: any) {
   if (!user) return "—"
   return [user.first_name, user.last_name].filter(Boolean).join(" ") || user.employee_id || "—"
@@ -3089,6 +3098,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
 
   const saveForwardedRegionalChanges = async (requestId: string) => {
     const request = regionalForwardedRequests.find((row: any) => String(row.id) === requestId)
+      || allRequestsSource.find((row: any) => String(row.id) === requestId)
     if (!isRegionalHr || !request || !isRegionalManagerForwardedRequest(request) || isRegionalManagerApprovalFinalized(request)) {
       toast({ title: "This request is no longer awaiting Regional Manager approval.", variant: "destructive" })
       return
@@ -3133,6 +3143,80 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       await loadData()
     } catch (error) {
       toast({ title: "Could not update forwarded request", description: error instanceof Error ? error.message : "Please try again.", variant: "destructive" })
+    } finally {
+      setOfficeSubmitting(null)
+    }
+  }
+
+  const saveAndForwardRegionalAnnualFromAllRequests = async (requestId: string) => {
+    const request = allRequestsSource.find((row: any) => String(row.id) === requestId)
+    const leaveType = String(request?.leave_type_key || "").toLowerCase()
+    const start = String(officeAdjStart[requestId] || request?.adjusted_start_date || request?.preferred_start_date || "")
+    const end = String(officeAdjEnd[requestId] || request?.adjusted_end_date || request?.preferred_end_date || "")
+    const reason = String(officeReason[requestId] || "").trim()
+    const reference = getSavedRegionalReference({
+      memo_reference: officeRefNumber[requestId] || request?.memo_reference,
+      reference_number: request?.reference_number,
+    })
+    const status = String(request?.status || "").toLowerCase().replace(/[\s-]+/g, "_")
+    const workflowStage = String(request?.workflow_stage || "").toLowerCase().replace(/[\s-]+/g, "_")
+    const isRegionalAnnual = String(request?.workflow_route || "").toLowerCase() === "regional"
+      && ["annual", "annual_leave"].includes(leaveType)
+    const regionalHrActionableStatuses = ["pending_regional_hr_review", "pending_regional_hr_office_review", "regional_changes_requested", "pending_hod_review", "pending_hod", "submitted", "pending_review"]
+    const isRegionalHrStage = regionalHrActionableStatuses.includes(status)
+      || ["pending_regional_hr_review", "pending_regional_hr_office_review", "regional_hr_review"].includes(workflowStage)
+
+    if (!request || !isRegionalHr || !isRegionalAnnual || isRegionalManagerApprovalFinalized(request)) {
+      toast({ title: "This annual leave is no longer editable by Regional HR.", variant: "destructive" })
+      return
+    }
+    if (!start || !end || end < start) {
+      toast({ title: "Valid adjusted dates required", variant: "destructive" })
+      return
+    }
+    if (!reference) {
+      toast({ title: "Regional HR reference required", description: "Enter the official reference before sending this request to the Regional Manager.", variant: "destructive" })
+      return
+    }
+    if (reason.length < 5) {
+      toast({ title: "Adjustment reason required", description: "Enter at least 5 characters to explain the date or reference update.", variant: "destructive" })
+      return
+    }
+
+    if (isRegionalManagerForwardedRequest(request)) {
+      await saveForwardedRegionalChanges(requestId)
+      return
+    }
+    if (!isRegionalHrStage) {
+      toast({ title: "Request is not awaiting Regional HR review", description: "Only Regional HR-stage requests can be forwarded from this view.", variant: "destructive" })
+      return
+    }
+
+    setOfficeSubmitting(requestId)
+    try {
+      const response = await fetch("/api/leave/planning/review", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          leave_plan_request_id: requestId,
+          action: "forward_to_regional_manager",
+          recommendation: reason,
+          adjusted_preferred_start_date: start,
+          adjusted_preferred_end_date: end,
+          memo_reference: reference,
+          adjustment_breakdown: request.adjustment_breakdown || {},
+        }),
+      })
+      const result = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(result.error || "Could not forward this leave to the Regional Manager.")
+      toast({
+        title: result.warning ? "Forwarded — check entitlement" : "Forwarded to Regional Manager",
+        description: result.warning || "Dates and the Regional HR reference are saved for final approval.",
+      })
+      setRegionalForwardedEditingId(null)
+      await loadData()
+    } catch (error) {
+      toast({ title: "Could not forward annual leave", description: error instanceof Error ? error.message : "Please try again.", variant: "destructive" })
     } finally {
       setOfficeSubmitting(null)
     }
@@ -6476,6 +6560,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                     <div>
                       <p className="text-sm font-semibold text-slate-800">All Leave Requests</p>
                       <p className="text-xs text-slate-500 mt-0.5">{allRequestsFiltered.length} of {allRequestsSource.length} {isRegionalHr ? "regional" : (isHrOffice || isHrApprover || isAdmin || isNationwideAnnualLeaveViewer) ? "nationwide" : "visible"} requests</p>
+                      {isRegionalHr && <p className="mt-1 text-xs text-emerald-800">Annual leave starting next month can be edited here; add the official reference and save to forward, or update a request still awaiting manager approval.</p>}
                     </div>
                     <Button
                       size="sm"
@@ -6510,6 +6595,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                       <SelectContent>
                         <SelectItem value="all">All statuses</SelectItem>
                         <SelectItem value={isRegionalHr ? "pending_regional_hr_office_review" : "pending_manager_review"}>{isRegionalHr ? "Pending Regional HR Review" : "Pending HOD Review"}</SelectItem>
+                        {isRegionalHr && <SelectItem value="pending_regional_manager_approval">Pending Regional Manager Approval</SelectItem>}
                         <SelectItem value="hod_approved">{isRegionalHr ? "Regional HR Review Complete" : "HOD Approved"}</SelectItem>
                         <SelectItem value="manager_confirmed">Manager Confirmed</SelectItem>
                         <SelectItem value="hod_changes_requested">HOD Changes Requested</SelectItem>
@@ -6574,7 +6660,22 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                 </div>
               ) : (
                 <div className="space-y-2">
-                  {paginatedAllRequests.map((req: any) => (
+                  {paginatedAllRequests.map((req: any) => {
+                    const requestStatus = String(req.status || "").toLowerCase().replace(/[\s-]+/g, "_")
+                    const requestStage = String(req.workflow_stage || "").toLowerCase().replace(/[\s-]+/g, "_")
+                    const effectiveStart = String(req.adjusted_start_date || req.preferred_start_date || "")
+                    const isRegionalAnnual = String(req.workflow_route || "").toLowerCase() === "regional"
+                      && ["annual", "annual_leave"].includes(String(req.leave_type_key || "").toLowerCase())
+                    const isRegionalHrReviewStage = ["pending_regional_hr_review", "pending_regional_hr_office_review", "regional_changes_requested"].includes(requestStatus)
+                      || ["pending_regional_hr_review", "pending_regional_hr_office_review", "regional_hr_review"].includes(requestStage)
+                    const isForwardedToRegionalManager = isRegionalManagerForwardedRequest(req)
+                    const canEditRegionalAnnual = isRegionalHr
+                      && isRegionalAnnual
+                      && isInUpcomingLeaveMonth(effectiveStart)
+                      && !isRegionalManagerApprovalFinalized(req)
+                      && (isRegionalHrReviewStage || isForwardedToRegionalManager)
+                    const isEditingRegionalAnnual = regionalForwardedEditingId === String(req.id)
+                    return (
                     <Card key={req.id} className="border-slate-200 hover:shadow-sm transition-shadow">
                       <CardContent className="p-4">
                         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -6593,11 +6694,36 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                             {req?.user?.departments?.name && (
                               <p className="text-xs text-slate-400">{req.user.departments.name}</p>
                             )}
+                            {isRegionalAnnual && (
+                              <p className="text-xs text-slate-400">Regional HR reference: {getSavedRegionalReference(req) || "Not recorded"}</p>
+                            )}
                           </div>
                           <div className="flex items-center gap-2 flex-wrap">
                             <Badge className={`text-xs ${getStatusColor(String(req?.status || ""))}`}>
                               {getStatusLabel(String(req?.status || ""), Boolean(req?.memo_reference_locked))}
                             </Badge>
+                            {canEditRegionalAnnual && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                aria-expanded={isEditingRegionalAnnual}
+                                disabled={officeSubmitting === req.id}
+                                onClick={() => {
+                                  if (isEditingRegionalAnnual) {
+                                    setRegionalForwardedEditingId(null)
+                                    return
+                                  }
+                                  setRegionalForwardedEditingId(String(req.id))
+                                  setOfficeAdjStart((current) => ({ ...current, [req.id]: String(req.adjusted_start_date || req.preferred_start_date || "") }))
+                                  setOfficeAdjEnd((current) => ({ ...current, [req.id]: String(req.adjusted_end_date || req.preferred_end_date || "") }))
+                                  setOfficeRefNumber((current) => ({ ...current, [req.id]: getSavedRegionalReference(req) }))
+                                  setOfficeReason((current) => ({ ...current, [req.id]: "" }))
+                                }}
+                              >
+                                <Pencil className="mr-1 h-3 w-3" />
+                                {isEditingRegionalAnnual ? "Cancel edit" : isForwardedToRegionalManager ? "Edit before approval" : "Edit & prepare for manager"}
+                              </Button>
+                            )}
                             {String(req?.status || "") === "hr_approved" && req?.memo_token && (
                               <Button
                                 size="sm" variant="outline"
@@ -6644,6 +6770,39 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                             <Button size="sm" variant="ghost" className="h-8" onClick={() => setDistrictDateEditing(null)}>Cancel</Button>
                           </div>
                         )}
+                        {canEditRegionalAnnual && isEditingRegionalAnnual && (
+                          <div className="mt-3 space-y-3 rounded-lg border border-emerald-200 bg-emerald-50/50 p-4">
+                            <p className="text-xs text-emerald-950">
+                              {isForwardedToRegionalManager
+                                ? "This request is still awaiting Regional Manager approval. Save updated dates and the official reference here; it stays in the manager queue."
+                                : "This request starts next month and is still with Regional HR. Save the adjusted dates and reference to forward it to the Regional Manager."}
+                            </p>
+                            <div className="grid gap-3 sm:grid-cols-2">
+                              <div className="space-y-1">
+                                <Label htmlFor={`all-requests-start-${req.id}`}>Adjusted start date</Label>
+                                <Input id={`all-requests-start-${req.id}`} type="date" value={officeAdjStart[req.id] || ""} onChange={(event) => setOfficeAdjStart((current) => ({ ...current, [req.id]: event.target.value }))} />
+                              </div>
+                              <div className="space-y-1">
+                                <Label htmlFor={`all-requests-end-${req.id}`}>Adjusted end date</Label>
+                                <Input id={`all-requests-end-${req.id}`} type="date" value={officeAdjEnd[req.id] || ""} onChange={(event) => setOfficeAdjEnd((current) => ({ ...current, [req.id]: event.target.value }))} />
+                              </div>
+                              <div className="space-y-1 sm:col-span-2">
+                                <Label htmlFor={`all-requests-reference-${req.id}`}>Official Regional HR reference</Label>
+                                <Input id={`all-requests-reference-${req.id}`} value={officeRefNumber[req.id] || ""} onChange={(event) => setOfficeRefNumber((current) => ({ ...current, [req.id]: event.target.value }))} placeholder="Enter the official memo reference" />
+                              </div>
+                              <div className="space-y-1 sm:col-span-2">
+                                <Label htmlFor={`all-requests-adjustment-reason-${req.id}`}>Reason for adjustment <span className="text-red-600">*</span></Label>
+                                <Textarea id={`all-requests-adjustment-reason-${req.id}`} rows={2} value={officeReason[req.id] || ""} onChange={(event) => setOfficeReason((current) => ({ ...current, [req.id]: event.target.value }))} placeholder="Explain the date or reference update" />
+                              </div>
+                            </div>
+                            <div className="flex flex-wrap gap-2">
+                              <Button size="sm" disabled={officeSubmitting === req.id} onClick={() => saveAndForwardRegionalAnnualFromAllRequests(String(req.id))}>
+                                {officeSubmitting === req.id ? "Saving…" : isForwardedToRegionalManager ? "Save dates & reference" : "Save & forward to Regional Manager"}
+                              </Button>
+                              <Button size="sm" variant="outline" disabled={officeSubmitting === req.id} onClick={() => setRegionalForwardedEditingId(null)}>Cancel</Button>
+                            </div>
+                          </div>
+                        )}
                         <div className="flex flex-wrap gap-x-6 gap-y-1 mt-2">
                           <p className="text-xs text-slate-400">
                             <span className="font-medium text-slate-500">Submitted:</span>{" "}
@@ -6660,7 +6819,8 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                         </div>
                       </CardContent>
                     </Card>
-                  ))}
+                    )
+                  })}
                 </div>
               )}
               {allRequestsFiltered.length > 0 && allRequestsTotalPages > 1 && (

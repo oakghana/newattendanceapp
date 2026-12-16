@@ -122,6 +122,13 @@ export async function POST(request: NextRequest) {
     if (isRegionalForward && (!adjusted_preferred_start_date || !adjusted_preferred_end_date)) {
       return NextResponse.json({ error: "Adjusted start date and end date are required before forwarding to the Regional Manager." }, { status: 400 })
     }
+    if (isRegionalForward) {
+      const startDate = String(adjusted_preferred_start_date || "")
+      const endDate = String(adjusted_preferred_end_date || "")
+      if (!isValidIsoDate(startDate) || !isValidIsoDate(endDate) || endDate < startDate) {
+        return NextResponse.json({ error: "Enter valid adjusted start and end dates before forwarding to the Regional Manager." }, { status: 400 })
+      }
+    }
 
     const suppliedMemoReference = String(memo_reference || "").trim()
 
@@ -187,7 +194,7 @@ export async function POST(request: NextRequest) {
     const currentStatus = String((workflowRequest as any).status || "")
     const reviewerStageAlreadyActioned = !isRegionalForward && hasReviewerActedOnLeaveStage((workflowRequest as any).hod_decision)
     const stillActionableForThisStage = isRegionalForward
-      ? ["pending_regional_hr_office_review", "pending_regional_hr_review"].includes(currentStatus)
+      ? ["pending_regional_hr_office_review", "pending_regional_hr_review", "regional_changes_requested"].includes(currentStatus)
         || (isRegionalRequest && ["pending_hod_review", "pending_hod", "submitted", "pending_review"].includes(currentStatus))
       : isRegionalManagerApproval
         ? currentStatus === "pending_regional_manager_approval"
