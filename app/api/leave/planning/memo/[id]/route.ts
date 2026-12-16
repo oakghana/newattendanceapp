@@ -654,7 +654,7 @@ export async function GET(
       signerToUse = memoBodyApprover
     }
     
-    let hrApproverId = signerToUse?.id || ""
+    const hrApproverId = signerToUse?.id || ""
     let hrApproverProfile: any = null
     let hrSignatureData: any = null
     
@@ -799,6 +799,8 @@ export async function GET(
     const looksLikeInterimWorkflowMemo = /leave request received|workflow review|current stage\s*:/i.test(`${rawDraftSubject}\n${rawDraftBody}`)
     const safeDraftSubject = looksLikeInterimWorkflowMemo ? "" : rawDraftSubject
     const safeDraftBody = looksLikeInterimWorkflowMemo ? "" : rawDraftBody
+    const regionalManagerMemoDraft = ["regional_manager", "regional_manager_officer"].includes(normalizeRole(lr.memo_draft_last_edited_role))
+    const usableDraftBody = leaveTypeKey === "annual" && !regionalManagerMemoDraft ? "" : safeDraftBody
 
     // Subject (use memo_draft_subject override if present, else per-type heading)
     const memoYear = leaveTypeKey === "annual" ? String(new Date().getFullYear() + 1) : String(lr.leave_year_period || "").split("/")[0]
@@ -813,7 +815,7 @@ export async function GET(
       submitted_date: fmtFormalDate(lr.submitted_at || lr.created_at),
       return_to_work_date: fmtFormalDateWithWeekday(returnDateIso),
     }
-    const renderedDraftBody = renderMemoTemplate(safeDraftBody, templateData)
+    const renderedDraftBody = renderMemoTemplate(usableDraftBody, templateData)
     const draftBody = leaveTypeKey === "annual"
       ? syncAnnualMemoDraftDates(renderedDraftBody, templateData)
       : renderedDraftBody

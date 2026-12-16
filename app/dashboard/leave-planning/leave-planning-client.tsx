@@ -85,6 +85,7 @@ import {
   Info,
   FileText,
   Save,
+  Loader2,
 } from "lucide-react"
 
 const ANNUAL_START_MONTH_OPTIONS = [
@@ -3099,6 +3100,10 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
     const effectiveDays = Number(request.adjusted_days ?? request.requested_days ?? 0)
     const template = buildMemoTemplate({
       ...request,
+      staff_name: fmtName(request.user),
+      employee_id: request.user?.employee_id || "",
+      department_name: request.user?.departments?.name || "",
+      rank: request.user?.position || "",
       adjusted_start_date: effectiveStart,
       adjusted_end_date: effectiveEnd,
       adjusted_days: effectiveDays,
@@ -4571,6 +4576,135 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
               </Card>
             )}
             </>}
+            <Dialog
+              open={Boolean(regionalManagerMemoReview)}
+              onOpenChange={(open) => {
+                if (!open && !regionalManagerMemoSaving) setRegionalManagerMemoReview(null)
+              }}
+            >
+              <DialogContent className="flex max-h-[94vh] w-[96vw] max-w-7xl flex-col overflow-hidden p-0">
+                <DialogHeader className="shrink-0 border-b border-border px-5 py-4">
+                  <DialogTitle className="flex items-center gap-2">
+                    <FileText className="h-5 w-5 text-primary" /> Regional annual leave memo
+                  </DialogTitle>
+                  <DialogDescription>
+                    Preview and edit the manager memo, then save its draft before signing. Saving does not approve the leave.
+                  </DialogDescription>
+                </DialogHeader>
+                {regionalManagerMemoReview?.leave_plan_request && (() => {
+                  const memoRequest = regionalManagerMemoReview.leave_plan_request
+                  const startDate = String(memoRequest.adjusted_start_date || memoRequest.preferred_start_date || "")
+                  const endDate = String(memoRequest.adjusted_end_date || memoRequest.preferred_end_date || "")
+                  const approvedDays = Number(memoRequest.adjusted_days ?? memoRequest.requested_days ?? 0)
+                  const entitledDays = Number(memoRequest.entitlement_days ?? memoRequest.annual_leave_days ?? approvedDays)
+                  const reference = getSavedRegionalReference(memoRequest)
+                  const approvalOpensOn = getRegionalManagerApprovalOpensOn(memoRequest)
+                  const approvalWindowOpen = isRegionalManagerApprovalWindowOpen(memoRequest)
+                  const ccList = buildLeaveMemoCc(regionalManagerMemoCc).split(/\r?\n/).filter(Boolean)
+                  const resumeDate = nextBusinessDateIso(endDate)
+                  return (
+                    <div className="grid min-h-0 flex-1 gap-4 overflow-y-auto p-4 lg:grid-cols-2">
+                      <div className="min-h-0 overflow-y-auto rounded-xl border border-border bg-muted/40 p-3 sm:p-5">
+                        <article className="mx-auto max-w-2xl space-y-4 border border-border bg-background p-6 shadow-sm sm:p-8">
+                          <header className="border-b border-border pb-4 text-center font-serif">
+                            <p className="text-base font-bold tracking-wide text-primary">QUALITY CONTROL COMPANY LTD.</p>
+                            <p className="text-sm font-semibold text-primary">(COCOBOD)</p>
+                            <p className="mt-1 text-xs text-muted-foreground">P.O. Box M54 · Accra, Ghana</p>
+                          </header>
+                          <div className="flex justify-between gap-4 text-xs">
+                            <div>
+                              <p><strong>Our Ref No:</strong> {reference}</p>
+                              <p><strong>Your Ref No:</strong> —</p>
+                            </div>
+                            <p className="text-right">Date: {fmtFormalDate(new Date().toISOString())}</p>
+                          </div>
+                          <div className="space-y-1 text-sm">
+                            <p className="font-bold uppercase">{fmtName(memoRequest.user)} · {memoRequest.user?.employee_id || "No employee ID"}</p>
+                            <p className="uppercase text-muted-foreground">{memoRequest.user?.position || ""}</p>
+                            <p className="uppercase text-muted-foreground">{memoRequest.user?.departments?.name || ""}</p>
+                          </div>
+                          <h2 className="border-y border-border py-3 text-center text-sm font-bold uppercase underline">
+                            {regionalManagerMemoSubject || "APPLICATION FOR ANNUAL LEAVE"}
+                          </h2>
+                          <div className="min-h-28 whitespace-pre-wrap text-sm leading-6 text-foreground">
+                            {regionalManagerMemoBody || "The memo body is empty. Add leave details in the editor before saving."}
+                          </div>
+                          <div className="overflow-x-auto rounded border border-border">
+                            <table className="w-full border-collapse text-xs">
+                              <caption className="sr-only">Final annual leave dates and days</caption>
+                              <thead className="bg-muted/60">
+                                <tr>
+                                  <th scope="col" className="border border-border px-2 py-2 text-left">Entitled</th>
+                                  <th scope="col" className="border border-border px-2 py-2 text-left">Granted</th>
+                                  <th scope="col" className="border border-border px-2 py-2 text-left">From</th>
+                                  <th scope="col" className="border border-border px-2 py-2 text-left">To</th>
+                                  <th scope="col" className="border border-border px-2 py-2 text-left">Remarks</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                <tr>
+                                  <td className="border border-border px-2 py-2">{entitledDays} day(s)</td>
+                                  <td className="border border-border px-2 py-2 font-semibold">{approvedDays} day(s)</td>
+                                  <td className="border border-border px-2 py-2">{fmtFormalDate(startDate)}</td>
+                                  <td className="border border-border px-2 py-2">{fmtFormalDate(endDate)}</td>
+                                  <td className="border border-border px-2 py-2">{memoRequest.adjustment_reason || "—"}</td>
+                                </tr>
+                              </tbody>
+                            </table>
+                          </div>
+                          {resumeDate && <p className="text-sm">Expected return to work: <strong>{fmtFormalDateWithWeekday(resumeDate)}</strong></p>}
+                          <div className="border-t border-border pt-5 font-serif text-sm">
+                            <p className="font-semibold">Regional Manager signature</p>
+                            <p className="text-xs italic text-muted-foreground">Signature is applied after approval.</p>
+                          </div>
+                          <div className="border-t border-border pt-3 text-xs">
+                            <p className="font-bold">cc:</p>
+                            {ccList.map((recipient) => <p key={recipient}>{recipient}</p>)}
+                          </div>
+                        </article>
+                      </div>
+                      <div className="min-h-0 overflow-y-auto space-y-3">
+                        {!approvalWindowOpen && (
+                          <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+                            You can prepare and save this memo now. Approval actions unlock {approvalOpensOn ? `on ${fmtDate(approvalOpensOn)}` : "within two months of the leave start date"}.
+                          </div>
+                        )}
+                        <TrackedMemoEditor
+                          title="Annual leave memo draft"
+                          originalLabel={memoRequest.memo_draft_body ? "Previously saved manager draft" : "Generated leave memo"}
+                          currentLabel="Regional Manager draft"
+                          originalSubject={regionalManagerMemoBase.subject}
+                          originalBody={regionalManagerMemoBase.body}
+                          originalCc={regionalManagerMemoBase.cc}
+                          subject={regionalManagerMemoSubject}
+                          body={regionalManagerMemoBody}
+                          cc={regionalManagerMemoCc}
+                          onSubjectChange={setRegionalManagerMemoSubject}
+                          onBodyChange={setRegionalManagerMemoBody}
+                          onCcChange={setRegionalManagerMemoCc}
+                          showCc
+                          fixedCcRecipients={MANDATORY_LEAVE_MEMO_CC}
+                          bodyRows={18}
+                          bodyPlaceholder="Review and edit the memo wording before approval. Leave dates and days remain grounded in the request and official table."
+                        />
+                      </div>
+                    </div>
+                  )
+                })()}
+                <DialogFooter className="shrink-0 border-t border-border px-5 py-3">
+                  <div className="flex w-full flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs text-muted-foreground">Save Draft stores the memo only; approval and signing remain separate actions on the request.</p>
+                    <div className="flex gap-2">
+                      <Button type="button" variant="outline" disabled={regionalManagerMemoSaving} onClick={() => setRegionalManagerMemoReview(null)}>Close</Button>
+                      <Button type="button" disabled={regionalManagerMemoSaving || !regionalManagerMemoSubject.trim() || !regionalManagerMemoBody.trim()} onClick={() => void saveRegionalManagerMemoDraft()}>
+                        {regionalManagerMemoSaving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}
+                        {regionalManagerMemoSaving ? "Saving draft…" : "Save Draft"}
+                      </Button>
+                    </div>
+                  </div>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
           </div>}
 
           {/* HR Executive HOD Review ─────────────────────────���────────── */}
