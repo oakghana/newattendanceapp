@@ -37,6 +37,31 @@ describe("leave memo availability", () => {
     expect(result.reason).toContain("HR Records")
   })
 
+  it("requires a saved Regional HR reference for regional annual leave memos", () => {
+    const missing = getLeaveMemoAccess({
+      ...memo,
+      status: "approved",
+      staffCategory: "Junior",
+      workflowRoute: "regional",
+      leaveType: "annual",
+      memoReference: "Not recorded",
+      memoReferenceLocked: false,
+    }, now)
+    expect(missing.canDownload).toBe(false)
+    expect(missing.reason).toContain("Regional HR")
+
+    const saved = getLeaveMemoAccess({
+      ...memo,
+      status: "approved",
+      staffCategory: "Junior",
+      workflowRoute: "regional",
+      leaveType: "annual",
+      memoReference: "REG-2027-008",
+      memoReferenceLocked: false,
+    }, now)
+    expect(saved.canDownload).toBe(true)
+  })
+
   it("does not require the non-regional HR Records reference lock for regional memos", () => {
     const result = getLeaveMemoAccess({
       ...memo,

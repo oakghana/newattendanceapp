@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 import {
   getSavedRegionalReference,
   isRegionalAnnualApprovedReview,
+  isRegionalAnnualMissingReferenceReview,
   isRegionalAnnualReadyForApproval,
   isRegionalManagerApprovalStageOpen,
   isRegionalManagerForwardedRequest,
@@ -13,6 +14,7 @@ describe("regional annual leave queue stages", () => {
     expect(getSavedRegionalReference({ reference_number: "REG-2027-006" })).toBe("REG-2027-006")
     expect(getSavedRegionalReference({ memo_reference: "  " })).toBe("")
     expect(getSavedRegionalReference({ memo_reference: "Not Recorded" })).toBe("")
+    expect(getSavedRegionalReference({ memo_reference: "N/A", reference_number: "REG-2027-007" })).toBe("REG-2027-007")
     expect(getSavedRegionalReference({ reference_number: "N/A" })).toBe("")
   })
   it("recognizes forwarded annual requests as ready for the assigned manager", () => {
@@ -23,6 +25,7 @@ describe("regional annual leave queue stages", () => {
         workflow_route: "regional",
         status: "pending_regional_manager_approval",
         workflow_stage: "pending_regional_manager_approval",
+        memo_reference: "REG-2027-005",
       },
     }
 
@@ -42,6 +45,7 @@ describe("regional annual leave queue stages", () => {
       workflow_route: "regional",
       status: "pending_regional_manager_approval",
       workflow_stage: "regional_hr_review",
+      memo_reference: "REG-2027-006",
     }
 
     expect(isRegionalManagerForwardedRequest(request)).toBe(true)
@@ -54,10 +58,24 @@ describe("regional annual leave queue stages", () => {
       workflow_route: "regional",
       status: "pending_regional_hr_review",
       workflow_stage: "pending_regional_manager_approval",
+      memo_reference: "REG-2027-007",
     }
 
     expect(isRegionalManagerForwardedRequest(request)).toBe(true)
     expect(isRegionalAnnualReadyForApproval(request)).toBe(true)
+  })
+
+  it("routes forwarded annual requests without a saved reference to the missing-reference tab", () => {
+    const request = {
+      leave_type_key: "annual",
+      workflow_route: "regional",
+      status: "pending_regional_manager_approval",
+      workflow_stage: "pending_regional_manager_approval",
+      memo_reference: "N/A",
+    }
+
+    expect(isRegionalAnnualMissingReferenceReview(request)).toBe(true)
+    expect(isRegionalAnnualReadyForApproval(request)).toBe(false)
   })
 
   it("does not list HR-stage requests as forwarded or ready", () => {

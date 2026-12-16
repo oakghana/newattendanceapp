@@ -60,12 +60,19 @@ export function getLeaveMemoAccess(
   }
 
   const isRegionalWorkflow = ["regional", "regional_hr"].includes(String(input.workflowRoute || "").toLowerCase())
-  if (!isRegionalWorkflow && (!String(input.memoReference || "").trim() || input.memoReferenceLocked !== true)) {
+  const leaveType = String(input.leaveType || "").trim().toLowerCase().replace(/_/g, " ")
+  const memoReference = String(input.memoReference || "").trim()
+  const hasMemoReference = Boolean(memoReference) && !/^(?:n\/?a|not[\s-]?recorded|none|pending|awaiting(?:\s+.*)?|[-–—]+)$/i.test(memoReference)
+  const isAnnualLeave = ANNUAL_LEAVE_TYPES.has(leaveType)
+
+  if (isRegionalWorkflow && isAnnualLeave && !hasMemoReference) {
+    return { canDownload: false, reason: "Regional HR must save the official reference before the annual leave memo is available.", daysUntilStart: null }
+  }
+  if (!isRegionalWorkflow && (!hasMemoReference || input.memoReferenceLocked !== true)) {
     return { canDownload: false, reason: "HR Records must enter and lock the official memo reference first.", daysUntilStart: null }
   }
 
-  const leaveType = String(input.leaveType || "").trim().toLowerCase().replace(/_/g, " ")
-  if (!ANNUAL_LEAVE_TYPES.has(leaveType)) {
+  if (!isAnnualLeave) {
     return { canDownload: true, reason: null, daysUntilStart: null }
   }
 

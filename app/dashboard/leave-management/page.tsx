@@ -266,7 +266,7 @@ export default async function LeaveManagementPage() {
       if (regionalStaffIds.length > 0) {
         const { data: regionalRequests } = await admin
           .from("leave_plan_requests")
-          .select("id, user_id, preferred_start_date, preferred_end_date, reason, leave_type_key, status, hod_decision, workflow_route, workflow_stage, created_at, memo_token, memo_reference, user_profiles:user_id(first_name, last_name, employee_id, assigned_location_id, region_id)")
+          .select("id, user_id, preferred_start_date, preferred_end_date, adjusted_start_date, adjusted_end_date, adjusted_days, reason, leave_type_key, status, hod_decision, workflow_route, workflow_stage, created_at, memo_token, memo_reference, reference_number, user_profiles:user_id(first_name, last_name, employee_id, assigned_location_id, region_id)")
           .in("user_id", regionalStaffIds)
           .eq("workflow_route", "regional")
           .in("status", isRegionalManager ? ["pending_regional_manager_approval", "approved", "regional_manager_approved"] : ["pending_regional_hr_office_review", "pending_regional_hr_review", "regional_hr_office_review", "pending_regional_manager_approval"])
@@ -303,14 +303,21 @@ export default async function LeaveManagementPage() {
           leave_requests: {
             id: request.id,
             user_id: request.user_id,
-            start_date: request.preferred_start_date,
-            end_date: request.preferred_end_date,
+            start_date: request.adjusted_start_date || request.preferred_start_date,
+            end_date: request.adjusted_end_date || request.preferred_end_date,
+            adjusted_start_date: request.adjusted_start_date || null,
+            adjusted_end_date: request.adjusted_end_date || null,
+            adjusted_days: request.adjusted_days ?? null,
             reason: request.reason || "",
             leave_type: request.leave_type_key || "",
+            leave_type_key: request.leave_type_key || "",
             status: request.status,
+            workflow_route: request.workflow_route,
+            workflow_stage: request.workflow_stage,
             created_at: request.created_at,
             memo_token: request.memo_token || null,
             memo_reference: request.memo_reference || null,
+            reference_number: request.reference_number || null,
             user_name: `${request.user_profiles?.first_name || ""} ${request.user_profiles?.last_name || ""}`.trim(),
           },
         }))
@@ -341,11 +348,15 @@ export default async function LeaveManagementPage() {
       status: request.status,
       workflow_route: request.workflow_route,
       workflow_stage: request.workflow_stage,
+      leave_type_key: request.leave_type_key,
       created_at: request.created_at,
       adjusted_start_date: request.adjusted_start_date,
       adjusted_end_date: request.adjusted_end_date,
+      adjusted_days: request.adjusted_days,
       hod_decision: request.hod_decision,
       memo_token: request.memo_token || null,
+      memo_reference: request.memo_reference || null,
+      reference_number: request.reference_number || null,
       user_name: `${request.user_profiles?.first_name || profile.first_name || ""} ${request.user_profiles?.last_name || profile.last_name || ""}`.trim() || user.email || "Staff member",
       department: (profileWithDepartment.departments as any)?.name || "",
       location: userLocationName || "",

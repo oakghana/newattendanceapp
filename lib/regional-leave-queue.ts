@@ -16,9 +16,10 @@ function normalizeStatus(value: unknown): string {
 
 export function getSavedRegionalReference(row: any): string {
   const request = requestFromReview(row)
-  const reference = String(request?.memo_reference || request?.reference_number || "").trim()
-  if (!reference || /^(?:n\/?a|not[\s-]?recorded|none|pending|awaiting(?:\s+.*)?|[-–—]+)$/i.test(reference)) return ""
-  return reference
+  const placeholders = /^(?:n\/?a|not[\s-]?recorded|none|pending|awaiting(?:\s+.*)?|[-–—]+)$/i
+  return [request?.memo_reference, request?.reference_number]
+    .map((value) => String(value || "").trim())
+    .find((value) => Boolean(value) && !placeholders.test(value)) || ""
 }
 
 function requestFromReview(row: any): any {
@@ -44,13 +45,23 @@ export function isRegionalManagerApprovalStageOpen(row: any): boolean {
     && !ACTIONED_DECISIONS.has(decision)
 }
 
-export function isRegionalAnnualReadyForApproval(row: any): boolean {
+export function isRegionalAnnualManagerStageReview(row: any): boolean {
   const request = requestFromReview(row)
   const leaveType = String(request?.leave_type_key || "").toLowerCase()
+  return String(request?.workflow_route || "").toLowerCase() === "regional"
+    && ANNUAL_LEAVE_TYPES.has(leaveType)
+    && isRegionalManagerApprovalStageOpen(request)
+}
+
+export function isRegionalAnnualMissingReferenceReview(row: any): boolean {
+  return isRegionalAnnualManagerStageReview(row) && !getSavedRegionalReference(row)
+}
+
+export function isRegionalAnnualReadyForApproval(row: any): boolean {
   const reviewerDecision = normalizeStatus(row?.decision)
 
-  return ANNUAL_LEAVE_TYPES.has(leaveType)
-    && isRegionalManagerApprovalStageOpen(request)
+  return isRegionalAnnualManagerStageReview(row)
+    && Boolean(getSavedRegionalReference(row))
     && (!reviewerDecision || reviewerDecision === "pending")
 }
 
