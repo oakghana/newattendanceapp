@@ -139,8 +139,7 @@ export async function PATCH(request: NextRequest) {
         data: { leave_plan_request_id: requestId, adjusted_start_date: start, adjusted_end_date: end },
         is_read: false,
       })
-      .then(() => {})
-      .catch(() => {})
+      .then(() => {}, () => {})
 
     return NextResponse.json({ success: true, adjusted_days: days, start_date: start, end_date: end })
   } catch (error: any) {

@@ -1398,7 +1398,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
   const [hodMemoReference, setHodMemoReference] = useState<Record<string, string>>({})
   const [hodSubmitting, setHodSubmitting] = useState<string | null>(null)
 
-  // ── HR Leave Office ─────────────────────────���──────────────����────────
+  // ── HR Leave Office ──────────────��──────────���──────────────����────────
   const [officeExpanded, setOfficeExpanded] = useState<string | null>(null)
   const [officeAdjStart, setOfficeAdjStart] = useState<Record<string, string>>({})
   const [officeAdjEnd, setOfficeAdjEnd] = useState<Record<string, string>>({})
@@ -3718,6 +3718,43 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                       <p className="text-sm text-emerald-900/80">Review approved annual leave by start month. Disapproving reopens the manager approval stage and disables the existing leave memo until approval is restored.</p>
                     </CardHeader>
                     <CardContent className="space-y-3">
+                      <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-white p-3">
+                        <Select value={regionalManagerAnnualMonthFilter} onValueChange={(value) => { setRegionalManagerAnnualMonthFilter(value); setRegionalManagerApprovedPage(1) }}>
+                          <SelectTrigger aria-label="Filter approved annual leave by start month" className="h-8 w-44"><SelectValue placeholder="All annual months" /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="all">All annual months</SelectItem>
+                            {ANNUAL_START_MONTH_OPTIONS.map((month) => <SelectItem key={month.value} value={month.value}>{month.label}</SelectItem>)}
+                          </SelectContent>
+                        </Select>
+                        <Select value={hodLocationFilter} onValueChange={(value) => { setHodLocationFilter(value); setRegionalManagerApprovedPage(1) }}>
+                          <SelectTrigger aria-label="Filter approved annual leave by location" className="h-8 w-44"><SelectValue placeholder="All locations" /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="all">All locations</SelectItem>
+                            {allLeaveLocations.map((location) => <SelectItem key={location} value={location}>{location}</SelectItem>)}
+                          </SelectContent>
+                        </Select>
+                        <Select value={hodDeptFilter} onValueChange={(value) => { setHodDeptFilter(value); setRegionalManagerApprovedPage(1) }}>
+                          <SelectTrigger aria-label="Filter approved annual leave by department" className="h-8 w-44"><SelectValue placeholder="All departments" /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="all">All departments</SelectItem>
+                            {allLeaveDepts.map((department) => <SelectItem key={department} value={department}>{department}</SelectItem>)}
+                          </SelectContent>
+                        </Select>
+                        <Input
+                          aria-label="Search approved annual leave requests"
+                          value={regionalManagerAnnualSearch}
+                          onChange={(event) => { setRegionalManagerAnnualSearch(event.target.value); setRegionalManagerApprovedPage(1) }}
+                          placeholder="Search staff or employee ID"
+                          className="h-8 w-52"
+                        />
+                        <Button size="sm" variant="outline" onClick={() => downloadLeaveRequestsExcel(
+                          regionalManagerApprovedReviewsFiltered,
+                          `regional-manager-annual-approved-${new Date().toISOString().slice(0, 10)}.xlsx`,
+                          "Approved Regional Annual Leave",
+                        )}>
+                          <Download className="mr-1 h-3 w-3" /> Export ({regionalManagerApprovedReviewsFiltered.length})
+                        </Button>
+                      </div>
                       {visibleRegionalManagerApprovedReviews.length === 0 ? (
                         <div className="rounded-lg border border-dashed border-emerald-200 bg-white p-8 text-center text-sm text-muted-foreground">
                           No approved annual leave matches these filters.
@@ -3828,7 +3865,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                       {allLeaveDepts.map((dept) => <SelectItem key={dept} value={dept}>{dept}</SelectItem>)}
                     </SelectContent>
                   </Select>
-                  {isRegionalManager && (hodReviewView === "ready" || hodReviewView === "approved") && (
+                  {isRegionalManager && hodReviewView === "ready" && (
                     <>
                       <div className="flex flex-col gap-1">
                         <Label htmlFor="regional-manager-annual-month" className="sr-only">Annual leave start month</Label>
@@ -3841,7 +3878,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                         </Select>
                       </div>
                       <Input
-                      aria-label={hodReviewView === "approved" ? "Search approved annual leave requests" : "Search ready annual leave requests"}
+                      aria-label="Search ready annual leave requests"
                       value={regionalManagerAnnualSearch}
                         onChange={(event) => { setRegionalManagerAnnualSearch(event.target.value); setRegionalManagerReadyPage(1); setRegionalManagerApprovedPage(1) }}
                         placeholder="Search staff or employee ID"
@@ -3854,8 +3891,8 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                     variant="outline"
                     onClick={() => downloadLeaveRequestsExcel(
                       activeHodReviewExportRows,
-                      `${isRegionalManager && hodReviewView === "ready" ? "regional-manager-annual-ready" : isRegionalManager && hodReviewView === "approved" ? "regional-manager-annual-approved" : normalizedRole === "regional_manager" ? "regional-manager-reviews" : "hod-reviews"}-${new Date().toISOString().slice(0, 10)}.xlsx`,
-                      isRegionalManager && hodReviewView === "ready" ? "Regional Annual Leave Ready for Approval" : isRegionalManager && hodReviewView === "approved" ? "Approved Regional Annual Leave" : isRegionalManager ? "Regional Manager Reviews" : "HOD Reviews",
+                      `${isRegionalManager && hodReviewView === "ready" ? "regional-manager-annual-ready" : normalizedRole === "regional_manager" ? "regional-manager-reviews" : "hod-reviews"}-${new Date().toISOString().slice(0, 10)}.xlsx`,
+                      isRegionalManager && hodReviewView === "ready" ? "Regional Annual Leave Ready for Approval" : isRegionalManager ? "Regional Manager Reviews" : "HOD Reviews",
                     )}
                   >
                     <Download className="w-3 h-3 mr-1" /> Export Excel ({activeHodReviewExportRows.length})
