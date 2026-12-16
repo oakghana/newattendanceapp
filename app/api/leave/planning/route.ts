@@ -1007,6 +1007,7 @@ export async function GET(request: NextRequest) {
             )
           `)
                 .eq("workflow_route", "regional")
+                .or("is_archived.is.null,is_archived.eq.false")
                 .in("user_id", ids)
                 .order("created_at", { ascending: true })
                 .order("id", { ascending: true })
