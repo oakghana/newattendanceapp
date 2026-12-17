@@ -7716,7 +7716,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                               <Textarea id={`all-requests-correct-reference-reason-${req.id}`} value={regionalReferenceReason} onChange={(event) => setRegionalReferenceReason(event.target.value)} maxLength={1000} rows={2} placeholder="Explain why this reference is being corrected" />
                             </div>
                             <div className="flex flex-wrap gap-2">
-                              <Button size="sm" disabled={officeSubmitting === req.id || !getSavedRegionalReference({ memo_reference: regionalReferenceValue }) || regionalReferenceReason.trim().length < 5} onClick={() => void saveRegionalReferenceCorrection(String(req.id))}>
+                              <Button size="sm" disabled={officeSubmitting === req.id || !getSavedRegionalReference({ memo_reference: regionalReferenceValue }) || regionalReferenceReason.trim().length < 5} onClick={() => void saveForwardedRegionalReference(String(req.id))}>
                                 {officeSubmitting === req.id ? "Saving…" : "Save reference correction"}
                               </Button>
                               <Button size="sm" variant="outline" disabled={officeSubmitting === req.id} onClick={() => setRegionalReferenceEditingId(null)}>Cancel</Button>
