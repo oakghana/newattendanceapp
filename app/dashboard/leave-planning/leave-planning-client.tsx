@@ -3542,6 +3542,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
 
   const saveForwardedRegionalReference = async (requestId: string) => {
     const request = regionalForwardedRequests.find((row: any) => String(row.id) === requestId)
+      || allRequestsSource.find((row: any) => String(row.id) === requestId)
     const memoReference = getSavedRegionalReference({ memo_reference: regionalReferenceValue })
     const reason = regionalReferenceReason.trim()
     if (!isRegionalHr || !request || !isRegionalManagerForwardedRequest(request) || isRegionalManagerApprovalFinalized(request)) {
@@ -7543,6 +7544,8 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                       && !isRegionalManagerApprovalFinalized(req)
                       && (isRegionalHrReviewStage || isForwardedToRegionalManager)
                     const isEditingRegionalAnnual = regionalForwardedEditingId === String(req.id)
+                    const canCorrectRegionalReference = isRegionalHr && isRegionalAnnual && isForwardedToRegionalManager && !isRegionalManagerApprovalFinalized(req)
+                    const isEditingRegionalReference = regionalReferenceEditingId === String(req.id)
                     const finalizedRequest = ["approved", "hr_approved", "regional_manager_approved", "md_approved"].includes(requestStatus)
                       || Boolean(req.hr_approved_at || req.regional_manager_approved_at)
                     const canAdminRemoveRequest = isAdmin && !req.is_archived && !finalizedRequest
@@ -7589,6 +7592,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                                     setRegionalForwardedEditingId(null)
                                     return
                                   }
+                                  setRegionalReferenceEditingId(null)
                                   setRegionalForwardedEditingId(String(req.id))
                                   setOfficeAdjStart((current) => ({ ...current, [req.id]: String(req.adjusted_start_date || req.preferred_start_date || "") }))
                                   setOfficeAdjEnd((current) => ({ ...current, [req.id]: String(req.adjusted_end_date || req.preferred_end_date || "") }))
@@ -7598,6 +7602,27 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                               >
                                 <Pencil className="mr-1 h-3 w-3" />
                                 {isEditingRegionalAnnual ? "Cancel edit" : isForwardedToRegionalManager ? "Edit before approval" : "Edit & prepare for manager"}
+                              </Button>
+                            )}
+                            {canCorrectRegionalReference && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                aria-expanded={isEditingRegionalReference}
+                                disabled={officeSubmitting === req.id}
+                                onClick={() => {
+                                  if (isEditingRegionalReference) {
+                                    setRegionalReferenceEditingId(null)
+                                    return
+                                  }
+                                  setRegionalForwardedEditingId(null)
+                                  setRegionalReferenceEditingId(String(req.id))
+                                  setRegionalReferenceValue(getSavedRegionalReference(req))
+                                  setRegionalReferenceReason("")
+                                }}
+                              >
+                                <Pencil className="mr-1 h-3 w-3" />
+                                {isEditingRegionalReference ? "Cancel correction" : "Correct reference"}
                               </Button>
                             )}
                             {String(req?.status || "") === "hr_approved" && req?.memo_token && (
@@ -7676,6 +7701,25 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                                 {officeSubmitting === req.id ? "Saving…" : isForwardedToRegionalManager ? "Save dates & reference" : "Save & forward to Regional Manager"}
                               </Button>
                               <Button size="sm" variant="outline" disabled={officeSubmitting === req.id} onClick={() => setRegionalForwardedEditingId(null)}>Cancel</Button>
+                            </div>
+                          </div>
+                        )}
+                        {canCorrectRegionalReference && isEditingRegionalReference && (
+                          <div className="mt-3 grid gap-3 rounded-lg border border-amber-200 bg-amber-50/50 p-4">
+                            <p className="text-xs text-amber-950">This updates the shared Regional HR reference without changing the approved dates. The correction is recorded and the manager and staff member are notified.</p>
+                            <div className="space-y-1">
+                              <Label htmlFor={`all-requests-correct-reference-${req.id}`}>Official Regional HR reference</Label>
+                              <Input id={`all-requests-correct-reference-${req.id}`} value={regionalReferenceValue} onChange={(event) => setRegionalReferenceValue(event.target.value)} maxLength={200} placeholder="Enter the corrected memo reference" />
+                            </div>
+                            <div className="space-y-1">
+                              <Label htmlFor={`all-requests-correct-reference-reason-${req.id}`}>Correction reason <span className="text-red-600">*</span></Label>
+                              <Textarea id={`all-requests-correct-reference-reason-${req.id}`} value={regionalReferenceReason} onChange={(event) => setRegionalReferenceReason(event.target.value)} maxLength={1000} rows={2} placeholder="Explain why this reference is being corrected" />
+                            </div>
+                            <div className="flex flex-wrap gap-2">
+                              <Button size="sm" disabled={officeSubmitting === req.id || !getSavedRegionalReference({ memo_reference: regionalReferenceValue }) || regionalReferenceReason.trim().length < 5} onClick={() => void saveForwardedRegionalReference(String(req.id))}>
+                                {officeSubmitting === req.id ? "Saving…" : "Save reference correction"}
+                              </Button>
+                              <Button size="sm" variant="outline" disabled={officeSubmitting === req.id} onClick={() => setRegionalReferenceEditingId(null)}>Cancel</Button>
                             </div>
                           </div>
                         )}

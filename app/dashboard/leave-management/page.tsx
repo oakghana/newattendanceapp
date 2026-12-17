@@ -76,6 +76,7 @@ export default async function LeaveManagementPage() {
         .from("leave_plan_requests")
         .select("id, user_id, preferred_start_date, preferred_end_date, reason, leave_type_key, status, workflow_route, workflow_stage, created_at, adjusted_start_date, adjusted_end_date, hod_decision, memo_token, memo_reference, user_profiles:user_id(first_name, last_name, position)")
         .eq("user_id", user.id)
+        .eq("is_archived", false)
         .order("created_at", { ascending: false })
         .limit(50),
       admin
@@ -113,6 +114,7 @@ export default async function LeaveManagementPage() {
         .from("leave_plan_requests")
         .select("id, user_id, leave_year_period, preferred_start_date, preferred_end_date, adjusted_start_date, adjusted_end_date, requested_days, adjusted_days, entitlement_days, adjustment_breakdown, reason, leave_type_key, status, hod_decision, workflow_route, workflow_stage, created_at, submitted_at, memo_token, memo_reference, memo_generated, hr_office_reviewer_name, hr_office_reviewed_at, hod_reviewer_name, hod_reviewed_at, regional_manager_name, regional_manager_approved_at, regional_manager_approval_note, is_archived, user_profiles:user_id(first_name, last_name, employee_id, assigned_location_id)")
         .in("status", ["pending_hod_review", "pending_hod", "pending_manager_review", "pending_regional_hr_review", "pending_regional_manager_approval", "pending_review", "submitted"])
+        .eq("is_archived", false)
         .order("created_at", { ascending: true })
         .limit(500)
 
@@ -182,6 +184,7 @@ export default async function LeaveManagementPage() {
         const baseHodQuery = (query: any) => query
           .or("workflow_route.is.null,workflow_route.eq.legacy")
           .in("status", ["pending_hod_review", "pending_hod", "pending", "submitted", "pending_review"])
+          .eq("is_archived", false)
           .or("hod_decision.is.null,hod_decision.eq.pending")
           .order("created_at", { ascending: true })
           .limit(100)
@@ -285,6 +288,7 @@ export default async function LeaveManagementPage() {
           .select("id, user_id, preferred_start_date, preferred_end_date, adjusted_start_date, adjusted_end_date, adjusted_days, reason, leave_type_key, status, hod_decision, workflow_route, workflow_stage, created_at, memo_token, memo_reference, user_profiles:user_id(first_name, last_name, employee_id, assigned_location_id, region_id)")
           .in("user_id", regionalStaffIds)
           .eq("workflow_route", "regional")
+          .eq("is_archived", false)
           .in("status", isRegionalManager ? ["pending_regional_manager_approval", "approved", "regional_manager_approved"] : ["pending_regional_hr_office_review", "pending_regional_hr_review", "regional_hr_office_review", "pending_regional_manager_approval"])
           .order("created_at", { ascending: false })
           .limit(100)

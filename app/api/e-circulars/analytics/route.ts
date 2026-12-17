@@ -45,7 +45,7 @@ export async function GET(request: Request) {
   }
   const [{ count: totalStaff }, { data: circulars }, checkedInIds, profiles, { data: locations }] = await Promise.all([
     admin.from("user_profiles").select("id", { count: "exact", head: true }),
-    admin.from("e_circulars").select("id,title,published_at").eq("is_published", true),
+    admin.from("e_circulars").select("id,title,published_at").eq("is_published", true).order("published_at", { ascending: false }),
     fetchTodayCheckInUserIds(),
     fetchProfiles(),
     locationIds.length ? admin.from("geofence_locations").select("id,name").in("id", locationIds) : Promise.resolve({ data: [] }),
@@ -65,7 +65,7 @@ export async function GET(request: Request) {
     const downloads = circularReads.reduce((sum: number, read: any) => sum + Number(read.download_count || 0), 0)
     const downloaders = new Set(circularReads.filter((read: any) => Number(read.download_count || 0) > 0).map((read: any) => read.user_id).filter(Boolean)).size
     return { title: circular.title, readers, readingRate: staffTotal ? Math.round((readers / staffTotal) * 100) : 0, downloads, downloaders, publishedAt: circular.published_at }
-  }).sort((a, b) => b.downloads - a.downloads || b.readers - a.readers)
+  }).sort((a, b) => String(b.publishedAt || "").localeCompare(String(a.publishedAt || "")) || b.downloads - a.downloads || b.readers - a.readers)
   const totalDownloads = reads.reduce((sum: number, read: any) => sum + Number(read.download_count || 0), 0)
   const uniqueDownloaders = new Set(reads.filter((read: any) => Number(read.download_count || 0) > 0).map((read: any) => read.user_id).filter(Boolean)).size
   return NextResponse.json({ reads: enrichedReads, summary: { totalReads: reads.length, uniqueReaders: userIds.length, totalStaff: staffTotal, readingRate: staffTotal ? Math.round((userIds.length / staffTotal) * 100) : 0, checkedInReadingRate: checkedInStaff ? Math.round((userIds.length / checkedInStaff) * 100) : 0, unreadReaders: Math.max(staffTotal - userIds.length, 0), checkedInStaff, averageOpens: userIds.length ? Math.round((reads.reduce((sum: number, read: any) => sum + Number(read.open_count || 1), 0) / userIds.length) * 10) / 10 : 0, totalDownloads, uniqueDownloaders, downloadRate: userIds.length ? Math.round((uniqueDownloaders / userIds.length) * 100) : 0, byLocation: countBy(enrichedReads.map((read: any) => read.location)), byRank: countBy(enrichedReads.map((read: any) => read.rank)), circularPerformance } })

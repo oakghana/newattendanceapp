@@ -168,6 +168,7 @@ export async function GET(request: NextRequest) {
          user_profiles!user_id (id, first_name, last_name, email, department_id)`,
         { count: "exact" }
       )
+      .eq("is_archived", false)
       .order("hr_approved_at", { ascending: false, nullsFirst: false })
       .order("created_at", { ascending: false })
 
