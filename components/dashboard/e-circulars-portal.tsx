@@ -40,6 +40,7 @@ export function ECircularsPortal() {
   const { toast } = useToast()
   const [items, setItems] = useState<Circular[]>([])
   const [readIds, setReadIds] = useState<Set<string>>(new Set())
+  const [readStateAvailable, setReadStateAvailable] = useState(true)
   const [period, setPeriod] = useState<Period>("month")
   const [page, setPage] = useState(1)
   const [canPublish, setCanPublish] = useState(false)
@@ -87,10 +88,16 @@ export function ECircularsPortal() {
     }
     const nextItems = data.circulars ?? []
     const nextReadIds = new Set<string>(data.readCircularIds ?? [])
+    const canCheckReadState = data.readStateAvailable !== false
     setItems(nextItems)
-    setReadIds(nextReadIds)
-    const unreadCount = nextItems.filter((item: Circular) => !nextReadIds.has(item.id)).length
-    if (unreadCount > 0) toast({ title: `${unreadCount} new circular${unreadCount === 1 ? "" : "s"}`, description: "New official communication is available for your attention." })
+    setReadStateAvailable(canCheckReadState)
+    if (canCheckReadState) setReadIds(nextReadIds)
+    if (!canCheckReadState) {
+      toast({ title: "Read history temporarily unavailable", description: "Circulars remain accessible, but read status could not be confirmed." , variant: "destructive" })
+    } else {
+      const unreadCount = nextItems.filter((item: Circular) => !nextReadIds.has(item.id)).length
+      if (unreadCount > 0) toast({ title: `${unreadCount} new circular${unreadCount === 1 ? "" : "s"}`, description: "New official communication is available for your attention." })
+    }
     setCanPublish(Boolean(data.canPublish))
     setCanManage(Boolean(data.canManage))
     setCanAnalytics(Boolean(data.canViewAnalytics))
@@ -231,14 +238,20 @@ export function ECircularsPortal() {
     toast({ title: "Circular deleted", description: "The circular has been removed from all dashboards." })
   }
 
-  const openCircular = (item: Circular) => {
-    setReadIds((current) => new Set(current).add(item.id))
+  const openCircular = async (item: Circular) => {
     setSelectedCircular(item)
-    void fetch("/api/e-circulars/read", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ circularId: item.id }),
-    }).catch((error) => console.error("[v0] Failed to record circular read", error))
+    try {
+      const response = await fetch("/api/e-circulars/read", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ circularId: item.id }),
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || "Read status could not be saved")
+      setReadIds((current) => new Set(current).add(item.id))
+    } catch {
+      toast({ title: "Read status could not be saved", description: "The circular is open, but it may be shown again until your read receipt is recorded.", variant: "destructive" })
+    }
   }
 
   const downloadCircular = async (item: Circular) => {
@@ -297,7 +310,7 @@ export function ECircularsPortal() {
             {canManage && <EcircularApprovalQueue items={pendingApprovals} busyId={reviewingId} onEdit={(item) => void editCircular(item)} onReview={(item, decision) => void reviewCircular(item, decision)} />}
             <div className="flex flex-col gap-4 rounded-2xl border border-slate-800 bg-slate-900/80 p-4 md:flex-row md:items-center md:justify-between"><div><h2 className="text-xl font-semibold">Circular archive</h2><p className="mt-1 text-sm text-slate-400">Browse notices by publication period.</p></div><div className="flex flex-wrap gap-2">{([['week','Weekly'],['month','Monthly'],['quarter','Quarterly'],['year','Yearly']] as [Period,string][]).map(([value,label]) => <Button key={value} size="sm" onClick={() => { setPeriod(value); setPage(1) }} className={period === value ? "bg-cyan-500 text-slate-950 hover:bg-cyan-400" : "bg-slate-800 text-slate-300 hover:bg-slate-700"}>{label}</Button>)}</div></div>
             <div className="flex items-center justify-between text-sm text-slate-400"><span>{items.length} published circulars</span><span>Page {page} of {pageCount}</span></div>
-            {visibleGroups.map(([label, group]) => <div key={label} className="space-y-3"><div className="flex items-center gap-3"><span className="h-px flex-1 bg-slate-800" /><h3 className="text-sm font-semibold uppercase tracking-[0.18em] text-cyan-400">{label}</h3><span className="h-px flex-1 bg-slate-800" /></div>{group.map((item) => { const isRead = readIds.has(item.id); return <Card key={item.id} className={`border-slate-800 bg-slate-900 text-slate-100 ${isRead ? "opacity-80" : "ring-1 ring-cyan-400/20"}`}><CardContent className="flex flex-col justify-between gap-5 p-5 md:flex-row"><div className="flex gap-4"><div className={`rounded-xl p-3 ${isRead ? "bg-emerald-400/10 text-emerald-400" : "bg-cyan-400/10 text-cyan-400"}`}>{isRead ? <CheckCheck /> : <FileText />}</div><div><div className="flex flex-wrap items-center gap-2"><h3 className="font-semibold">{item.title}</h3>{isRead && <span className="rounded-full bg-emerald-400/10 px-2 py-1 text-xs font-medium text-emerald-300">Read</span>}</div><div className="mt-3 flex gap-2 border-l-2 border-cyan-400/60 pl-3 text-sm leading-6 text-slate-300"><Quote className="mt-1 h-4 w-4 shrink-0 text-cyan-400" /><p>{previewText(item.commentary)}</p></div><p className="mt-3 text-xs text-slate-500">Published {new Date(item.published_at).toLocaleDateString()} · {qccWeekLabel(new Date(item.published_at))} · Source: Registry{canManage && <> · Uploaded by {item.publisher_name || "HR Records"} ({item.publisher_position || "HR Records"})</>}</p></div></div><div className="flex shrink-0 flex-wrap gap-2"><Button onClick={() => void openCircular(item)} className="bg-cyan-500 text-slate-950 hover:bg-cyan-400"><Eye className="mr-2 h-4 w-4" />{isRead ? "Read again" : "Open notice"}</Button>{item.is_downloadable && <Button type="button" onClick={() => void downloadCircular(item)} variant="outline" className="border-emerald-500/40 bg-transparent text-emerald-300 hover:bg-emerald-500/10">Download</Button>}{canManage && <><Button size="sm" variant="outline" onClick={() => void editCircular(item)} className="border-slate-700 bg-transparent text-slate-300 hover:bg-slate-800" aria-label={`Edit ${item.title}`}><Pencil className="h-4 w-4" /></Button><Button size="sm" variant="outline" onClick={() => void deleteCircular(item)} className="border-red-500/30 bg-transparent text-red-300 hover:bg-red-500/10" aria-label={`Delete ${item.title}`}><Trash2 className="h-4 w-4" /></Button></>}</div></CardContent></Card>})}</div>)}
+            {visibleGroups.map(([label, group]) => <div key={label} className="space-y-3"><div className="flex items-center gap-3"><span className="h-px flex-1 bg-slate-800" /><h3 className="text-sm font-semibold uppercase tracking-[0.18em] text-cyan-400">{label}</h3><span className="h-px flex-1 bg-slate-800" /></div>{group.map((item) => { const isRead = readStateAvailable && readIds.has(item.id); return <Card key={item.id} className={`border-slate-800 bg-slate-900 text-slate-100 ${isRead ? "opacity-80" : "ring-1 ring-cyan-400/20"}`}><CardContent className="flex flex-col justify-between gap-5 p-5 md:flex-row"><div className="flex gap-4"><div className={`rounded-xl p-3 ${isRead ? "bg-emerald-400/10 text-emerald-400" : "bg-cyan-400/10 text-cyan-400"}`}>{isRead ? <CheckCheck /> : <FileText />}</div><div><div className="flex flex-wrap items-center gap-2"><h3 className="font-semibold">{item.title}</h3>{isRead && <span className="rounded-full bg-emerald-400/10 px-2 py-1 text-xs font-medium text-emerald-300">Read</span>}</div><div className="mt-3 flex gap-2 border-l-2 border-cyan-400/60 pl-3 text-sm leading-6 text-slate-300"><Quote className="mt-1 h-4 w-4 shrink-0 text-cyan-400" /><p>{previewText(item.commentary)}</p></div><p className="mt-3 text-xs text-slate-500">Published {new Date(item.published_at).toLocaleDateString()} · {qccWeekLabel(new Date(item.published_at))} · Source: Registry{canManage && <> · Uploaded by {item.publisher_name || "HR Records"} ({item.publisher_position || "HR Records"})</>}</p></div></div><div className="flex shrink-0 flex-wrap gap-2"><Button onClick={() => void openCircular(item)} className="bg-cyan-500 text-slate-950 hover:bg-cyan-400"><Eye className="mr-2 h-4 w-4" />{isRead ? "Read again" : "Open notice"}</Button>{item.is_downloadable && <Button type="button" onClick={() => void downloadCircular(item)} variant="outline" className="border-emerald-500/40 bg-transparent text-emerald-300 hover:bg-emerald-500/10">Download</Button>}{canManage && <><Button size="sm" variant="outline" onClick={() => void editCircular(item)} className="border-slate-700 bg-transparent text-slate-300 hover:bg-slate-800" aria-label={`Edit ${item.title}`}><Pencil className="h-4 w-4" /></Button><Button size="sm" variant="outline" onClick={() => void deleteCircular(item)} className="border-red-500/30 bg-transparent text-red-300 hover:bg-red-500/10" aria-label={`Delete ${item.title}`}><Trash2 className="h-4 w-4" /></Button></>}</div></CardContent></Card>})}</div>)}
             {!items.length && <div className="rounded-2xl border border-dashed border-slate-700 p-12 text-center text-slate-400">No circulars have been published for your role.</div>}
             {items.length > 0 && <div className="flex items-center justify-center gap-3 pt-2"><Button size="sm" variant="outline" disabled={page === 1} onClick={() => setPage((current) => current - 1)} className="border-slate-700 bg-transparent text-slate-300"><ChevronLeft className="mr-1 h-4 w-4" />Previous</Button><span className="text-sm text-slate-400">{page} / {pageCount}</span><Button size="sm" variant="outline" disabled={page === pageCount} onClick={() => setPage((current) => current + 1)} className="border-slate-700 bg-transparent text-slate-300">Next<ChevronRight className="ml-1 h-4 w-4" /></Button></div>}
             {canAnalytics && analytics && <>

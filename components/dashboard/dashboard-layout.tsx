@@ -13,6 +13,7 @@ import { LeaveReminderModal } from "@/components/leave/leave-reminder-modal"
 import { toast } from "@/hooks/use-toast"
 import { ToastAction } from "@/components/ui/toast"
 import { Button } from "@/components/ui/button"
+import { getFirstUnreadCircular } from "@/lib/e-circular-read-state"
 
 const POLL_INTERVAL_MS = 120_000
 
@@ -33,6 +34,7 @@ function DashboardLayout({ children }: DashboardLayoutProps) {
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const circularNoticeShownRef = useRef(false)
   const [priorityCircular, setPriorityCircular] = useState<any>(null)
+  const [savingCircularRead, setSavingCircularRead] = useState(false)
 
   useEffect(() => {
     const checkAuth = async () => {
@@ -150,7 +152,7 @@ function DashboardLayout({ children }: DashboardLayoutProps) {
 
   // Put official circulars first after the authenticated dashboard becomes available.
   useEffect(() => {
-    if (!profile || circularNoticeShownRef.current) return
+    if (!profile || circularNoticeShownRef.current || pathname === "/dashboard/e-circulars") return
     circularNoticeShownRef.current = true
 
     const loadPriorityCircular = async (attempt = 0) => {
@@ -158,8 +160,8 @@ function DashboardLayout({ children }: DashboardLayoutProps) {
         const response = await fetch("/api/e-circulars", { cache: "no-store" })
         const data = await response.json()
         if (response.ok && Array.isArray(data.circulars) && data.circulars.length > 0) {
-          const readIds = new Set(Array.isArray(data.readCircularIds) ? data.readCircularIds : [])
-          const unreadCircular = data.circulars.find((circular: { id: string }) => !readIds.has(circular.id))
+          const readIds = Array.isArray(data.readCircularIds) ? data.readCircularIds : []
+          const unreadCircular = getFirstUnreadCircular(data.circulars, readIds, data.readStateAvailable !== false)
 
           // Only remind users about circulars they have not opened yet.
           // "Remind me later" closes this session's prompt without recording a read.
@@ -178,7 +180,7 @@ function DashboardLayout({ children }: DashboardLayoutProps) {
     }
 
     void loadPriorityCircular()
-  }, [profile])
+  }, [profile, pathname])
 
   // Poll for new notifications and show modern flash toasts.
   useEffect(() => {
@@ -246,6 +248,31 @@ function DashboardLayout({ children }: DashboardLayoutProps) {
     }
   }, [profile])
 
+  const openPriorityCircular = async () => {
+    if (!priorityCircular || savingCircularRead) return
+    setSavingCircularRead(true)
+    try {
+      const response = await fetch("/api/e-circulars/read", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ circularId: priorityCircular.id }),
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || "Read status could not be saved")
+      const circularId = priorityCircular.id
+      setPriorityCircular(null)
+      router.push(`/dashboard/e-circulars?circular=${encodeURIComponent(circularId)}`)
+    } catch (error) {
+      toast({
+        title: "Could not save circular read status",
+        description: error instanceof Error ? error.message : "Please try again so this notice is not prompted again.",
+        variant: "destructive",
+      })
+    } finally {
+      setSavingCircularRead(false)
+    }
+  }
+
   if (loading || !user || !profile) {
     return (
       <div className="min-h-screen bg-gradient-to-br from-background via-background/98 to-muted/10 flex items-center justify-center">
@@ -289,7 +316,7 @@ function DashboardLayout({ children }: DashboardLayoutProps) {
             <div className="space-y-4 p-6">
               <div><p className="text-sm font-medium text-cyan-300">Please stay informed</p><h2 id="priority-circular-title" className="mt-1 text-2xl font-semibold tracking-tight">{priorityCircular.title}</h2></div>
               <p className="text-sm leading-6 text-slate-300">{priorityCircular.commentary || "Please take a moment to read this official QCC announcement."}</p>
-              <div className="flex flex-col gap-2 sm:flex-row sm:justify-end"><Button variant="ghost" onClick={() => setPriorityCircular(null)} className="text-slate-300 hover:bg-slate-800 hover:text-white">Remind me later</Button><Button onClick={() => { const circularId = priorityCircular.id; void fetch("/api/e-circulars/read", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ circularId }) }).catch((error) => console.error("[v0] Failed to mark circular as read", error)); setPriorityCircular(null); router.push(`/dashboard/e-circulars?circular=${encodeURIComponent(circularId)}`) }} className="bg-cyan-400 text-slate-950 hover:bg-cyan-300">Read official notice</Button></div>
+              <div className="flex flex-col gap-2 sm:flex-row sm:justify-end"><Button variant="ghost" disabled={savingCircularRead} onClick={() => setPriorityCircular(null)} className="text-slate-300 hover:bg-slate-800 hover:text-white">Remind me later</Button><Button disabled={savingCircularRead} onClick={() => void openPriorityCircular()} className="bg-cyan-400 text-slate-950 hover:bg-cyan-300">{savingCircularRead ? "Saving read status…" : "Read official notice"}</Button></div>
             </div>
           </div>
         </div>
