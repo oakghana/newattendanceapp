@@ -13,6 +13,7 @@ import { getLeaveMemoAccess } from "@/lib/leave-memo-access"
 import { formatDateDDMMYYYY } from "@/lib/date-utils"
 import { DEFAULT_MEMO_THROUGH, normalizeMemoThrough } from "@/lib/leave-memo-through"
 import { isRegionalManagerMemoTableSourceCurrent } from "@/lib/regional-leave-queue"
+import { resolveRegionalManagerSignature } from "@/lib/regional-manager-signature"
 
 export const runtime = "nodejs"
 
@@ -168,19 +169,21 @@ function applySignatureSideWatermark(doc: jsPDF, sigY: number, marginLeft: numbe
 
 function pickBestSignature(rows: any[]): any | null {
   if (!Array.isArray(rows) || rows.length === 0) return null
-  const active = rows.filter((row) => row?.is_active !== false)
-  const pool = active.length > 0 ? active : rows
+  const active = rows.filter((row) => row?.is_active === true)
+  if (active.length === 0) return null
 
   const score = (row: any) => {
     const mode = String(row?.signature_mode || "").toLowerCase()
-    const hasImage = (mode === "draw" || mode === "upload") && String(row?.signature_data_url || "").trim().length > 0
-    const hasTyped = mode === "typed" && String(row?.signature_text || "").trim().length > 0
+    const hasImage = (mode === "" || mode === "draw" || mode === "upload") && String(row?.signature_data_url || "").trim().length > 0
+    const hasTyped = (mode === "" || mode === "typed") && String(row?.signature_text || "").trim().length > 0
     const stage = String(row?.approval_stage || "").toLowerCase()
-    const stageBoost = stage === "hr_approver" ? 50 : stage === "director_hr" ? 40 : stage === "manager_hr" ? 30 : 0
+    const stageBoost = stage === "regional_manager" ? 60 : stage === "hr_approver" ? 50 : stage === "director_hr" ? 40 : stage === "manager_hr" ? 30 : 0
     return (hasImage ? 100 : hasTyped ? 10 : 0) + stageBoost
   }
 
-  return [...pool].sort((a, b) => score(b) - score(a))[0] || null
+  return [...active]
+    .filter((row) => score(row) > 0)
+    .sort((a, b) => score(b) - score(a))[0] || null
 }
 
 /** Returns the official subject heading per leave type (no "RE:" prefix).
@@ -671,20 +674,36 @@ export async function GET(
 
     
     if (hrApproverId) {
+      let signatureQuery: any = admin
+        .from("approval_signature_registry")
+        .select("workflow_domain, approval_stage, signature_mode, signature_text, signature_data_url, is_active, updated_at")
+        .eq("user_id", hrApproverId)
+        .eq("is_active", true)
+        .order("updated_at", { ascending: false })
+      if (!paymentMemo) signatureQuery = signatureQuery.eq("workflow_domain", "leave")
+
       const [{ data: hrProf }, { data: hrSigRows }] = await Promise.all([
         admin
           .from("user_profiles")
-          .select("id, first_name, last_name, position, role")
+          .select("id, first_name, last_name, position, role, signature_data_url")
           .eq("id", hrApproverId)
           .maybeSingle(),
-        admin
-          .from("approval_signature_registry")
-          .select("workflow_domain, approval_stage, signature_mode, signature_text, signature_data_url, is_active, updated_at")
-          .eq("user_id", hrApproverId)
-          .order("updated_at", { ascending: false }),
+        signatureQuery,
       ])
       hrApproverProfile = hrProf
-      hrSignatureData = pickBestSignature(hrSigRows || [])
+      if (paymentMemo) {
+        hrSignatureData = pickBestSignature(hrSigRows || [])
+      } else {
+        const leaveSignature = resolveRegionalManagerSignature(hrProf?.signature_data_url, hrSigRows || [])
+        hrSignatureData = leaveSignature
+          ? {
+              signature_data_url: leaveSignature.signatureDataUrl,
+              signature_text: leaveSignature.signatureText,
+              signature_mode: leaveSignature.signatureMode,
+              is_active: true,
+            }
+          : null
+      }
       
 
     }
@@ -1143,19 +1162,22 @@ export async function GET(
     let signerNameForMemo = ""
     let signerPositionForMemo = ""
     let signerSignatureUrl = ""
+    let signerSignatureText = ""
     
     // Use selectedSigner data (which is stored during submit-memo and approve-secure)
     if (signerToUse?.name) {
       signerNameForMemo     = signerToUse.name
       signerPositionForMemo = signerToUse.position || "HR EXECUTIVE"
       signerSignatureUrl    = signerToUse.signature_data_url || signerToUse.signature_image_url || ""
+      signerSignatureText   = String(signerToUse.signature_text || "").trim()
     }
     // For leave approval memos: signerToUse only has {id}, so use hrApproverProfile
     else if (hrApproverProfile) {
       signerNameForMemo     = fmtName(hrApproverProfile).toUpperCase()
       signerPositionForMemo = String((hrApproverProfile as any)?.position || "HR EXECUTIVE").toUpperCase()
-      // Signature comes from registry (fetched via hrSignatureData above)
-      signerSignatureUrl    = String((hrSignatureData as any)?.signature_data_url || "").trim()
+      // Signature comes from the active workflow registry or profile fallback.
+      signerSignatureUrl    = String((hrSignatureData as any)?.signature_data_url || (hrApproverProfile as any)?.signature_data_url || "").trim()
+      signerSignatureText   = String((hrSignatureData as any)?.signature_text || "").trim()
     } else {
       signerNameForMemo     = "HR EXECUTIVE"
       signerPositionForMemo = "HR DEPARTMENT"
@@ -1163,63 +1185,69 @@ export async function GET(
 
     // Final signature URL: prefer signer's own URL, fall back to registry
     const registrySigDataUrl = String((hrSignatureData as any)?.signature_data_url || "").trim()
-    const finalSignatureUrl = signerSignatureUrl || registrySigDataUrl
-    
+    const finalSignatureUrl = signerSignatureUrl || registrySigDataUrl || String((hrApproverProfile as any)?.signature_data_url || "").trim()
+    const finalSignatureText = signerSignatureText || String((hrSignatureData as any)?.signature_text || "").trim()
+    const requiresRegionalManagerSignature = !paymentMemo && isRegionalLeave
+    if (requiresRegionalManagerSignature && !String((leaveRequest as any).regional_manager_id || "").trim()) {
+      return NextResponse.json(
+        { error: "This regional leave memo has no recorded Regional Manager approver and cannot be issued." },
+        { status: 409, headers: { "Cache-Control": "no-store" } },
+      )
+    }
+
     let sigImgY = -1
-    
-    // Add modern signature block - PROFESSIONAL APPEARANCE
+    let signatureRendered = false
+
     if (finalSignatureUrl && finalSignatureUrl.length > 10) {
       try {
         if (finalSignatureUrl.startsWith("data:")) {
-          const b64 = finalSignatureUrl.replace(/^data:image\/[^;]+;base64,/, "")
-          sigImgY = y
-          doc.addImage(`data:image/png;base64,${b64}`, "PNG", marginLeft, y, 50, 18)
-          y += 22
+          const dataUrlMatch = finalSignatureUrl.match(/^data:image\/(png|jpe?g);base64,/i)
+          if (dataUrlMatch) {
+            const imageFormat = dataUrlMatch[1].toLowerCase() === "png" ? "PNG" : "JPEG"
+            sigImgY = y
+            doc.addImage(finalSignatureUrl, imageFormat, marginLeft, y, 50, 18)
+            y += 22
+            signatureRendered = true
+          }
         } else if (finalSignatureUrl.startsWith("http")) {
-          // Blob URL - fetch and convert to base64
-          try {
-            const response = await fetch(finalSignatureUrl)
-            if (response.ok) {
-              const blob = await response.blob()
+          const response = await fetch(finalSignatureUrl)
+          if (response.ok) {
+            const blob = await response.blob()
+            const contentType = String(blob.type || "").toLowerCase()
+            const imageFormat = contentType === "image/png" ? "PNG" : contentType === "image/jpeg" ? "JPEG" : null
+            if (imageFormat) {
               const arrayBuffer = await blob.arrayBuffer()
               const base64 = Buffer.from(arrayBuffer).toString("base64")
               sigImgY = y
-              doc.addImage(`data:image/png;base64,${base64}`, "PNG", marginLeft, y, 50, 18)
+              doc.addImage(`data:${contentType};base64,${base64}`, imageFormat, marginLeft, y, 50, 18)
               y += 22
-            } else {
-              // Show placeholder if fetch fails
-              doc.setDrawColor(100, 100, 100)
-              doc.setLineWidth(0.3)
-              doc.line(marginLeft, y, marginLeft + 50, y)
-              y += 2
+              signatureRendered = true
             }
-          } catch (blobErr) {
-            console.warn("[v0] Error fetching blob signature:", blobErr)
-            // Show placeholder
-            doc.setDrawColor(100, 100, 100)
-            doc.setLineWidth(0.3)
-            doc.line(marginLeft, y, marginLeft + 50, y)
-            y += 2
           }
-        } else {
-          console.warn("[v0] Signature URL has unknown format:", finalSignatureUrl.substring(0, 50))
-          // Unknown format - show placeholder
-          doc.setDrawColor(150, 150, 150)
-          doc.setLineWidth(0.2)
-          doc.line(marginLeft, y + 8, marginLeft + 50, y + 8)
-          y += 2
         }
-      } catch (err) {
-        console.error("[v0] CRITICAL: Failed to add signature image:", err)
-        // Show placeholder
-        doc.setDrawColor(100, 100, 100)
-        doc.setLineWidth(0.3)
-        doc.line(marginLeft, y, marginLeft + 50, y)
-        y += 2
+      } catch (signatureError) {
+        console.warn("[v0] Could not render saved signature image:", signatureError)
       }
-    } else {
-      console.warn("[v0] No signature image URL available for:", signerNameForMemo, "URL length:", finalSignatureUrl?.length || 0)
-      // No signature - show light placeholder line
+    }
+
+    if (!signatureRendered && finalSignatureText) {
+      doc.setFont("times", "italic")
+      doc.setFontSize(14)
+      doc.setTextColor(0, 0, 0)
+      const typedSignatureLines = doc.splitTextToSize(finalSignatureText, contentWidth)
+      doc.text(typedSignatureLines, marginLeft, y + 10)
+      y += Math.max(16, typedSignatureLines.length * 5.5 + 8)
+      signatureRendered = true
+    }
+
+    if (!signatureRendered && requiresRegionalManagerSignature) {
+      return NextResponse.json(
+        { error: "This approved regional leave memo cannot be issued without the Regional Manager's saved signature. Ask the manager to save a signature and re-approve the request." },
+        { status: 409, headers: { "Cache-Control": "no-store" } },
+      )
+    }
+
+    if (!signatureRendered) {
       doc.setDrawColor(150, 150, 150)
       doc.setLineWidth(0.2)
       doc.line(marginLeft, y + 8, marginLeft + 50, y + 8)

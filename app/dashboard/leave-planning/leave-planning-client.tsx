@@ -36,6 +36,7 @@ import { AnnualLeaveWindowAdminControl } from "@/components/leave/annual-leave-w
 import { HR_OFFICE_DATE_EDIT_STATUSES, REGIONAL_DATE_EDIT_STATUSES } from "@/lib/annual-leave-date-edit"
 import { TrackedMemoEditor } from "@/components/memo/tracked-memo-editor"
 import { DEFAULT_MEMO_THROUGH, normalizeMemoThrough, validateMemoThrough, type MemoThroughFields } from "@/lib/leave-memo-through"
+import { resolveRegionalManagerSignature } from "@/lib/regional-manager-signature"
 import {
   isHrApproverRole,
   isHrLeaveOfficeRole,
@@ -3053,21 +3054,21 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       return
     }
 
-    // Only pre-check the signature client-side when we actually have a user id
-    // to check. Without it, the request would 404/undefined and incorrectly
-    // block approval even when a signature is saved. The API route performs
-    // the authoritative check server-side regardless of this pre-check.
+    // Mirror the server's leave-specific signature check for immediate feedback.
+    // The review route remains authoritative if this pre-check cannot run.
     if ((action === "approve" || action === "approve_adjusted") && ["regional_manager", "regional_manager_officer"].includes(normalizedRole) && profile.id) {
       try {
-        const signatureCheck = await fetch(`/api/user/signature-check/${profile.id}`, { cache: "no-store" })
-        const signatureStatus = await signatureCheck.json()
-        if (signatureCheck.ok && !signatureStatus.hasSignature) {
-          toast({ title: "Signature required", description: "Save your Regional Manager signature in your profile before approving.", variant: "destructive" })
+        const signatureResponse = await fetch("/api/workflow/registry?domains=leave", { cache: "no-store" })
+        const signatureState = await signatureResponse.json().catch(() => ({}))
+        const savedSignature = signatureResponse.ok
+          ? resolveRegionalManagerSignature(signatureState.profileSignature, signatureState.signatures || [])
+          : null
+        if (signatureResponse.ok && !savedSignature) {
+          toast({ title: "Signature required", description: "Save a signature in Profile Settings or Leave Signature Settings before approving.", variant: "destructive" })
           return
         }
       } catch {
-        // If the pre-check itself fails (network issue, etc.), fall through
-        // and let the server-side check in /api/leave/planning/review decide.
+        // The review route performs the authoritative signature check.
       }
     }
     setHodSubmitting(reviewId)

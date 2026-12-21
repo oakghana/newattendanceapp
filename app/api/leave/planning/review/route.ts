@@ -7,6 +7,7 @@ import { isManagerLeaveCategory } from "@/lib/leave-memo-access"
 import { findRegionalManagerReviewersForStaff, isRegionalManagerScopeMatch, resolveOwnedLocationIdsForRegionalManager, resolveOwnedLocationIdsForRegionalOffice } from "@/lib/regional-manager-scope"
 import { getSavedRegionalReference, isRegionalManagerApprovalStageOpen, isRegionalManagerApprovalWindowOpen, isRegionalManagerMemoTableSourceCurrent } from "@/lib/regional-leave-queue"
 import { validateMemoThrough } from "@/lib/leave-memo-through"
+import { resolveRegionalManagerSignature } from "@/lib/regional-manager-signature"
 
 function isSchemaIssue(error: any) {
   const code = error?.code || ""
@@ -218,20 +219,30 @@ export async function POST(request: NextRequest) {
     if (isRegionalManagerApproval && isRegionalRequest && isAnnualLeave(String(workflowRequest.leave_type_key || "")) && !isRegionalManagerApprovalWindowOpen(workflowRequest)) {
       return NextResponse.json({ error: "Regional Manager actions open only when annual leave starts within the next two months.", code: "REGIONAL_APPROVAL_TOO_EARLY" }, { status: 409 })
     }
+    let regionalManagerApprovalSignature: ReturnType<typeof resolveRegionalManagerSignature> = null
     if (isRegionalManagerApproval && !isAdminApproval && isRegionalRequest && decision === "approved" && !isRegionalForward) {
-      const profileHasSignature = Boolean(String((profile as any).signature_data_url || "").trim())
-      const { data: registeredSignature } = await admin
+      const { data: leaveSignatures, error: signatureLookupError } = await admin
         .from("approval_signature_registry")
-        .select("signature_data_url, signature_text")
+        .select("workflow_domain, approval_stage, signature_mode, signature_text, signature_data_url, is_active, updated_at")
         .eq("user_id", user.id)
         .eq("workflow_domain", "leave")
         .eq("is_active", true)
         .order("updated_at", { ascending: false })
-        .limit(1)
-        .maybeSingle()
 
-      if (!profileHasSignature && !String(registeredSignature?.signature_data_url || "").trim()) {
-        return NextResponse.json({ error: "Save your Regional Manager signature in your profile before approving this regional leave request." }, { status: 400 })
+      if (signatureLookupError) {
+        console.error("[leave-review] Could not load the Regional Manager leave signature registry:", signatureLookupError.message)
+        regionalManagerApprovalSignature = resolveRegionalManagerSignature((profile as any).signature_data_url, [])
+        if (!regionalManagerApprovalSignature) {
+          return NextResponse.json({ error: "Unable to verify your saved leave signature. Please try again." }, { status: 503 })
+        }
+      } else {
+        regionalManagerApprovalSignature = resolveRegionalManagerSignature(
+          (profile as any).signature_data_url,
+          leaveSignatures || [],
+        )
+      }
+      if (!regionalManagerApprovalSignature) {
+        return NextResponse.json({ error: "Save a signature in Profile Settings or Leave Signature Settings before approving this regional leave request." }, { status: 400 })
       }
     }
 
@@ -545,21 +556,15 @@ export async function POST(request: NextRequest) {
     }
 
     if (isRegionalManagerApprovalComplete) {
-      const signerName = `${String((profile as any).first_name || "").trim()} ${String((profile as any).last_name || "").trim()}`.trim()
-      const { data: signerSignature } = await admin
-        .from("approval_signature_registry")
-        .select("signature_data_url, signature_text")
-        .eq("user_id", user.id)
-        .eq("is_active", true)
-        .order("updated_at", { ascending: false })
-        .limit(1)
-        .maybeSingle()
+      if (!regionalManagerApprovalSignature) {
+        return NextResponse.json({ error: "A saved Regional Manager leave signature is required before approval." }, { status: 400 })
+      }
 
+      const signerName = `${String((profile as any).first_name || "").trim()} ${String((profile as any).last_name || "").trim()}`.trim()
       requestUpdatePayload.hr_approver_name = signerName || "Regional Manager"
-      const savedSignature = signerSignature?.signature_data_url || (profile as any).signature_data_url || null
-      requestUpdatePayload.hr_signature_data_url = savedSignature
-      requestUpdatePayload.regional_manager_signature_data_url = savedSignature
-      requestUpdatePayload.regional_manager_signature_text = signerSignature?.signature_text || null
+      requestUpdatePayload.hr_signature_data_url = regionalManagerApprovalSignature.signatureDataUrl
+      requestUpdatePayload.regional_manager_signature_data_url = regionalManagerApprovalSignature.signatureDataUrl
+      requestUpdatePayload.regional_manager_signature_text = regionalManagerApprovalSignature.signatureText
       requestUpdatePayload.hr_approver_id = user.id
       requestUpdatePayload.hr_approved_at = new Date().toISOString()
       requestUpdatePayload.hr_approval_note = "Approved by the Regional Manager under the regional non-annual leave workflow."
