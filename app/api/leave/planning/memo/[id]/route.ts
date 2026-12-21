@@ -13,6 +13,7 @@ import { getLeaveMemoAccess } from "@/lib/leave-memo-access"
 import { formatDateDDMMYYYY } from "@/lib/date-utils"
 import { DEFAULT_MEMO_THROUGH, normalizeMemoThrough } from "@/lib/leave-memo-through"
 import { isRegionalManagerMemoTableSourceCurrent } from "@/lib/regional-leave-queue"
+import { resolveLeaveMemoApprovalDate } from "@/lib/leave-memo-approval-date"
 import { resolveRegionalManagerSignature } from "@/lib/regional-manager-signature"
 
 export const runtime = "nodejs"
@@ -958,7 +959,32 @@ export async function GET(
     doc.setTextColor(0, 0, 0)
     doc.setFont("times", "normal")
     doc.setFontSize(9)
-    const approvalDate = lr.hr_approved_at || lr.created_at
+    let managingDirectorApprovedAt: string | null = null
+    if (!paymentMemo && String(lr.workflow_stage || "").toLowerCase() === "md_approved") {
+      const { data: mdApprovalEvent, error: mdApprovalEventError } = await admin
+        .from("leave_workflow_audit_events")
+        .select("metadata, created_at")
+        .eq("request_id", leaveId)
+        .eq("event_type", "manager_leave_md_approved")
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle()
+      if (mdApprovalEventError) console.warn("[leave-memo] Could not load final MD approval timestamp:", mdApprovalEventError.message)
+      const approvalMetadata = mdApprovalEvent?.metadata && typeof mdApprovalEvent.metadata === "object"
+        ? mdApprovalEvent.metadata as Record<string, unknown>
+        : {}
+      managingDirectorApprovedAt = String(approvalMetadata.approved_at || mdApprovalEvent?.created_at || lr.updated_at || "").trim() || null
+    }
+    const approvalDate = paymentMemo
+      ? (lr.hr_approved_at || lr.created_at)
+      : resolveLeaveMemoApprovalDate({
+          workflowRoute: leaveWorkflowRoute,
+          workflowStage: String(lr.workflow_stage || ""),
+          regionalManagerApprovedAt: lr.regional_manager_approved_at,
+          managingDirectorApprovedAt,
+          hrApprovedAt: lr.hr_approved_at,
+          createdAt: lr.created_at,
+        })
     // Regional leave is complete after Regional Manager approval and does not use
     // the HR Records reference workflow. Non-regional leave keeps the reference gate.
     const refNum = String(lr.memo_reference || "").trim()
