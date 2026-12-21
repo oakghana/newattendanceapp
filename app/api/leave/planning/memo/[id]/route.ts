@@ -538,6 +538,7 @@ export async function GET(
       role === "loan_office" || (role === "hr_loan_office" || role === "leave_loan_officer") || role === "accounts_loan_office" ||
       role === "hr_executive" ||
       role === "accounts_executive" ||
+      role === "managing_director" ||
       isHrApproverRole(role, deptName, deptCode) ||
       isHrLeaveOfficeRole(role) ||
       isRegionalHr ||
@@ -557,7 +558,7 @@ export async function GET(
       if (!storedToken || token !== storedToken) {
         return NextResponse.json({ error: "Invalid or expired memo token." }, { status: 401 })
       }
-    } else if (!isHrApproverRole(role, deptName, deptCode) && !isHrLeaveOfficeRole(role) && !isRegionalHr && !isHrRecords && role !== "admin" && role !== "hr_executive" && role !== "accounts_executive" && role !== "secretary") {
+    } else if (!isHrApproverRole(role, deptName, deptCode) && !isHrLeaveOfficeRole(role) && !isRegionalHr && !isHrRecords && role !== "admin" && role !== "hr_executive" && role !== "accounts_executive" && role !== "managing_director" && role !== "secretary") {
       // No token provided — allow the applicant or loan_office to download their own memo, or HOD/manager.
       if (!isApplicant && role !== "loan_office" && (role !== "hr_loan_office" && role !== "leave_loan_officer") && role !== "accounts_loan_office" && !isManagerRole(role)) {
         return NextResponse.json({ error: "A valid memo token is required." }, { status: 401 })
@@ -738,7 +739,7 @@ export async function GET(
       // continue without logo
     }
 
-    // ─── Build memo content ─────────────���─────────────────────────────
+    // ─── Build memo content ─────────────�����─────────────────────────────
     const lr = leaveRequest as any
     const ap = applicantProfile as any
     const leaveTypeKey = String(lr.leave_type_key || "annual").toLowerCase()
