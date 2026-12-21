@@ -738,7 +738,7 @@ export async function GET(
       // continue without logo
     }
 
-    // ─── Build memo content ───────────────────────────────────────────
+    // ─── Build memo content ─────────────���─────────────────────────────
     const lr = leaveRequest as any
     const ap = applicantProfile as any
     const leaveTypeKey = String(lr.leave_type_key || "annual").toLowerCase()
@@ -1187,8 +1187,13 @@ export async function GET(
     const registrySigDataUrl = String((hrSignatureData as any)?.signature_data_url || "").trim()
     const finalSignatureUrl = signerSignatureUrl || registrySigDataUrl || String((hrApproverProfile as any)?.signature_data_url || "").trim()
     const finalSignatureText = signerSignatureText || String((hrSignatureData as any)?.signature_text || "").trim()
-    const requiresRegionalManagerSignature = !paymentMemo && isRegionalLeave
-    if (requiresRegionalManagerSignature && !String((leaveRequest as any).regional_manager_id || "").trim()) {
+    const regionalManagerSignerPosition = String(signerToUse?.position || hrApproverProfile?.position || "").trim().toLowerCase()
+    const regionalManagerSignerRole = String(hrApproverProfile?.role || "").trim().toLowerCase().replace(/[\s-]+/g, "_")
+    const hasRegionalManagerSigner = Boolean(String((leaveRequest as any).regional_manager_id || "").trim())
+      || regionalManagerSignerPosition.includes("regional manager")
+      || ["regional_manager", "regional_manager_officer"].includes(regionalManagerSignerRole)
+    const requiresRegionalManagerSignature = !paymentMemo && (isRegionalLeave || Boolean((leaveRequest as any).regional_manager_approved_at) || hasRegionalManagerSigner)
+    if (requiresRegionalManagerSignature && !hasRegionalManagerSigner) {
       return NextResponse.json(
         { error: "This regional leave memo has no recorded Regional Manager approver and cannot be issued." },
         { status: 409, headers: { "Cache-Control": "no-store" } },

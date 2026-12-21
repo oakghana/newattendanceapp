@@ -29,7 +29,8 @@ describe("resolveRegionalManagerSignature", () => {
   it("ignores inactive and non-leave registry signatures", () => {
     expect(resolveRegionalManagerSignature(null, [
       { workflow_domain: "leave", approval_stage: "hr_approver", signature_mode: "draw", signature_data_url: "https://example.test/old.png", is_active: false },
-      { workflow_domain: "loan", approval_stage: "director_hr", signature_mode: "draw", signature_data_url: "https://example.test/loan.png", is_active: true },
+      { workflow_domain: "leave", approval_stage: "director_hr", signature_mode: "draw", signature_data_url: "https://example.test/unknown-active.png", is_active: null },
+      { workflow_domain: "loan", approval_stage: "director_hr", signature_mode: "draw", signature_data_url: "https://example.test/loan.png", is_active: true }
     ])).toBeNull()
   })
 

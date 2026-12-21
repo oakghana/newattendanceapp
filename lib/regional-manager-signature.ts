@@ -49,7 +49,7 @@ export function resolveRegionalManagerSignature(
 
   const selected = (candidates || [])
     .filter((candidate) => {
-      if (!candidate || candidate.is_active === false) return false
+      if (!candidate || candidate.is_active !== true) return false
       const domain = clean(candidate.workflow_domain).toLowerCase()
       return domain === "leave" && canRenderCandidate(candidate)
     })
