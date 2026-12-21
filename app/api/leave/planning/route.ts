@@ -1007,6 +1007,7 @@ export async function GET(request: NextRequest) {
             )
           `)
                 .eq("workflow_route", "regional")
+                .or("is_archived.is.null,is_archived.eq.false")
                 .in("user_id", ids)
                 .order("created_at", { ascending: true })
                 .order("id", { ascending: true })
@@ -1032,6 +1033,7 @@ export async function GET(request: NextRequest) {
         .from("leave_plan_requests")
         .select("*")
         .eq("user_id", user.id)
+        .eq("is_archived", false)
         .order("created_at", { ascending: false })
 
       let analytics: any = {
@@ -1248,6 +1250,7 @@ export async function GET(request: NextRequest) {
         .from("leave_plan_requests")
         .select("*")
         .eq("user_id", user.id)
+        .eq("is_archived", false)
         .order("created_at", { ascending: false })
 
       if (error) {

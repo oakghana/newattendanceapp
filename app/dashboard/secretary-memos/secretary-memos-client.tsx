@@ -61,6 +61,7 @@ interface LeaveMemo {
     staff_category?: string | null
     position?: string | null
     departments: { name: string } | null
+    geofence_locations?: { name: string } | { name: string }[] | null
   } | null
 }
 
@@ -140,6 +141,38 @@ function leaveDays(start: string, end: string) {
   return `${diff} day${diff !== 1 ? "s" : ""}`
 }
 
+function getLeaveMemoLocation(memo: LeaveMemo): string {
+  const locations = memo.user_profiles?.geofence_locations
+  const location = Array.isArray(locations) ? locations[0] : locations
+  return String(location?.name || "").trim()
+}
+
+function leaveStartMonthKey(value?: string | null): string {
+  const match = String(value || "").slice(0, 10).match(/^(\d{4})-(\d{2})-/)
+  return match ? `${match[1]}-${match[2]}` : ""
+}
+
+function leaveStartMonthLabel(key: string): string {
+  const [year, month] = key.split("-").map(Number)
+  if (!year || !month) return "Date unavailable"
+  return new Intl.DateTimeFormat("en-GH", { month: "long", year: "numeric" }).format(new Date(year, month - 1, 1))
+}
+
+function getLeaveMemoAccessForConsole(memo: LeaveMemo) {
+  return getLeaveMemoAccess({
+    status: memo.status,
+    workflowStage: memo.workflow_stage,
+    workflowRoute: memo.workflow_route,
+    leaveType: memo.leave_type,
+    leaveStartDate: memo.start_date,
+    staffCategory: memo.staff_category || memo.user_profiles?.staff_category,
+    staffPosition: memo.user_profiles?.position,
+    memoReference: memo.memo_reference,
+    referenceNumber: memo.reference_number,
+    memoReferenceLocked: memo.memo_reference_locked,
+  })
+}
+
 function approvalMonthKey(value: string) {
   const date = new Date(value)
   return Number.isNaN(date.getTime()) ? "unknown" : `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`
@@ -174,6 +207,9 @@ export function SecretaryMemosClient({ profile, loanMemos, leaveMemos, approvedM
   const [tab, setTab] = useState<"loans" | "leave" | "approved" | "transport">("loans")
   const [search, setSearch] = useState("")
   const [statusFilter, setStatusFilter] = useState("all")
+  const [leaveApprovalView, setLeaveApprovalView] = useState<"approved" | "not-approved">("not-approved")
+  const [leaveMonthFilter, setLeaveMonthFilter] = useState("all")
+  const [leaveLocationFilter, setLeaveLocationFilter] = useState("all")
   const [deptFilter, setDeptFilter] = useState("all")
   const [locationFilter, setLocationFilter] = useState("all")
   const [loanTypeFilter, setLoanTypeFilter] = useState("all")
@@ -307,18 +343,7 @@ export function SecretaryMemosClient({ profile, loanMemos, leaveMemos, approvedM
   }
 
   const openLeaveMemo = async (memo: LeaveMemo, print = false) => {
-    const access = getLeaveMemoAccess({
-      status: memo.status,
-      workflowStage: memo.workflow_stage,
-      workflowRoute: memo.workflow_route,
-      leaveType: memo.leave_type,
-      leaveStartDate: memo.start_date,
-      staffCategory: memo.staff_category || memo.user_profiles?.staff_category,
-      staffPosition: memo.user_profiles?.position,
-  memoReference: memo.memo_reference,
-  referenceNumber: memo.reference_number,
-  memoReferenceLocked: memo.memo_reference_locked,
-    })
+    const access = getLeaveMemoAccessForConsole(memo)
     if (!access.canDownload) return
     const tokenQuery = memo.memo_token ? `?token=${encodeURIComponent(memo.memo_token)}` : ""
     setDownloadingId(memo.id)
@@ -442,15 +467,36 @@ export function SecretaryMemosClient({ profile, loanMemos, leaveMemos, approvedM
     }]
   }, [activeApprovalMonth, approvedMonthOptions, monthFilteredApprovedMemos])
 
+  const approvedLeaveMemos = useMemo(
+    () => leaveMemos.filter((memo) => getLeaveMemoAccessForConsole(memo).canDownload),
+    [leaveMemos],
+  )
+  const notApprovedLeaveMemos = useMemo(
+    () => leaveMemos.filter((memo) => !getLeaveMemoAccessForConsole(memo).canDownload),
+    [leaveMemos],
+  )
+  const leaveMonthOptions = useMemo(() => {
+    const months = Array.from(new Set(leaveMemos.map((memo) => leaveStartMonthKey(memo.start_date)).filter(Boolean)))
+    return months.sort((left, right) => right.localeCompare(left)).map((key) => ({ key, label: leaveStartMonthLabel(key) }))
+  }, [leaveMemos])
+  const leaveLocationOptions = useMemo(() => Array.from(new Set(leaveMemos.map(getLeaveMemoLocation).filter(Boolean))).sort(), [leaveMemos])
+
   const filteredLeaveMemos = useMemo(() => {
-    const q = search.toLowerCase()
-    return leaveMemos.filter((m) => {
-      const name = `${m.user_profiles?.first_name} ${m.user_profiles?.last_name}`.toLowerCase()
-      const matchesSearch = !q || name.includes(q) || m.leave_type?.toLowerCase().includes(q)
-      const matchesStatus = statusFilter === "all" || m.status === statusFilter
-      return matchesSearch && matchesStatus
+    const q = search.trim().toLowerCase()
+    const source = leaveApprovalView === "approved" ? approvedLeaveMemos : notApprovedLeaveMemos
+    return source.filter((memo) => {
+      const name = `${memo.user_profiles?.first_name || ""} ${memo.user_profiles?.last_name || ""}`.toLowerCase()
+      const employeeId = String(memo.user_profiles?.employee_id || "").toLowerCase()
+      const leaveType = String(memo.leave_type || "").replace(/_/g, " ").toLowerCase()
+      const reference = String(memo.memo_reference || memo.reference_number || "").toLowerCase()
+      const location = getLeaveMemoLocation(memo)
+      const matchesSearch = !q || name.includes(q) || employeeId.includes(q) || leaveType.includes(q) || reference.includes(q)
+      const matchesStatus = statusFilter === "all" || memo.status === statusFilter
+      const matchesLocation = leaveLocationFilter === "all" || location === leaveLocationFilter
+      const matchesMonth = leaveMonthFilter === "all" || leaveStartMonthKey(memo.start_date) === leaveMonthFilter
+      return matchesSearch && matchesStatus && matchesLocation && matchesMonth
     })
-  }, [leaveMemos, search, statusFilter])
+  }, [approvedLeaveMemos, leaveApprovalView, leaveLocationFilter, leaveMonthFilter, notApprovedLeaveMemos, search, statusFilter])
 
   return (
     <div className="min-h-screen bg-slate-50">
@@ -748,16 +794,71 @@ export function SecretaryMemosClient({ profile, loanMemos, leaveMemos, approvedM
         {/* Leave Memos Table */}
         {tab === "leave" && (
           <div className="rounded-2xl border border-slate-200 bg-white shadow-sm overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
+            <div className="flex flex-col gap-4 border-b border-slate-100 bg-slate-50/70 px-4 py-4 sm:px-5 lg:flex-row lg:items-end lg:justify-between">
+              <div className="flex flex-col gap-2">
+                <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-slate-500">Memo approval status</p>
+                <div className="inline-flex w-fit rounded-xl border border-slate-200 bg-white p-1 shadow-sm" role="group" aria-label="Filter leave memos by approval status">
+                  <button
+                    type="button"
+                    aria-pressed={leaveApprovalView === "not-approved"}
+                    onClick={() => { setLeaveApprovalView("not-approved"); setStatusFilter("all") }}
+                    className={cn("flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold transition-colors", leaveApprovalView === "not-approved" ? "bg-teal-800 text-white shadow-sm" : "text-slate-600 hover:bg-slate-50")}
+                  >
+                    Not approved
+                    <span className={cn("rounded-full px-2 py-0.5 text-xs tabular-nums", leaveApprovalView === "not-approved" ? "bg-white/20 text-white" : "bg-amber-100 text-amber-800")}>{notApprovedLeaveMemos.length}</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={leaveApprovalView === "approved"}
+                    onClick={() => { setLeaveApprovalView("approved"); setStatusFilter("all") }}
+                    className={cn("flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold transition-colors", leaveApprovalView === "approved" ? "bg-emerald-700 text-white shadow-sm" : "text-slate-600 hover:bg-slate-50")}
+                  >
+                    Approved
+                    <span className={cn("rounded-full px-2 py-0.5 text-xs tabular-nums", leaveApprovalView === "approved" ? "bg-white/20 text-white" : "bg-emerald-100 text-emerald-800")}>{approvedLeaveMemos.length}</span>
+                  </button>
+                </div>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2 lg:min-w-[360px]">
+                <div className="flex flex-col gap-1">
+                  <label htmlFor="leave-memos-month-filter" className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Leave month</label>
+                  <select
+                    id="leave-memos-month-filter"
+                    aria-label="Filter leave memos by leave start month"
+                    value={leaveMonthFilter}
+                    onChange={(event) => setLeaveMonthFilter(event.target.value)}
+                    className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-teal-300"
+                  >
+                    <option value="all">All months</option>
+                    {leaveMonthOptions.map((month) => <option key={month.key} value={month.key}>{month.label}</option>)}
+                  </select>
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label htmlFor="leave-memos-location-filter" className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Location</label>
+                  <select
+                    id="leave-memos-location-filter"
+                    aria-label="Filter leave memos by staff location"
+                    value={leaveLocationFilter}
+                    onChange={(event) => setLeaveLocationFilter(event.target.value)}
+                    className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-teal-300"
+                  >
+                    <option value="all">All locations</option>
+                    {leaveLocationOptions.map((location) => <option key={location} value={location}>{location}</option>)}
+                  </select>
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3.5">
               <span className="text-sm font-semibold text-slate-700">
-                {filteredLeaveMemos.length} leave memo{filteredLeaveMemos.length !== 1 ? "s" : ""}
+                {filteredLeaveMemos.length} {leaveApprovalView === "approved" ? "approved" : "not approved"} leave memo{filteredLeaveMemos.length !== 1 ? "s" : ""}
               </span>
               <span className="text-xs text-slate-400">Read-only view</span>
             </div>
             {filteredLeaveMemos.length === 0 ? (
               <div className="py-16 text-center text-slate-400">
                 <Calendar className="h-10 w-10 mx-auto mb-3 text-slate-200" />
-                <p className="text-sm font-medium">No leave memos match your search.</p>
+                <p className="text-sm font-medium">
+                  {leaveApprovalView === "approved" ? "No approved leave memos match these filters." : "No leave memos awaiting approval match these filters."}
+                </p>
               </div>
             ) : (
               <div className="divide-y divide-slate-100">
@@ -769,17 +870,8 @@ export function SecretaryMemosClient({ profile, loanMemos, leaveMemos, approvedM
                     : memo.workflow_stage === "md_approved"
                       ? { label: "MD Approved", color: "bg-emerald-100 text-emerald-800 border-emerald-200" }
                       : LEAVE_STATUS_MAP[memo.status] || { label: memo.status, color: "bg-slate-100 text-slate-600 border-slate-200" }
-                  const memoAccess = getLeaveMemoAccess({
-                    status: memo.status,
-                    workflowStage: memo.workflow_stage,
-                    workflowRoute: memo.workflow_route,
-                    leaveType: memo.leave_type,
-                    leaveStartDate: memo.start_date,
-                    staffCategory: memo.staff_category || memo.user_profiles?.staff_category,
-                    staffPosition: memo.user_profiles?.position,
-                    memoReference: memo.memo_reference,
-                    memoReferenceLocked: memo.memo_reference_locked,
-                  })
+                  const memoAccess = getLeaveMemoAccessForConsole(memo)
+                  const locationName = getLeaveMemoLocation(memo)
                   return (
                     <div key={memo.id} className="flex items-center gap-4 px-5 py-4 hover:bg-slate-50 transition-colors">
                       <Avatar className="h-9 w-9 flex-shrink-0">
@@ -794,6 +886,9 @@ export function SecretaryMemosClient({ profile, loanMemos, leaveMemos, approvedM
                           )}
                           {memo.user_profiles?.departments?.name && (
                             <span className="text-xs text-slate-400">{memo.user_profiles.departments.name}</span>
+                          )}
+                          {locationName && (
+                            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">{locationName}</span>
                           )}
                         </div>
                         <div className="flex items-center gap-2 mt-0.5 flex-wrap text-xs text-slate-500">
