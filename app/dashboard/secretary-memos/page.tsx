@@ -158,7 +158,7 @@ export default async function SecretaryMemosPage() {
   const { data: leaveProfiles } = leaveUserIds.length > 0
     ? await admin
         .from("user_profiles")
-        .select("id, first_name, last_name, employee_id, profile_image_url, department_id, staff_category, position, departments(name)")
+        .select("id, first_name, last_name, employee_id, profile_image_url, department_id, assigned_location_id, region_id, staff_category, position, departments(name), geofence_locations!user_profiles_assigned_location_id_fkey(name)")
         .in("id", leaveUserIds)
     : { data: [] }
 
