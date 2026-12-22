@@ -210,6 +210,7 @@ export function SecretaryMemosClient({ profile, loanMemos, leaveMemos, approvedM
   const [leaveApprovalView, setLeaveApprovalView] = useState<"approved" | "not-approved">("not-approved")
   const [leaveMonthFilter, setLeaveMonthFilter] = useState("all")
   const [leaveLocationFilter, setLeaveLocationFilter] = useState("all")
+  const [leavePage, setLeavePage] = useState(1)
   const [deptFilter, setDeptFilter] = useState("all")
   const [locationFilter, setLocationFilter] = useState("all")
   const [loanTypeFilter, setLoanTypeFilter] = useState("all")
@@ -498,6 +499,14 @@ export function SecretaryMemosClient({ profile, loanMemos, leaveMemos, approvedM
     })
   }, [approvedLeaveMemos, leaveApprovalView, leaveLocationFilter, leaveMonthFilter, notApprovedLeaveMemos, search, statusFilter])
 
+  const leaveMemoPageSize = 50
+  const leavePageCount = Math.max(1, Math.ceil(filteredLeaveMemos.length / leaveMemoPageSize))
+  const currentLeavePage = Math.min(leavePage, leavePageCount)
+  const paginatedLeaveMemos = useMemo(
+    () => filteredLeaveMemos.slice((currentLeavePage - 1) * leaveMemoPageSize, currentLeavePage * leaveMemoPageSize),
+    [currentLeavePage, filteredLeaveMemos],
+  )
+
   return (
     <div className="min-h-screen bg-slate-50">
       {/* Secretary Header */}
@@ -568,7 +577,7 @@ export function SecretaryMemosClient({ profile, loanMemos, leaveMemos, approvedM
               </span>
             </button>
             <button
-              onClick={() => { setTab("leave"); setStatusFilter("all") }}
+              onClick={() => { setTab("leave"); setStatusFilter("all"); setLeavePage(1) }}
               className={cn(
                 "flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold transition-all",
                 tab === "leave"
@@ -628,7 +637,7 @@ export function SecretaryMemosClient({ profile, loanMemos, leaveMemos, approvedM
             <Input
               placeholder={tab === "loans" ? "Search staff name or reference..." : "Search staff name or leave type..."}
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => { setSearch(e.target.value); setLeavePage(1) }}
               className="pl-9 bg-white border-slate-200"
             />
           </div>
@@ -676,7 +685,7 @@ export function SecretaryMemosClient({ profile, loanMemos, leaveMemos, approvedM
           {/* Status filter */}
           <select
             value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
+            onChange={(e) => { setStatusFilter(e.target.value); setLeavePage(1) }}
             className="px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white text-slate-700 font-medium focus:outline-none focus:ring-2 focus:ring-teal-300"
           >
             <option value="all">All Statuses</option>
@@ -801,7 +810,7 @@ export function SecretaryMemosClient({ profile, loanMemos, leaveMemos, approvedM
                   <button
                     type="button"
                     aria-pressed={leaveApprovalView === "not-approved"}
-                    onClick={() => { setLeaveApprovalView("not-approved"); setStatusFilter("all") }}
+                    onClick={() => { setLeaveApprovalView("not-approved"); setStatusFilter("all"); setLeavePage(1) }}
                     className={cn("flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold transition-colors", leaveApprovalView === "not-approved" ? "bg-teal-800 text-white shadow-sm" : "text-slate-600 hover:bg-slate-50")}
                   >
                     Not approved
@@ -810,7 +819,7 @@ export function SecretaryMemosClient({ profile, loanMemos, leaveMemos, approvedM
                   <button
                     type="button"
                     aria-pressed={leaveApprovalView === "approved"}
-                    onClick={() => { setLeaveApprovalView("approved"); setStatusFilter("all") }}
+                    onClick={() => { setLeaveApprovalView("approved"); setStatusFilter("all"); setLeavePage(1) }}
                     className={cn("flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold transition-colors", leaveApprovalView === "approved" ? "bg-emerald-700 text-white shadow-sm" : "text-slate-600 hover:bg-slate-50")}
                   >
                     Approved
@@ -825,7 +834,7 @@ export function SecretaryMemosClient({ profile, loanMemos, leaveMemos, approvedM
                     id="leave-memos-month-filter"
                     aria-label="Filter leave memos by leave start month"
                     value={leaveMonthFilter}
-                    onChange={(event) => setLeaveMonthFilter(event.target.value)}
+                    onChange={(event) => { setLeaveMonthFilter(event.target.value); setLeavePage(1) }}
                     className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-teal-300"
                   >
                     <option value="all">All months</option>
@@ -838,7 +847,7 @@ export function SecretaryMemosClient({ profile, loanMemos, leaveMemos, approvedM
                     id="leave-memos-location-filter"
                     aria-label="Filter leave memos by staff location"
                     value={leaveLocationFilter}
-                    onChange={(event) => setLeaveLocationFilter(event.target.value)}
+                    onChange={(event) => { setLeaveLocationFilter(event.target.value); setLeavePage(1) }}
                     className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-teal-300"
                   >
                     <option value="all">All locations</option>
@@ -862,14 +871,14 @@ export function SecretaryMemosClient({ profile, loanMemos, leaveMemos, approvedM
               </div>
             ) : (
               <div className="divide-y divide-slate-100">
-                {filteredLeaveMemos.map((memo) => {
+                {paginatedLeaveMemos.map((memo) => {
                   const name = `${memo.user_profiles?.first_name ?? ""} ${memo.user_profiles?.last_name ?? ""}`.trim().toUpperCase()
                   const initials2 = name.split(" ").map((n) => n[0]).join("").slice(0, 2).toUpperCase()
                   const statusInfo = memo.workflow_stage === "md_approval_pending"
                     ? { label: "Waiting for MD Approval", color: "bg-amber-100 text-amber-800 border-amber-200" }
                     : memo.workflow_stage === "md_approved"
                       ? { label: "MD Approved", color: "bg-emerald-100 text-emerald-800 border-emerald-200" }
-                      : LEAVE_STATUS_MAP[memo.status] || { label: memo.status, color: "bg-slate-100 text-slate-600 border-slate-200" }
+                      : LEAVE_STATUS_MAP[memo.status] || { label: String(memo.status || "Unknown status").replace(/_/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase()), color: "bg-slate-100 text-slate-600 border-slate-200" }
                   const memoAccess = getLeaveMemoAccessForConsole(memo)
                   const locationName = getLeaveMemoLocation(memo)
                   return (
@@ -940,6 +949,32 @@ export function SecretaryMemosClient({ profile, loanMemos, leaveMemos, approvedM
                     </div>
                   )
                 })}
+              </div>
+            )}
+            {filteredLeaveMemos.length > 0 && (
+              <div className="flex flex-col gap-3 border-t border-slate-100 px-5 py-3 sm:flex-row sm:items-center sm:justify-between">
+                <p className="text-xs text-slate-500">
+                  Showing {(currentLeavePage - 1) * leaveMemoPageSize + 1}–{Math.min(currentLeavePage * leaveMemoPageSize, filteredLeaveMemos.length)} of {filteredLeaveMemos.length} leave memos
+                </p>
+                <div className="flex items-center gap-2" role="group" aria-label="Leave memo pages">
+                  <button
+                    type="button"
+                    disabled={currentLeavePage <= 1}
+                    onClick={() => setLeavePage((page) => Math.max(1, page - 1))}
+                    className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    Previous
+                  </button>
+                  <span className="min-w-20 text-center text-xs font-medium text-slate-600">Page {currentLeavePage} of {leavePageCount}</span>
+                  <button
+                    type="button"
+                    disabled={currentLeavePage >= leavePageCount}
+                    onClick={() => setLeavePage((page) => Math.min(leavePageCount, page + 1))}
+                    className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    Next
+                  </button>
+                </div>
               </div>
             )}
           </div>
