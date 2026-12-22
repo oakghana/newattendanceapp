@@ -445,7 +445,7 @@ export function LeaveManagementClient({
       const isAuthorized = ["department_head", "regional_manager", "hr_officer", "manager_hr", "director_hr", "hr_director", "admin", "hr_leave_office", "leave_loan_officer"].includes(normalizedRole) || isAccountsExecutiveHod
 
       if (!isAuthorized) {
-        toast({ title: "Access Denied", description: "Only HOD/RM and HR can export annual leave.", variant: "destructive" })
+        toast({ title: "Access Denied", description: "Export is available to assigned HOD/RM and HR roles, plus qualifying Accounts Executives at nonregional locations.", variant: "destructive" })
         return
       }
 

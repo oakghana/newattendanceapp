@@ -4,6 +4,7 @@ import {
   canRegionalPipelineAct,
   isRegionalWorkflowRoute,
   hrRecordsCanReference,
+  isAccountsExecutiveDepartmentHead,
 } from "../lib/hr-workflow"
 
 describe("cross-route pipeline guards", () => {
@@ -31,6 +32,36 @@ describe("cross-route pipeline guards", () => {
     for (const workflowRoute of ["regional", "legacy", null, undefined, ""]) {
       expect(canNonRegionalPipelineAct(workflowRoute)).toBe(!canRegionalPipelineAct(workflowRoute))
     }
+  })
+})
+
+describe("Accounts Executive department-head eligibility", () => {
+  it("grants the implicit Accounts HOD scope only for nonregional Accounts Executives", () => {
+    expect(isAccountsExecutiveDepartmentHead({
+      role: "ACCOUNTS EXECUTIVE",
+      departmentName: "Accounts",
+      locationName: "Head Office",
+    })).toBe(true)
+    expect(isAccountsExecutiveDepartmentHead({
+      role: "accounts_executive",
+      departmentCode: "ACC",
+      locationName: "Head Office",
+    })).toBe(true)
+    expect(isAccountsExecutiveDepartmentHead({
+      role: "accounts_executive",
+      departmentName: "Accounts",
+      locationName: "Kumasi District",
+    })).toBe(false)
+    expect(isAccountsExecutiveDepartmentHead({
+      role: "accounts_executive",
+      departmentName: "Information Technology",
+      locationName: "Head Office",
+    })).toBe(false)
+    expect(isAccountsExecutiveDepartmentHead({
+      role: "department_head",
+      departmentName: "Accounts",
+      locationName: "Head Office",
+    })).toBe(false)
   })
 })
 

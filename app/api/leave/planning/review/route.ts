@@ -181,6 +181,33 @@ export async function POST(request: NextRequest) {
     const isAdminApproval = isAdmin
     const isRegionalRequest = action === "forward_to_regional_manager"
       || String(workflowRequest.workflow_route || "").toLowerCase() === "regional"
+    if (role === "accounts_executive") {
+      if (isRegionalRequest) {
+        return NextResponse.json({ error: "Accounts Executive HOD review is limited to nonregional leave requests." }, { status: 403 })
+      }
+      const { data: targetStaff, error: targetStaffError } = await admin
+        .from("user_profiles")
+        .select("department_id, geofence_locations!user_profiles_assigned_location_id_fkey(name)")
+        .eq("id", workflowRequest.user_id)
+        .maybeSingle()
+      if (targetStaffError) throw targetStaffError
+      const targetLocation = Array.isArray(targetStaff?.geofence_locations) ? targetStaff.geofence_locations[0] : targetStaff?.geofence_locations
+      const inImplicitAccountsScope = isAccountsExecutiveHod
+        && Boolean(profile.department_id && targetStaff?.department_id === profile.department_id)
+        && isExcludedLocation(targetLocation?.name)
+      if (!inImplicitAccountsScope) {
+        const { data: explicitHodLink, error: explicitHodLinkError } = await admin
+          .from("loan_hod_linkages")
+          .select("id")
+          .eq("hod_user_id", user.id)
+          .eq("staff_user_id", workflowRequest.user_id)
+          .maybeSingle()
+        if (explicitHodLinkError) throw explicitHodLinkError
+        if (!explicitHodLink) {
+          return NextResponse.json({ error: "This request is outside your Accounts department HOD scope." }, { status: 403 })
+        }
+      }
+    }
     const suppliedSavedReference = getSavedRegionalReference({ memo_reference: suppliedMemoReference })
     const normalizedMemoReference = isRegionalForward
       ? (suppliedSavedReference || persistedMemoReference)
