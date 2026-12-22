@@ -50,6 +50,24 @@ export default async function SecretaryMemosPage() {
   const isHrRecords = ["hr_records", "hr_records_officer", "hr_records_manager"].includes(normalizedRole)
   const isNationwideLeaveRecordsViewer = isAdministrator || isHrRecords || normalizedRole === "managing_director"
   const isRhedOffice = ["regional_hr_head", "regional_hr_officer", "regional_hr_office", "regional_hr_leave_office", "regional_hr", "regional_leave_office"].includes(normalizedRole)
+  const isRegionalHrMemoViewer = isRhedOffice && visibility.isRegional && !isRegionalManager
+  const regionalHrStaffIdSet = new Set<string>()
+  if (isRegionalHrMemoViewer) {
+    if (visibility.locationIds.length > 0) {
+      const { data, error } = await admin.from("user_profiles").select("id").in("assigned_location_id", visibility.locationIds)
+      if (error) throw error
+      for (const row of data || []) regionalHrStaffIdSet.add(String(row.id))
+    }
+    if (visibility.regionIds.length > 0) {
+      const regionFallbackQuery = admin.from("user_profiles").select("id").in("region_id", visibility.regionIds)
+      const { data, error } = visibility.locationIds.length > 0
+        ? await regionFallbackQuery.is("assigned_location_id", null)
+        : await regionFallbackQuery
+      if (error) throw error
+      for (const row of data || []) regionalHrStaffIdSet.add(String(row.id))
+    }
+  }
+  const regionalHrStaffIds = Array.from(regionalHrStaffIdSet)
 
   // Fetch approved loan memos (HR Executive approved stage and above)
   // Includes: awaiting_director_hr (HR signed, awaiting MD), approved_director (MD approved), staff_receiving_funds, partially_recovered
@@ -115,6 +133,40 @@ export default async function SecretaryMemosPage() {
       .limit(300)
     if (error) console.error("[secretary-memos] HR approver leave memo query failed:", error.message)
     rawLeaveMemos = data || []
+  } else if (isRegionalHrMemoViewer) {
+    const staffChunks: string[][] = []
+    for (let index = 0; index < regionalHrStaffIds.length; index += 150) {
+      staffChunks.push(regionalHrStaffIds.slice(index, index + 150))
+    }
+    const scopedResults = await Promise.all(staffChunks.map(async (staffIds) => {
+      const rows: any[] = []
+      for (let offset = 0; ; offset += 500) {
+        const { data, error } = await admin
+          .from("leave_plan_requests")
+          .select(leaveMemoSelect)
+          .in("workflow_route", ["regional", "regional_hr"])
+          .ilike("leave_type_key", "annual%")
+          .in("user_id", staffIds)
+          .or("is_archived.is.null,is_archived.eq.false")
+          .order("created_at", { ascending: false })
+          .order("id", { ascending: true })
+          .range(offset, offset + 499)
+        if (error) return { data: rows, error }
+        const batch = data || []
+        rows.push(...batch)
+        if (batch.length < 500) break
+      }
+      return { data: rows, error: null }
+    }))
+    const scopeError = scopedResults.find((result) => result.error)?.error
+    if (scopeError) {
+      console.error("[secretary-memos] Regional HR annual leave query failed:", scopeError.message)
+      rawLeaveMemos = []
+    } else {
+      rawLeaveMemos = scopedResults
+        .flatMap((result) => result.data || [])
+        .sort((left: any, right: any) => String(right.created_at || "").localeCompare(String(left.created_at || "")))
+    }
   } else if (scopedStaffIds !== null) {
     const staffChunks: string[][] = []
     for (let index = 0; index < scopedStaffIds.length; index += 150) {
@@ -177,10 +229,11 @@ export default async function SecretaryMemosPage() {
     rawLeaveMemos = data || []
   }
 
+  const leaveMemoScopeStaffIds = isRegionalHrMemoViewer ? regionalHrStaffIds : scopedStaffIds
   const visibleRawLeaveMemos = isHrExecutive
     ? rawLeaveMemos.filter((memo: any) => memo.hr_approver_id === user.id && ["hr_approved", "approved"].includes(String(memo.status || "")))
-    : scopedStaffIds !== null
-      ? rawLeaveMemos.filter((memo: any) => memo.user_id && scopedStaffIds.includes(memo.user_id))
+    : leaveMemoScopeStaffIds !== null
+      ? rawLeaveMemos.filter((memo: any) => memo.user_id && leaveMemoScopeStaffIds.includes(memo.user_id))
       : rawLeaveMemos
 
   // Fetch user profiles for those leave memos separately
@@ -192,7 +245,7 @@ export default async function SecretaryMemosPage() {
   const leaveProfileResults = await Promise.all(leaveProfileChunks.map((ids) =>
     admin
       .from("user_profiles")
-      .select("id, first_name, last_name, employee_id, profile_image_url, department_id, assigned_location_id, region_id, staff_category, position, departments(name), geofence_locations!user_profiles_assigned_location_id_fkey(name)")
+      .select("id, first_name, last_name, employee_id, profile_image_url, department_id, assigned_location_id, region_id, staff_category, position, departments(name), geofence_locations!user_profiles_assigned_location_id_fkey(name, districts(name))")
       .in("id", ids),
   ))
   const profileError = leaveProfileResults.find((result) => result.error)?.error
