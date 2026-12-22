@@ -869,7 +869,7 @@ export function SecretaryMemosClient({ profile, loanMemos, leaveMemos, approvedM
                     ? { label: "Waiting for MD Approval", color: "bg-amber-100 text-amber-800 border-amber-200" }
                     : memo.workflow_stage === "md_approved"
                       ? { label: "MD Approved", color: "bg-emerald-100 text-emerald-800 border-emerald-200" }
-                      : LEAVE_STATUS_MAP[memo.status] || { label: memo.status, color: "bg-slate-100 text-slate-600 border-slate-200" }
+                      : LEAVE_STATUS_MAP[memo.status] || { label: String(memo.status || "Unknown status").replace(/_/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase()), color: "bg-slate-100 text-slate-600 border-slate-200" }
                   const memoAccess = getLeaveMemoAccessForConsole(memo)
                   const locationName = getLeaveMemoLocation(memo)
                   return (

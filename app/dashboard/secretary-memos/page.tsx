@@ -48,6 +48,7 @@ export default async function SecretaryMemosPage() {
     scopedStaffIds = [...new Set([...(staffByLocation.data || []), ...(staffByRegion.data || [])].map((row: any) => String(row.id || "")).filter(Boolean))]
   }
   const isHrRecords = ["hr_records", "hr_records_officer", "hr_records_manager"].includes(normalizedRole)
+  const isNationwideLeaveRecordsViewer = isAdministrator || isHrRecords || normalizedRole === "managing_director"
   const isRhedOffice = ["regional_hr_head", "regional_hr_officer", "regional_hr_office", "regional_hr_leave_office", "regional_hr", "regional_leave_office"].includes(normalizedRole)
 
   // Fetch approved loan memos (HR Executive approved stage and above)
@@ -99,7 +100,7 @@ export default async function SecretaryMemosPage() {
 
   // Approved regional annual memos must be scoped before the cap so busy
   // nationwide traffic cannot crowd a Regional HR head's staff out of the list.
-  const leaveMemoSelect = "id, leave_type_key, status, workflow_route, workflow_stage, staff_category, preferred_start_date, preferred_end_date, adjusted_start_date, adjusted_end_date, memo_reference, memo_reference_locked, reason, created_at, hr_approved_at, memo_token, user_id, hr_approver_id"
+  const leaveMemoSelect = "id, leave_type_key, status, workflow_route, workflow_stage, staff_category, preferred_start_date, preferred_end_date, adjusted_start_date, adjusted_end_date, memo_reference, memo_reference_locked, reason, created_at, hr_approved_at, memo_token, user_id, hr_approver_id, is_archived"
   const leaveMemoStatuses = ["hod_approved", "hr_approved", "approved", "regional_manager_approved"]
   let rawLeaveMemos: any[] = []
 
@@ -109,6 +110,7 @@ export default async function SecretaryMemosPage() {
       .select(leaveMemoSelect)
       .in("status", leaveMemoStatuses)
       .eq("hr_approver_id", user.id)
+      .or("is_archived.is.null,is_archived.eq.false")
       .order("created_at", { ascending: false })
       .limit(300)
     if (error) console.error("[secretary-memos] HR approver leave memo query failed:", error.message)
@@ -124,6 +126,7 @@ export default async function SecretaryMemosPage() {
         .select(leaveMemoSelect)
         .in("status", leaveMemoStatuses)
         .in("user_id", staffIds)
+        .or("is_archived.is.null,is_archived.eq.false")
         .order("created_at", { ascending: false })
         .limit(300),
     ))
@@ -137,12 +140,14 @@ export default async function SecretaryMemosPage() {
         .slice(0, 300)
     }
   } else {
-    const { data, error } = await admin
-      .from("leave_plan_requests")
-      .select(leaveMemoSelect)
-      .in("status", leaveMemoStatuses)
+    const leaveQuery = admin.from("leave_plan_requests").select(leaveMemoSelect)
+    const visibleLeaveQuery = isNationwideLeaveRecordsViewer
+      ? leaveQuery
+      : leaveQuery.in("status", leaveMemoStatuses)
+    const { data, error } = await visibleLeaveQuery
+      .or("is_archived.is.null,is_archived.eq.false")
       .order("created_at", { ascending: false })
-      .limit(300)
+      .limit(isNationwideLeaveRecordsViewer ? 1000 : 300)
     if (error) console.error("[secretary-memos] Leave memo query failed:", error.message)
     rawLeaveMemos = data || []
   }
