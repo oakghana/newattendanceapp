@@ -35,6 +35,8 @@ import { OriginalDatesEditor } from "@/components/leave/original-dates-editor"
 import { AnnualLeaveWindowAdminControl } from "@/components/leave/annual-leave-window-admin-control"
 import { HR_OFFICE_DATE_EDIT_STATUSES, REGIONAL_DATE_EDIT_STATUSES } from "@/lib/annual-leave-date-edit"
 import { TrackedMemoEditor } from "@/components/memo/tracked-memo-editor"
+import { PermanentMemoCcEditor } from "@/components/leave/permanent-memo-cc-editor"
+import { DEFAULT_PERMANENT_LEAVE_MEMO_CC, buildLeaveMemoCcList, getAdditionalLeaveMemoCc as getAdditionalCcRecipients } from "@/lib/leave-memo-cc"
 import { DEFAULT_MEMO_THROUGH, normalizeMemoThrough, validateMemoThrough, type MemoThroughFields } from "@/lib/leave-memo-through"
 import { resolveRegionalManagerSignature } from "@/lib/regional-manager-signature"
 import {
@@ -181,40 +183,28 @@ interface LeavePlanningClientProps {
   initialActiveTab?: string
 }
 
-const MANDATORY_LEAVE_MEMO_CC = [
-  "Managing Director",
-  "Deputy Director-HR",
-  "Deputy Director - Finance",
-  "Audit Manager",
-]
-
+const MANDATORY_LEAVE_MEMO_CC = [...DEFAULT_PERMANENT_LEAVE_MEMO_CC]
 const MANDATORY_LEAVE_MEMO_CC_TEXT = MANDATORY_LEAVE_MEMO_CC.join("\n")
 
-function normalizeCcRecipient(value: string) {
-  return String(value || "").toLowerCase().replace(/\s+/g, " ").trim()
+type LeaveMemoCcSettingsResponse = {
+  permanentCc: string[]
+  updatedAt?: string | null
+  updatedByName?: string | null
 }
 
-function getAdditionalLeaveMemoCc(value?: string | null) {
-  const mandatory = new Set(MANDATORY_LEAVE_MEMO_CC.map(normalizeCcRecipient))
-  return String(value || "")
-    .split(/[\r\n,]+/)
-    .map((line) => line.trim())
-    .filter((line) => line && !mandatory.has(normalizeCcRecipient(line)))
-    .join("\n")
+async function fetchLeaveMemoCcSettings(url: string): Promise<LeaveMemoCcSettingsResponse> {
+  const response = await fetch(url, { cache: "no-store" })
+  const result = await response.json().catch(() => ({}))
+  if (!response.ok) throw new Error(result.error || "Unable to load the permanent CC list.")
+  return result as LeaveMemoCcSettingsResponse
 }
 
-function buildLeaveMemoCc(value?: string | null) {
-  const seen = new Set<string>()
-  return [...MANDATORY_LEAVE_MEMO_CC, ...String(value || "").split(/[\r\n,]+/)]
-    .map((line) => line.trim())
-    .filter((line) => {
-      if (!line) return false
-      const key = normalizeCcRecipient(line)
-      if (seen.has(key)) return false
-      seen.add(key)
-      return true
-    })
-    .join("\n")
+function getAdditionalLeaveMemoCc(value?: string | null, permanentCc: readonly string[] = MANDATORY_LEAVE_MEMO_CC) {
+  return getAdditionalCcRecipients(value, permanentCc).join("\n")
+}
+
+function buildLeaveMemoCc(value?: string | null, permanentCc: readonly string[] = MANDATORY_LEAVE_MEMO_CC) {
+  return buildLeaveMemoCcList(value, permanentCc).join("\n")
 }
 
 function isInterimWorkflowMemo(subject?: string | null, body?: string | null) {
@@ -1309,6 +1299,15 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
   const isNationwideAnnualLeaveViewer = ["hr_leave_office", "hr_office", "leave_loan_officer", "loan_officer", "hr_loan_office"].includes(normalizedRole)
   const canSeeAllRequests = isHrApprover || isHrOffice || isAdmin || isDistrictOfficer || isNationwideAnnualLeaveViewer
   const canManageLeaveTypePolicy = isHrOffice || isAdmin
+  const { data: permanentCcSettings, error: permanentCcSettingsError, mutate: mutatePermanentCcSettings } = useSWR<LeaveMemoCcSettingsResponse>(
+    "/api/leave/memo-cc-settings",
+    fetchLeaveMemoCcSettings,
+    { revalidateOnFocus: false, shouldRetryOnError: false },
+  )
+  const permanentCcRecipients = Array.isArray(permanentCcSettings?.permanentCc)
+    ? permanentCcSettings.permanentCc
+    : MANDATORY_LEAVE_MEMO_CC
+  const canEditPermanentCc = (isHrOffice || isAdmin) && Boolean(permanentCcSettings) && !permanentCcSettingsError
   const isLoanOffice = [
     "loan_officer",
     "loan_office",
@@ -3268,7 +3267,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
         `In accordance with COCOBOD's vacation leave policy, we wish to inform you that approval has been granted for you to proceed on your annual leave in respect of the year January to December ${annualYear}, with effect from ${fmtLongDate(tableStartDate)} to ${fmtLongDate(previewEnd)}.`,
         "Your leave details are shown below.",
       ].join("\n\n"),
-      cc: MANDATORY_LEAVE_MEMO_CC_TEXT,
+      cc: permanentCcRecipients.join("\n"),
     }
     const savedSubject = String(request.memo_draft_subject || "").trim()
     const savedBody = String(request.memo_draft_body || "").trim()
@@ -3282,7 +3281,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
         ? savedSubject.replace(/(annual leave advice for\s+)\d{4}/i, `$1${annualYear}`)
         : defaultMemo.subject,
       body: useSavedDraft && savedBody ? savedBody : defaultMemo.body,
-      cc: getAdditionalLeaveMemoCc(useSavedDraft ? request.memo_draft_cc || defaultMemo.cc : defaultMemo.cc),
+      cc: getAdditionalLeaveMemoCc(useSavedDraft ? request.memo_draft_cc || defaultMemo.cc : defaultMemo.cc, permanentCcRecipients),
     }
     const synchronizedBody = syncMemoLeaveDates(original.body, {
       start: effectiveStart,
@@ -3317,7 +3316,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
     const request = regionalManagerMemoReview?.leave_plan_request
     const memoSubject = regionalManagerMemoSubject.trim()
     const memoBody = regionalManagerMemoBody.trim()
-    const memoCc = buildLeaveMemoCc(regionalManagerMemoCc)
+    const memoCc = getAdditionalLeaveMemoCc(regionalManagerMemoCc, permanentCcRecipients)
     if (!request?.id) return false
     if (!memoSubject || !memoBody) {
       toast({ title: "Memo details required", description: "Enter a subject and memo body before saving the draft.", variant: "destructive" })
@@ -3364,7 +3363,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       const result = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(result.error || "Could not save the memo draft.")
 
-      const savedMemo = { subject: memoSubject, body: memoBody, cc: getAdditionalLeaveMemoCc(memoCc) }
+      const savedMemo = { subject: memoSubject, body: memoBody, cc: getAdditionalLeaveMemoCc(memoCc, permanentCcRecipients) }
       const savedThrough = normalizeMemoThrough(result.memoThrough || memoThrough)
       const savedTable = result.memoTable || {
         entitled_days: entitledDays,
@@ -3942,7 +3941,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
           memo_reference: refNum,
           memo_draft_subject: officeMemoSubject[requestId] || null,
           memo_draft_body: memoDraftBodyForSave || null,
-          memo_draft_cc: buildLeaveMemoCc(officeMemoCc[requestId]),
+          memo_draft_cc: getAdditionalLeaveMemoCc(officeMemoCc[requestId], permanentCcRecipients),
           memo_through: memoThrough,
           forwarded_to_hr_approver_id: forwardToHrExecutiveId || null,
         }),
@@ -3982,7 +3981,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
           note: hrNote[requestId] || null,
           memo_draft_subject: hrMemoSubject[requestId] || null,
           memo_draft_body: hrMemoBody[requestId] || null,
-          memo_draft_cc: buildLeaveMemoCc(hrMemoCc[requestId]),
+          memo_draft_cc: getAdditionalLeaveMemoCc(hrMemoCc[requestId], permanentCcRecipients),
           hr_signature_mode: hrSigMode,
           hr_signature_text: hrSigMode === "typed" ? hrSigTyped : null,
           hr_signature_data_url: hrSigMode !== "typed" ? hrSigDataUrl : null,
@@ -4042,6 +4041,17 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
   }
 
   // ── Tab config ───────────���────────────────────────────────────────────
+  const savePermanentCcRecipients = async (recipients: string[]) => {
+    const response = await fetch("/api/leave/memo-cc-settings", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ permanentCc: recipients }),
+    })
+    const result = await response.json().catch(() => ({}))
+    if (!response.ok) throw new Error(result.error || "Unable to update the permanent CC list.")
+    await mutatePermanentCcSettings(result, { revalidate: false })
+  }
+
   const tabs = useMemo(() => {
     const t: { value: string; label: string; Icon: any; count?: number }[] = []
     if (canSelfApply) t.push({ value: "my-leaves", label: "Request", Icon: CalendarDays, count: myRequests.length })
@@ -4947,7 +4957,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                   const reference = getSavedRegionalReference(memoRequest)
                   const approvalOpensOn = getRegionalManagerApprovalOpensOn(memoRequest)
                   const approvalWindowOpen = isRegionalManagerApprovalWindowOpen(memoRequest)
-                  const ccList = buildLeaveMemoCc(regionalManagerMemoCc).split(/\r?\n/).filter(Boolean)
+                  const ccList = buildLeaveMemoCc(regionalManagerMemoCc, permanentCcRecipients).split(/\r?\n/).filter(Boolean)
                   const memoTableDates = startDate ? calculateAnnualLeaveMemoDates({ startDate, entitlementDays: entitledDays, grantedDays: approvedDays, daysAlreadyEnjoyed: 0, travellingDays: 0 }) : null
                   const resumeDate = String(memoTableDates?.resumptionDate?.toISOString().slice(0, 10) || memoRequest.memo_preview_return_date || nextBusinessDateIso(endDate) || "")
                   return (
@@ -5126,7 +5136,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                           onBodyChange={setRegionalManagerMemoBody}
                           onCcChange={setRegionalManagerMemoCc}
                           showCc
-                          fixedCcRecipients={MANDATORY_LEAVE_MEMO_CC}
+                          fixedCcRecipients={permanentCcRecipients}
                           bodyRows={18}
                           bodyPlaceholder="Review and edit the memo wording before approval. Leave dates and days remain grounded in the request and official table."
                         />
@@ -6142,7 +6152,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                               setOfficeMemoSubject((p) => ({ ...p, [req.id]: pickFinalMemoField(req.memo_draft_subject, fallbackSubject, req.memo_draft_subject, req.memo_draft_body) }))
                               setOfficeMemoBody((p) => ({ ...p, [req.id]: completeMemoBody }))
                               officeMemoDateSnapshots.current[String(req.id)] = currentMemoDates
-                              setOfficeMemoCc((p) => ({ ...p, [req.id]: getAdditionalLeaveMemoCc(req.memo_draft_cc || renderedTemplate.cc || memoTpl.cc) }))
+                              setOfficeMemoCc((p) => ({ ...p, [req.id]: getAdditionalLeaveMemoCc(req.memo_draft_cc || renderedTemplate.cc || memoTpl.cc, permanentCcRecipients) }))
                               setOfficeMemoThrough((p) => ({ ...p, [req.id]: normalizeMemoThrough(req.adjustment_breakdown?.memo_through) }))
                               
                               // Auto-populate travel days and fetch outstanding leave for annual leave
@@ -6453,10 +6463,14 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
 
                               {/* CC List */}
                               <div className="space-y-2">
-                                <Label className="text-xs font-semibold text-slate-700">Permanent CC List</Label>
-                                <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 whitespace-pre-line">
-                                  {MANDATORY_LEAVE_MEMO_CC_TEXT}
-                                </div>
+                                <PermanentMemoCcEditor
+                                  recipients={permanentCcRecipients}
+                                  canEdit={canEditPermanentCc}
+                                  updatedAt={permanentCcSettings?.updatedAt}
+                                  updatedByName={permanentCcSettings?.updatedByName}
+                                  onSave={savePermanentCcRecipients}
+                                />
+                                {permanentCcSettingsError && <p className="text-xs text-destructive">Current permanent CC settings could not be loaded. Refresh before editing the list.</p>}
                                 <Label className="text-xs font-semibold text-slate-700">Additional CC <span className="font-normal text-slate-400">(optional, one per line)</span></Label>
                                 <Textarea
                                   value={officeMemoCc[req.id] || ""}
@@ -7024,10 +7038,10 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                                         const originalCc = req.memo_office_cc || req.memo_draft_cc || tpl.cc
                                         setHrOriginalSubject((p) => ({ ...p, [req.id]: p[req.id] || originalSubject }))
                                         setHrOriginalBody((p) => ({ ...p, [req.id]: p[req.id] || originalBody }))
-                                        setHrOriginalCc((p) => ({ ...p, [req.id]: p[req.id] || getAdditionalLeaveMemoCc(originalCc) }))
+                                        setHrOriginalCc((p) => ({ ...p, [req.id]: p[req.id] || getAdditionalLeaveMemoCc(originalCc, permanentCcRecipients) }))
                                         setHrMemoSubject((p) => ({ ...p, [req.id]: pickFinalMemoField(req.memo_draft_subject, originalSubject, req.memo_draft_subject, req.memo_draft_body) }))
                                         setHrMemoBody((p) => ({ ...p, [req.id]: pickFinalMemoField(req.memo_draft_body, originalBody, req.memo_draft_subject, req.memo_draft_body) }))
-                                        setHrMemoCc((p) => ({ ...p, [req.id]: getAdditionalLeaveMemoCc(req.memo_draft_cc || tpl.cc) }))
+                                        setHrMemoCc((p) => ({ ...p, [req.id]: getAdditionalLeaveMemoCc(req.memo_draft_cc || tpl.cc, permanentCcRecipients) }))
                                       }}
                                       className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors">
                                       {isExpanded ? "▲ Collapse" : "▼ Review & Decide"}
@@ -7043,7 +7057,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                                       currentLabel="HR Executive"
                                       originalSubject={hrOriginalSubject[req.id] || req.memo_office_subject || req.memo_draft_subject || ""}
                                       originalBody={hrOriginalBody[req.id] || req.memo_office_body || req.memo_draft_body || ""}
-                                      originalCc={hrOriginalCc[req.id] || getAdditionalLeaveMemoCc(req.memo_office_cc || req.memo_draft_cc || "")}
+                                      originalCc={hrOriginalCc[req.id] || getAdditionalLeaveMemoCc(req.memo_office_cc || req.memo_draft_cc || "", permanentCcRecipients)}
                                       subject={hrMemoSubject[req.id] || ""}
                                       body={hrMemoBody[req.id] || ""}
                                       cc={hrMemoCc[req.id] || ""}
@@ -7051,7 +7065,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                                       onBodyChange={(value) => setHrMemoBody((p) => ({ ...p, [req.id]: value }))}
                                       onCcChange={(value) => setHrMemoCc((p) => ({ ...p, [req.id]: value }))}
                                       showCc
-                                      fixedCcRecipients={MANDATORY_LEAVE_MEMO_CC}
+                                      fixedCcRecipients={permanentCcRecipients}
                                       bodyLabel="Leave information"
                                       bodyPlaceholder="Edit the leave information before signing."
                                       ccLabel="Additional CC"

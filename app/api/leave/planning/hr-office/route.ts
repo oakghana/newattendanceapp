@@ -6,31 +6,7 @@ import { isHrLeaveOfficeRole, isHrApproverRole, HR_OFFICE_PENDING_STATUSES } fro
 import { canNonRegionalPipelineAct, canSelfLeavePipelineAct } from "@/lib/hr-workflow"
 import { isAnnualLeaveType } from "@/lib/annual-leave-processing"
 import { validateMemoThrough } from "@/lib/leave-memo-through"
-
-const MANDATORY_LEAVE_MEMO_CC = [
-  "Managing Director",
-  "Deputy Director-HR",
-  "Deputy Director - Finance",
-  "Audit Manager",
-]
-
-function normalizeCcRecipient(value: string) {
-  return String(value || "").toLowerCase().replace(/\s+/g, " ").trim()
-}
-
-function buildLeaveMemoCc(value?: string | null) {
-  const seen = new Set<string>()
-  return [...MANDATORY_LEAVE_MEMO_CC, ...String(value || "").split(/[\r\n,]+/)]
-    .map((line) => line.trim())
-    .filter((line) => {
-      if (!line) return false
-      const key = normalizeCcRecipient(line)
-      if (seen.has(key)) return false
-      seen.add(key)
-      return true
-    })
-    .join("\n")
-}
+import { getAdditionalLeaveMemoCc, getPermanentLeaveMemoCc } from "@/lib/leave-memo-cc"
 
 export async function PATCH(request: NextRequest) {
   try {
@@ -161,6 +137,7 @@ export async function POST(request: NextRequest) {
       hr_approver_id,
       forwarded_to_hr_approver_id,
     } = body
+    const hasMemoDraftCc = Object.prototype.hasOwnProperty.call(body, "memo_draft_cc")
 
     // Resolve the HR executive ID from whichever field was sent
     const resolvedHrApproverId = forwarded_to_hr_approver_id || hr_approver_id || null
@@ -252,7 +229,15 @@ export async function POST(request: NextRequest) {
       .filter(Boolean)
       .join(" ")
       .trim() || "HR Leave Office"
-    const resolvedMemoCc = buildLeaveMemoCc(memo_draft_cc || (leaveRequest as any).memo_draft_cc || "")
+    const { data: ccSettingsRow, error: ccSettingsError } = await admin
+      .from("system_settings")
+      .select("settings")
+      .eq("id", 1)
+      .maybeSingle()
+    if (ccSettingsError) return NextResponse.json({ error: "Unable to load the permanent memo CC list." }, { status: 500 })
+    const permanentCc = getPermanentLeaveMemoCc(ccSettingsRow?.settings)
+    const ccSource = hasMemoDraftCc ? memo_draft_cc : (leaveRequest as any).memo_draft_cc
+    const resolvedMemoCc = getAdditionalLeaveMemoCc(ccSource, permanentCc).join("\n")
     const memoThrough = memo_through == null ? null : validateMemoThrough(memo_through)
     if (memo_through != null && !memoThrough) {
       return NextResponse.json({ error: "Complete all THRO fields and keep each value within the allowed length." }, { status: 400 })
@@ -290,7 +275,7 @@ export async function POST(request: NextRequest) {
         // after HR Executive approves — HR Leave Office never writes it.
         memo_draft_subject: memo_draft_subject ? String(memo_draft_subject).trim() : null,
         memo_draft_body: memo_draft_body ? String(memo_draft_body).trim() : null,
-        // Do not erase CC recipients when HR Office leaves the field unchanged.
+        // Store additional recipients separately from the shared permanent CC configuration.
         memo_draft_cc: resolvedMemoCc,
         memo_office_subject: memo_draft_subject ? String(memo_draft_subject).trim() : String((leaveRequest as any).memo_office_subject || "").trim() || null,
         memo_office_body: memo_draft_body ? String(memo_draft_body).trim() : String((leaveRequest as any).memo_office_body || "").trim() || null,

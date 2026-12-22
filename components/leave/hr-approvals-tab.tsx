@@ -1,6 +1,8 @@
 'use client'
 
 import React, { useState, useEffect, useCallback, useRef } from 'react'
+import useSWR from 'swr'
+import { DEFAULT_PERMANENT_LEAVE_MEMO_CC, buildLeaveMemoCcList, getAdditionalLeaveMemoCc as getAdditionalCcRecipients } from '@/lib/leave-memo-cc'
 import { Card, CardContent } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -152,38 +154,21 @@ const leaveAdviceYear = (req: LeaveRequest) => {
   return leaveYear(req.leave_year_period)
 }
 
-const MANDATORY_LEAVE_MEMO_CC = [
-  'Managing Director',
-  'Deputy Director-HR',
-  'Deputy Director - Finance',
-  'Audit Manager',
-]
+const MANDATORY_LEAVE_MEMO_CC = [...DEFAULT_PERMANENT_LEAVE_MEMO_CC]
 
-const MANDATORY_LEAVE_MEMO_CC_TEXT = MANDATORY_LEAVE_MEMO_CC.join('\n')
+const getAdditionalLeaveMemoCc = (value?: string | null, permanentCc: readonly string[] = MANDATORY_LEAVE_MEMO_CC) =>
+  getAdditionalCcRecipients(value, permanentCc).join('\n')
 
-const normalizeCcRecipient = (value: string) => String(value || '').toLowerCase().replace(/\s+/g, ' ').trim()
+const buildLeaveMemoCc = (value?: string | null, permanentCc: readonly string[] = MANDATORY_LEAVE_MEMO_CC) =>
+  buildLeaveMemoCcList(value, permanentCc).join('\n')
 
-const getAdditionalLeaveMemoCc = (value?: string | null) => {
-  const mandatory = new Set(MANDATORY_LEAVE_MEMO_CC.map(normalizeCcRecipient))
-  return String(value || '')
-    .split(/[\r\n,]+/)
-    .map((line) => line.trim())
-    .filter((line) => line && !mandatory.has(normalizeCcRecipient(line)))
-    .join('\n')
-}
+type LeaveMemoCcSettingsResponse = { permanentCc: string[] }
 
-const buildLeaveMemoCc = (value?: string | null) => {
-  const seen = new Set<string>()
-  return [...MANDATORY_LEAVE_MEMO_CC, ...String(value || '').split(/[\r\n,]+/)]
-    .map((line) => line.trim())
-    .filter((line) => {
-      if (!line) return false
-      const key = normalizeCcRecipient(line)
-      if (seen.has(key)) return false
-      seen.add(key)
-      return true
-    })
-    .join('\n')
+async function fetchLeaveMemoCcSettings(url: string): Promise<LeaveMemoCcSettingsResponse> {
+  const response = await fetch(url, { cache: 'no-store' })
+  const result = await response.json().catch(() => ({}))
+  if (!response.ok) throw new Error(result.error || 'Unable to load the permanent CC list.')
+  return result as LeaveMemoCcSettingsResponse
 }
 
 const splitMemoParagraphs = (value?: string | null) =>
@@ -374,6 +359,7 @@ function QccMemoPreviewModal({
   memoSubject,
   memoBody,
   memoCc,
+  permanentCcRecipients,
 }: {
   open: boolean
   onClose: () => void
@@ -386,6 +372,7 @@ function QccMemoPreviewModal({
   memoSubject?: string | null
   memoBody?: string | null
   memoCc?: string | null
+  permanentCcRecipients: string[]
 }) {
   // Resolve the best available signature: inline drawn > stored profile
   const resolvedSigDataUrl = signatureDataUrl || storedSignatureDataUrl || null
@@ -435,7 +422,7 @@ function QccMemoPreviewModal({
     ? rawPreviewParagraphs.map((paragraph) => paragraph.replace(/(respect of the year January to December\s+)\d{4}/i, `$1${yearLabel}`))
     : rawPreviewParagraphs
   const hasEditedBody = previewParagraphs.length > 0
-  const previewCc = buildLeaveMemoCc(memoCc || req.memo_draft_cc)
+  const previewCc = buildLeaveMemoCc(memoCc, permanentCcRecipients)
     .split('\n')
     .filter(Boolean)
 
@@ -642,6 +629,7 @@ function HrApprovalCard({
   onInlineSigSaved,
   signerName,
   signerPosition,
+  permanentCcRecipients,
 }: {
   req: LeaveRequest
   expanded: boolean
@@ -655,15 +643,16 @@ function HrApprovalCard({
   onInlineSigSaved: (dataUrl: string | null, text: string | null, mode: string) => void
   signerName: string
   signerPosition: string
+  permanentCcRecipients: string[]
 }) {
   const [note, setNote] = useState('')
   const [previewOpen, setPreviewOpen] = useState(false)
   const [memoSubject, setMemoSubject] = useState(req.memo_draft_subject || '')
   const [memoBody, setMemoBody] = useState(req.memo_draft_body || '')
-  const [memoCc, setMemoCc] = useState(getAdditionalLeaveMemoCc(req.memo_draft_cc || ''))
+  const [memoCc, setMemoCc] = useState(getAdditionalLeaveMemoCc(req.memo_draft_cc || '', permanentCcRecipients))
   const originalSubject = req.memo_office_subject || req.memo_draft_subject || ''
   const originalBody = req.memo_office_body || req.memo_draft_body || ''
-  const originalCc = getAdditionalLeaveMemoCc(req.memo_office_cc || req.memo_draft_cc || '')
+  const originalCc = getAdditionalLeaveMemoCc(req.memo_office_cc || req.memo_draft_cc || '', permanentCcRecipients)
   
   // HR executive date override state
   const [overrideMode, setOverrideMode] = useState(false)
@@ -868,7 +857,7 @@ function HrApprovalCard({
               onBodyChange={setMemoBody}
               onCcChange={setMemoCc}
               showCc
-              fixedCcRecipients={MANDATORY_LEAVE_MEMO_CC}
+              fixedCcRecipients={permanentCcRecipients}
               bodyLabel="Leave information"
               bodyPlaceholder="Edit the leave information before signing."
               ccLabel="Additional CC"
@@ -931,7 +920,7 @@ function HrApprovalCard({
                         hr_approved_days: hrDays ? Number(hrDays) : null
                       })
                     : null
-                  onApprove(note, dateOverride, memoSubject, memoBody, buildLeaveMemoCc(memoCc))
+                  onApprove(note, dateOverride, memoSubject, memoBody, getAdditionalLeaveMemoCc(memoCc, permanentCcRecipients))
                 }}
               >
                 {processing ? <Loader2 className="h-3 w-3 animate-spin" /> : <CheckCircle2 className="h-3 w-3" />}
@@ -953,9 +942,10 @@ function HrApprovalCard({
         signatureText={previewSigText}
         storedSignatureDataUrl={storedSignatureDataUrl}
         memoSubject={memoSubject}
-        memoBody={memoBody}
-        memoCc={memoCc}
-      />
+  memoBody={memoBody}
+  memoCc={memoCc}
+  permanentCcRecipients={permanentCcRecipients}
+/>
     </>
   )
 }
@@ -964,6 +954,14 @@ function HrApprovalCard({
 
 export function HrApprovalsTab() {
   const { toast } = useToast()
+  const { data: memoCcSettings } = useSWR<LeaveMemoCcSettingsResponse>(
+    "/api/leave/memo-cc-settings",
+    fetchLeaveMemoCcSettings,
+    { revalidateOnFocus: false, shouldRetryOnError: false },
+  )
+  const permanentCcRecipients = Array.isArray(memoCcSettings?.permanentCc)
+    ? memoCcSettings.permanentCc
+    : MANDATORY_LEAVE_MEMO_CC
 
   const [requests, setRequests] = useState<LeaveRequest[]>([])
   const [loading, setLoading] = useState(true)
@@ -1140,7 +1138,7 @@ export function HrApprovalsTab() {
         note: note || undefined,
         memo_draft_subject: subject || undefined,
         memo_draft_body: body || undefined,
-        memo_draft_cc: cc || undefined,
+        memo_draft_cc: cc ?? undefined,
         hr_signature_mode: inlineSig?.mode || undefined,
         hr_signature_text: inlineSig?.text || undefined,
         hr_signature_data_url: inlineSig?.dataUrl || undefined,
@@ -1364,9 +1362,10 @@ export function HrApprovalsTab() {
                 if (!dataUrl && !text) { setInlineSig(null); return }
                 setInlineSig({ dataUrl, text, mode })
               }}
-              signerName={signerName}
-              signerPosition={signerPosition}
-            />
+  signerName={signerName}
+  signerPosition={signerPosition}
+  permanentCcRecipients={permanentCcRecipients}
+/>
           ))}
         </div>
       )}

@@ -15,6 +15,7 @@ import { DEFAULT_MEMO_THROUGH, normalizeMemoThrough } from "@/lib/leave-memo-thr
 import { isRegionalManagerMemoTableSourceCurrent } from "@/lib/regional-leave-queue"
 import { resolveLeaveMemoApprovalDate } from "@/lib/leave-memo-approval-date"
 import { resolveRegionalManagerSignature } from "@/lib/regional-manager-signature"
+import { buildLeaveMemoCcList, getPermanentLeaveMemoCc } from "@/lib/leave-memo-cc"
 
 export const runtime = "nodejs"
 
@@ -75,29 +76,7 @@ function isValidIsoDate(value: unknown): value is string {
   return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === normalized
 }
 
-const MANDATORY_LEAVE_MEMO_CC = [
-  "Managing Director",
-  "Deputy Director-HR",
-  "Deputy Director - Finance",
-  "Audit Manager",
-]
 
-function normalizeCcRecipient(value: string) {
-  return String(value || "").toLowerCase().replace(/\s+/g, " ").trim()
-}
-
-function buildLeaveMemoCcList(value?: string | null) {
-  const seen = new Set<string>()
-  return [...MANDATORY_LEAVE_MEMO_CC, ...String(value || "").split(/[\r\n,]+/)]
-    .map((line) => line.trim())
-    .filter((line) => {
-      if (!line) return false
-      const key = normalizeCcRecipient(line)
-      if (seen.has(key)) return false
-      seen.add(key)
-      return true
-    })
-}
 
 function leaveTypeLabel(key: string): string {
   const map: Record<string, string> = {
@@ -1318,9 +1297,17 @@ export async function GET(
     doc.text("cc:", marginLeft, y)
     doc.setFont("times", "normal")
   const ccSource = lr.memo_draft_cc ?? lr.cc_recipients ?? lr.cc_list ?? ""
-  const ccList: string[] = Array.isArray(ccSource)
-    ? buildLeaveMemoCcList(ccSource.join("\n"))
-    : buildLeaveMemoCcList(ccSource)
+  const { data: ccSettingsRow, error: ccSettingsError } = await admin
+    .from("system_settings")
+    .select("settings")
+    .eq("id", 1)
+    .maybeSingle()
+  if (ccSettingsError) {
+    console.error("[leave-memo] Could not load the permanent CC list:", ccSettingsError.message)
+    return NextResponse.json({ error: "Unable to load the current permanent memo CC list." }, { status: 503 })
+  }
+  const permanentCcRecipients = getPermanentLeaveMemoCc(ccSettingsRow?.settings)
+  const ccList = buildLeaveMemoCcList(ccSource, permanentCcRecipients)
     const ccIndent = marginLeft + 10
     for (const cc of ccList) {
       doc.text(cc, ccIndent, y)

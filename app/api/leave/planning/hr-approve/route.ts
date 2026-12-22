@@ -6,36 +6,12 @@ import { canNonRegionalPipelineAct } from "@/lib/hr-workflow"
 import { renderTemplate } from "@/lib/leave-templates"
 import { createLeaveResumptionTrackingForLeaveRequest } from "@/lib/leave-resumption-service"
 import { isManagerLeaveCategory } from "@/lib/leave-memo-access"
+import { getAdditionalLeaveMemoCc, getPermanentLeaveMemoCc } from "@/lib/leave-memo-cc"
 import crypto from "crypto"
 
 // Statuses the HR approver sees in their queue (pending action or already actioned)
 const HR_APPROVE_ELIGIBLE = ["hr_office_forwarded", "manager_confirmed", "hod_approved"] as const
 const HR_APPROVED_STATUSES = ["hr_approved", "hr_rejected"] as const
-
-const MANDATORY_LEAVE_MEMO_CC = [
-  "Managing Director",
-  "Deputy Director-HR",
-  "Deputy Director - Finance",
-  "Audit Manager",
-]
-
-function normalizeCcRecipient(value: string) {
-  return String(value || "").toLowerCase().replace(/\s+/g, " ").trim()
-}
-
-function buildLeaveMemoCc(value?: string | null) {
-  const seen = new Set<string>()
-  return [...MANDATORY_LEAVE_MEMO_CC, ...String(value || "").split(/[\r\n,]+/)]
-    .map((line) => line.trim())
-    .filter((line) => {
-      if (!line) return false
-      const key = normalizeCcRecipient(line)
-      if (seen.has(key)) return false
-      seen.add(key)
-      return true
-    })
-    .join("\n")
-}
 
 export async function GET(request: NextRequest) {
   try {
@@ -513,7 +489,6 @@ export async function POST(request: NextRequest) {
       : null
     const providedSubject = memo_draft_subject ? String(memo_draft_subject).trim() : ""
     const providedBody = memo_draft_body ? String(memo_draft_body).trim() : ""
-    const providedCc = memo_draft_cc ? String(memo_draft_cc).trim() : ""
 
     const rawResolvedSubject = providedSubject
       || String((leaveRequest as any).memo_draft_subject || "").trim()
@@ -527,7 +502,16 @@ export async function POST(request: NextRequest) {
       || String((leaveRequest as any).memo_draft_body || "").trim()
       || fallbackApprovalBody
 
-    const resolvedCc = buildLeaveMemoCc(providedCc || String((leaveRequest as any).memo_draft_cc || "").trim())
+    const { data: ccSettingsRow, error: ccSettingsError } = await admin
+      .from("system_settings")
+      .select("settings")
+      .eq("id", 1)
+      .maybeSingle()
+    if (ccSettingsError) return NextResponse.json({ error: "Unable to load the permanent memo CC list." }, { status: 500 })
+    const permanentCc = getPermanentLeaveMemoCc(ccSettingsRow?.settings)
+    const hasMemoDraftCc = Object.prototype.hasOwnProperty.call(body, "memo_draft_cc")
+    const ccSource = hasMemoDraftCc ? memo_draft_cc : (leaveRequest as any).memo_draft_cc
+    const resolvedCc = getAdditionalLeaveMemoCc(ccSource, permanentCc).join("\n")
 
     const rawResolvedRejectSubject = memo_draft_subject
       ? String(memo_draft_subject).trim()
@@ -540,11 +524,7 @@ export async function POST(request: NextRequest) {
       ? String(memo_draft_body).trim()
       : String((leaveRequest as any).memo_draft_body || "").trim() || fallbackRejectionBody
 
-    const resolvedRejectCc = buildLeaveMemoCc(
-      memo_draft_cc !== undefined && memo_draft_cc !== null
-        ? String(memo_draft_cc).trim()
-        : String((leaveRequest as any).memo_draft_cc || "").trim(),
-    )
+    const resolvedRejectCc = resolvedCc
 
     if (action === "reject") {
       await admin
