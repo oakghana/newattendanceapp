@@ -139,15 +139,40 @@ export default async function SecretaryMemosPage() {
         .sort((left: any, right: any) => String(right.created_at || "").localeCompare(String(left.created_at || "")))
         .slice(0, 300)
     }
+  } else if (isNationwideLeaveRecordsViewer) {
+    const pageSize = 500
+    const nationwideRows: any[] = []
+    let queryError: any = null
+    for (let offset = 0; ; offset += pageSize) {
+      const { data, error } = await admin
+        .from("leave_plan_requests")
+        .select(leaveMemoSelect)
+        .or("is_archived.is.null,is_archived.eq.false")
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: true })
+        .range(offset, offset + pageSize - 1)
+      if (error) {
+        queryError = error
+        break
+      }
+      const batch = data || []
+      nationwideRows.push(...batch)
+      if (batch.length < pageSize) break
+    }
+    if (queryError) {
+      console.error("[secretary-memos] Nationwide leave memo query failed:", queryError.message)
+      rawLeaveMemos = []
+    } else {
+      rawLeaveMemos = nationwideRows
+    }
   } else {
-    const leaveQuery = admin.from("leave_plan_requests").select(leaveMemoSelect)
-    const visibleLeaveQuery = isNationwideLeaveRecordsViewer
-      ? leaveQuery
-      : leaveQuery.in("status", leaveMemoStatuses)
-    const { data, error } = await visibleLeaveQuery
+    const { data, error } = await admin
+      .from("leave_plan_requests")
+      .select(leaveMemoSelect)
+      .in("status", leaveMemoStatuses)
       .or("is_archived.is.null,is_archived.eq.false")
       .order("created_at", { ascending: false })
-      .limit(isNationwideLeaveRecordsViewer ? 1000 : 300)
+      .limit(300)
     if (error) console.error("[secretary-memos] Leave memo query failed:", error.message)
     rawLeaveMemos = data || []
   }
@@ -159,15 +184,21 @@ export default async function SecretaryMemosPage() {
       : rawLeaveMemos
 
   // Fetch user profiles for those leave memos separately
-  const leaveUserIds = [...new Set(visibleRawLeaveMemos.map((l: any) => l.user_id).filter(Boolean))]
-  const { data: leaveProfiles } = leaveUserIds.length > 0
-    ? await admin
-        .from("user_profiles")
-        .select("id, first_name, last_name, employee_id, profile_image_url, department_id, assigned_location_id, region_id, staff_category, position, departments(name), geofence_locations!user_profiles_assigned_location_id_fkey(name)")
-        .in("id", leaveUserIds)
-    : { data: [] }
-
-  const leaveProfileMap = new Map((leaveProfiles || []).map((p: any) => [p.id, p]))
+  const leaveUserIds = [...new Set(visibleRawLeaveMemos.map((l: any) => String(l.user_id || "")).filter(Boolean))]
+  const leaveProfileChunks: string[][] = []
+  for (let index = 0; index < leaveUserIds.length; index += 150) {
+    leaveProfileChunks.push(leaveUserIds.slice(index, index + 150))
+  }
+  const leaveProfileResults = await Promise.all(leaveProfileChunks.map((ids) =>
+    admin
+      .from("user_profiles")
+      .select("id, first_name, last_name, employee_id, profile_image_url, department_id, assigned_location_id, region_id, staff_category, position, departments(name), geofence_locations!user_profiles_assigned_location_id_fkey(name)")
+      .in("id", ids),
+  ))
+  const profileError = leaveProfileResults.find((result) => result.error)?.error
+  if (profileError) console.error("[secretary-memos] Some leave memo locations could not be loaded:", profileError.message)
+  const leaveProfiles = leaveProfileResults.flatMap((result) => result.data || [])
+  const leaveProfileMap = new Map(leaveProfiles.map((p: any) => [p.id, p]))
 
   // Normalise to the shape the client expects
   const leaveMemos = visibleRawLeaveMemos.map((leave: any) => ({
