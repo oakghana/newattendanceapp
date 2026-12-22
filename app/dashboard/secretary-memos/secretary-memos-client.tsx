@@ -61,7 +61,7 @@ interface LeaveMemo {
     staff_category?: string | null
     position?: string | null
     departments: { name: string } | null
-    geofence_locations?: { name: string } | { name: string }[] | null
+    geofence_locations?: { name: string; districts?: { name: string } | { name: string }[] | null } | { name: string; districts?: { name: string } | { name: string }[] | null }[] | null
   } | null
 }
 
@@ -144,7 +144,9 @@ function leaveDays(start: string, end: string) {
 function getLeaveMemoLocation(memo: LeaveMemo): string {
   const locations = memo.user_profiles?.geofence_locations
   const location = Array.isArray(locations) ? locations[0] : locations
-  return String(location?.name || "").trim()
+  const districts = location?.districts
+  const district = Array.isArray(districts) ? districts[0] : districts
+  return String(district?.name || location?.name || "").trim()
 }
 
 function leaveStartMonthKey(value?: string | null): string {
@@ -196,6 +198,9 @@ const LOAN_STATUS_MAP: Record<string, { label: string; color: string }> = {
 
 const LEAVE_STATUS_MAP: Record<string, { label: string; color: string }> = {
   approved: { label: "Regional Manager Approved", color: "bg-emerald-100 text-emerald-800 border-emerald-200" },
+  regional_manager_approved: { label: "Regional Manager Approved", color: "bg-emerald-100 text-emerald-800 border-emerald-200" },
+  pending_regional_manager_approval: { label: "Awaiting Regional Manager Approval", color: "bg-amber-100 text-amber-800 border-amber-200" },
+  pending_regional_hr_review: { label: "Pending Regional HR Review", color: "bg-sky-100 text-sky-800 border-sky-200" },
   hr_approved: { label: "HR Approved", color: "bg-blue-100 text-blue-800 border-blue-200" },
   hod_approved: { label: "HOD Approved", color: "bg-teal-100 text-teal-800 border-teal-200" },
 }
@@ -842,10 +847,10 @@ export function SecretaryMemosClient({ profile, loanMemos, leaveMemos, approvedM
                   </select>
                 </div>
                 <div className="flex flex-col gap-1">
-                  <label htmlFor="leave-memos-location-filter" className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Location</label>
+                  <label htmlFor="leave-memos-location-filter" className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">District / location</label>
                   <select
                     id="leave-memos-location-filter"
-                    aria-label="Filter leave memos by staff location"
+                    aria-label="Filter leave memos by staff district or location"
                     value={leaveLocationFilter}
                     onChange={(event) => { setLeaveLocationFilter(event.target.value); setLeavePage(1) }}
                     className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-teal-300"

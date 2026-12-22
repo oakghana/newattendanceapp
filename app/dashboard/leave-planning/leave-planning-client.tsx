@@ -1350,6 +1350,8 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
   const [regionalReferenceEditingId, setRegionalReferenceEditingId] = useState<string | null>(null)
   const [regionalReferenceValue, setRegionalReferenceValue] = useState("")
   const [regionalReferenceReason, setRegionalReferenceReason] = useState("")
+  const [regionalThroughEditingId, setRegionalThroughEditingId] = useState<string | null>(null)
+  const [regionalThroughReason, setRegionalThroughReason] = useState("")
   const [hrOfficeControlsExpanded, setHrOfficeControlsExpanded] = useState(false)
   const [allRequestsSearch, setAllRequestsSearch] = useState("")
   const [allRequestsStatusFilter, setAllRequestsStatusFilter] = useState("all")
@@ -3579,6 +3581,52 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       await loadData()
     } catch (error) {
       toast({ title: "Reference correction failed", description: error instanceof Error ? error.message : "Please try again.", variant: "destructive" })
+    } finally {
+      setOfficeSubmitting(null)
+    }
+  }
+
+  const saveForwardedRegionalThrough = async (requestId: string) => {
+    const request = regionalForwardedRequests.find((row: any) => String(row.id) === requestId)
+      || allRequestsSource.find((row: any) => String(row.id) === requestId)
+    const leaveType = String(request?.leave_type_key || "").toLowerCase().replace(/_/g, " ")
+    const isAnnualRegionalMemo = ["annual", "annual leave"].includes(leaveType)
+    const memoThrough = validateMemoThrough(officeMemoThrough[requestId] || normalizeMemoThrough(request?.adjustment_breakdown?.memo_through))
+    const reason = regionalThroughReason.trim()
+    if (!isRegionalHr || !request || !isAnnualRegionalMemo || !isRegionalManagerForwardedRequest(request) || String(request.status || "").toLowerCase().includes("reject")) {
+      toast({ title: "This request is no longer available for Through correction.", variant: "destructive" })
+      return
+    }
+    if (!memoThrough) {
+      toast({ title: "THRO details required", description: "Complete the title, organization, and office/region fields.", variant: "destructive" })
+      return
+    }
+    if (reason.length < 5) {
+      toast({ title: "Correction reason required", description: "Explain the Through correction in at least 5 characters.", variant: "destructive" })
+      return
+    }
+
+    setOfficeSubmitting(requestId)
+    try {
+      const response = await fetch("/api/leave/regional-memo-through", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ leave_plan_request_id: requestId, memo_through: memoThrough, reason }),
+      })
+      const result = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(result.error || "Could not correct the memo Through section.")
+      if (result.memo_through) {
+        setOfficeMemoThrough((current) => ({ ...current, [requestId]: normalizeMemoThrough(result.memo_through) }))
+      }
+      setRegionalThroughEditingId(null)
+      setRegionalThroughReason("")
+      toast({
+        title: result.changed === false ? "Through section unchanged" : "Through section corrected",
+        description: result.changed === false ? "The saved routing lines are already current." : "The memo copy now uses the corrected Through section. The approval status was not changed.",
+      })
+      await loadData()
+    } catch (error) {
+      toast({ title: "Through correction failed", description: error instanceof Error ? error.message : "Please try again.", variant: "destructive" })
     } finally {
       setOfficeSubmitting(null)
     }
@@ -6601,8 +6649,9 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                                               setRegionalForwardedEditingId(null)
                                               return
                                             }
-                                            setRegionalReferenceEditingId(null)
-                                            setRegionalForwardedEditingId(String(request.id))
+                                              setRegionalReferenceEditingId(null)
+                                              setRegionalThroughEditingId(null)
+                                              setRegionalForwardedEditingId(String(request.id))
                                             setOfficeAdjStart((current) => ({ ...current, [request.id]: String(request.adjusted_start_date || request.preferred_start_date || "") }))
                                             setOfficeAdjEnd((current) => ({ ...current, [request.id]: String(request.adjusted_end_date || request.preferred_end_date || "") }))
                                             setOfficeRefNumber((current) => ({ ...current, [request.id]: getSavedRegionalReference(request) }))
@@ -6622,12 +6671,36 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                                               return
                                             }
                                             setRegionalForwardedEditingId(null)
+                                            setRegionalThroughEditingId(null)
                                             setRegionalReferenceEditingId(String(request.id))
                                             setRegionalReferenceValue(getSavedRegionalReference(request))
                                             setRegionalReferenceReason("")
                                           }}
                                         >
                                           {regionalReferenceEditingId === String(request.id) ? "Cancel correction" : "Correct memo reference"}
+                                        </Button>
+                                      )}
+                                      {isRegionalHr && isRegionalManagerForwardedRequest(request) && !String(request.status || "").toLowerCase().includes("reject") && (
+                                        <Button
+                                          size="sm"
+                                          variant="outline"
+                                          onClick={() => {
+                                            const requestId = String(request.id)
+                                            if (regionalThroughEditingId === requestId) {
+                                              setRegionalThroughEditingId(null)
+                                              return
+                                            }
+                                            setRegionalForwardedEditingId(null)
+                                            setRegionalReferenceEditingId(null)
+                                            setOfficeMemoThrough((current) => ({
+                                              ...current,
+                                              [requestId]: normalizeMemoThrough(request.adjustment_breakdown?.memo_through),
+                                            }))
+                                            setRegionalThroughEditingId(requestId)
+                                            setRegionalThroughReason("")
+                                          }}
+                                        >
+                                          {regionalThroughEditingId === String(request.id) ? "Cancel THRO correction" : "Correct THRO"}
                                         </Button>
                                       )}
                                     </div>
@@ -6674,6 +6747,36 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                                         </Button>
                                       </div>
                                     </div>
+                                  )}
+                                  {regionalThroughEditingId === String(request.id) && isRegionalHr && isRegionalManagerForwardedRequest(request) && (
+                                    <fieldset className="grid gap-3 rounded-lg border border-sky-200 bg-sky-50/50 p-3">
+                                      <legend className="px-1 text-sm font-semibold text-sky-950">Correct memo THRO / Through section</legend>
+                                      <p className="text-xs leading-relaxed text-sky-900">This updates the routing lines printed on future memo downloads. The Regional Manager decision stays unchanged, and the correction is audited.</p>
+                                      <div className="grid gap-3 sm:grid-cols-2">
+                                        <div className="space-y-1">
+                                          <Label htmlFor={`correct-through-title-${request.id}`}>Through title</Label>
+                                          <Input id={`correct-through-title-${request.id}`} maxLength={120} value={officeMemoThrough[request.id]?.title ?? DEFAULT_MEMO_THROUGH.title} onChange={(event) => setOfficeMemoThrough((current) => ({ ...current, [request.id]: { ...(current[request.id] || DEFAULT_MEMO_THROUGH), title: event.target.value } }))} />
+                                        </div>
+                                        <div className="space-y-1">
+                                          <Label htmlFor={`correct-through-office-${request.id}`}>Office / region</Label>
+                                          <Input id={`correct-through-office-${request.id}`} maxLength={120} value={officeMemoThrough[request.id]?.office ?? DEFAULT_MEMO_THROUGH.office} onChange={(event) => setOfficeMemoThrough((current) => ({ ...current, [request.id]: { ...(current[request.id] || DEFAULT_MEMO_THROUGH), office: event.target.value } }))} />
+                                        </div>
+                                        <div className="space-y-1 sm:col-span-2">
+                                          <Label htmlFor={`correct-through-organization-${request.id}`}>Organization</Label>
+                                          <Input id={`correct-through-organization-${request.id}`} maxLength={160} value={officeMemoThrough[request.id]?.organization ?? DEFAULT_MEMO_THROUGH.organization} onChange={(event) => setOfficeMemoThrough((current) => ({ ...current, [request.id]: { ...(current[request.id] || DEFAULT_MEMO_THROUGH), organization: event.target.value } }))} />
+                                        </div>
+                                        <div className="space-y-1 sm:col-span-2">
+                                          <Label htmlFor={`correct-through-reason-${request.id}`}>Correction reason</Label>
+                                          <Textarea id={`correct-through-reason-${request.id}`} value={regionalThroughReason} onChange={(event) => setRegionalThroughReason(event.target.value)} maxLength={1000} rows={2} placeholder="Explain why the Through section is being corrected" />
+                                        </div>
+                                      </div>
+                                      <div className="flex justify-end gap-2">
+                                        <Button type="button" size="sm" variant="outline" onClick={() => setRegionalThroughEditingId(null)}>Cancel</Button>
+                                        <Button type="button" size="sm" disabled={officeSubmitting === String(request.id) || regionalThroughReason.trim().length < 5 || !validateMemoThrough(officeMemoThrough[request.id] || DEFAULT_MEMO_THROUGH)} onClick={() => void saveForwardedRegionalThrough(String(request.id))}>
+                                          {officeSubmitting === String(request.id) ? "Saving…" : "Save THRO correction"}
+                                        </Button>
+                                      </div>
+                                    </fieldset>
                                   )}
                                 </CardContent>
                               </Card>
