@@ -4980,7 +4980,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                             </div>
                           </div>
                           <h2 className="border-y border-border py-3 text-center text-sm font-bold uppercase underline">
-                            {regionalManagerMemoSubject || `ANNUAL LEAVE ADVICE FOR ${new Date().getFullYear()}`}
+                            {regionalManagerMemoSubject || `ANNUAL LEAVE ADVICE FOR ${String(regionalManagerMemoTable.startDate || '').match(/^(\d{4})/)?.[1] || new Date().getFullYear() + 1}`}
                           </h2>
                           <div className="min-h-28 whitespace-pre-wrap text-sm leading-6 text-foreground">
                             {regionalManagerMemoBody || "The memo body is empty. Add leave details in the editor before saving."}

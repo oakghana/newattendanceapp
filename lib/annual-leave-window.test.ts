@@ -3,6 +3,7 @@ import {
   getAnnualLeaveWindowState,
   isAnnualLeaveSubmissionAllowed,
 } from "./annual-leave-window"
+import { resolveAnnualLeaveAdviceYear } from "./leave-planning"
 
 const closedSettings = {
   annualLeaveSubmissionWindow2027: { isOpen: false },
@@ -11,6 +12,17 @@ const closedSettings = {
 const openSettings = {
   annualLeaveSubmissionWindow2027: { isOpen: true },
 }
+
+describe("annual leave advice year", () => {
+  it("uses the leave start year instead of a stale stored period", () => {
+    expect(resolveAnnualLeaveAdviceYear("2027-01-06", "2026", 2028)).toBe("2027")
+  })
+
+  it("falls back to the stored leave period, then the upcoming annual year", () => {
+    expect(resolveAnnualLeaveAdviceYear(undefined, "2027/2028", 2029)).toBe("2027")
+    expect(resolveAnnualLeaveAdviceYear(undefined, undefined, 2027)).toBe("2027")
+  })
+})
 
 describe("2027 annual leave submission window", () => {
   it("keeps the regular window open through the December 14 deadline", () => {

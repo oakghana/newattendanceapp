@@ -4,7 +4,7 @@ import autoTable from "jspdf-autotable"
 import fs from "fs"
 import path from "path"
 import { createAdminClient, createClient } from "@/lib/supabase/server"
-import { isHrApproverRole, isHrLeaveOfficeRole, isManagerRole, isStaffRole, calculateWorkingDays } from "@/lib/leave-planning"
+import { isHrApproverRole, isHrLeaveOfficeRole, isManagerRole, isStaffRole, calculateWorkingDays, resolveAnnualLeaveAdviceYear } from "@/lib/leave-planning"
 import { resolveEntitlementFromProfile } from "@/lib/annual-leave-entitlement"
 import { isHrRecordsRole } from "@/lib/hr-workflow"
 import { calculateAnnualLeaveMemoBreakdown, calculateAnnualLeaveMemoDates, extractAlreadyEnjoyedDays, getNextWorkingDay } from "@/lib/annual-leave-calculator"
@@ -188,17 +188,22 @@ function pickBestSignature(rows: any[]): any | null {
 }
 
 /** Returns the official subject heading per leave type (no "RE:" prefix).
- *  NOTE: draftSubject is intentionally ignored — stale database values from old
- *  records contain wrong leave-type text (e.g. casual leave stored with an
- *  annual leave subject). The generated subject is always authoritative.
+ * Default subjects ignore stale draft text; approved Regional Manager drafts may
+ * preserve custom wording, but their annual year is synchronized to the leave dates.
  */
 function getMemoSubject(leaveTypeKey: string, leavePeriod: string, draftSubject?: string | null, allowManagerDraft = false): string {
-  if (allowManagerDraft && String(draftSubject || "").trim()) return String(draftSubject).trim()
-  // Use current year (2026) for annual leave memos instead of the leave period start year
-  const currentYear = new Date().getFullYear()
-  const yearPart = String(currentYear)
+  const normalizedLeaveType = String(leaveTypeKey || "annual").toLowerCase().replace(/[\s-]+/g, "_")
+  const isAnnual = normalizedLeaveType === "annual" || normalizedLeaveType === "annual_leave"
+  const yearPart = isAnnual
+    ? resolveAnnualLeaveAdviceYear(leavePeriod)
+    : String(leavePeriod || new Date().getFullYear())
+  const savedSubject = String(draftSubject || "").trim()
+  if (allowManagerDraft && savedSubject) {
+    return isAnnual ? savedSubject.replace(/(annual leave advice for\s+)\d{4}/i, `$1${yearPart}`) : savedSubject
+  }
   const map: Record<string, string> = {
     annual:           `ANNUAL LEAVE ADVICE FOR ${yearPart}`,
+    annual_leave:     `ANNUAL LEAVE ADVICE FOR ${yearPart}`,
     casual:           "RE: CASUAL LEAVE",
     sick:             "RE: SICK LEAVE",
     maternity:        "RE: MATERNITY LEAVE",
@@ -209,7 +214,7 @@ function getMemoSubject(leaveTypeKey: string, leavePeriod: string, draftSubject?
     no_pay:           "RE: LEAVE WITHOUT PAY",
     leave_of_absence: "RE: LEAVE OF ABSENCE",
   }
-  return map[String(leaveTypeKey || "annual").toLowerCase()] || `${leaveTypeLabel(leaveTypeKey).toUpperCase()} ADVICE FOR ${yearPart}`
+  return map[normalizedLeaveType] || `${leaveTypeLabel(leaveTypeKey).toUpperCase()} ADVICE FOR ${yearPart}`
 }
 
 /**
@@ -217,7 +222,7 @@ function getMemoSubject(leaveTypeKey: string, leavePeriod: string, draftSubject?
  * Returns { paragraphs: string[], closing: string, useTable: boolean } where
  * useTable=true means annual leave table format should be rendered by the PDF layer.
  */
-function buildBuiltinBody(lr: any, effectiveStart: string, effectiveEnd: string, effectiveDays: number, returnDateIso: string, holidays: string[] = []): {
+function buildBuiltinBody(lr: any, effectiveStart: string, effectiveEnd: string, effectiveDays: number, returnDateIso: string, holidays: string[] = [], annualMemoYear?: string): {
   paragraphs: string[]
   closing: string
   useTable: boolean
@@ -229,9 +234,10 @@ function buildBuiltinBody(lr: any, effectiveStart: string, effectiveEnd: string,
   const startFormal = fmtFormalDate(effectiveStart)
   const endFormal = fmtFormalDate(effectiveEnd)
   const returnFormal = fmtFormalDateWithWeekday(returnDateIso)
-  // Use current year for annual leave period, not the stored leave_year_period which may be outdated
   const currentYear = new Date().getFullYear()
-  const yearPart = leaveType === "annual" ? String(currentYear) : String(lr.leave_year_period || `${currentYear}/${currentYear + 1}`)
+  const yearPart = leaveType === "annual" || leaveType === "annual_leave"
+    ? annualMemoYear || resolveAnnualLeaveAdviceYear(effectiveStart, lr.leave_year_period)
+    : String(lr.leave_year_period || `${currentYear}/${currentYear + 1}`)
   const calYear = yearPart.split("/")[0]
   const travellingDays = Number(lr.travelling_days_added || 0)
   
@@ -868,8 +874,8 @@ export async function GET(
     const usableDraftBody = leaveTypeKey === "annual" && !regionalManagerMemoDraft ? "" : safeDraftBody
 
     // Subject (use memo_draft_subject override if present, else per-type heading)
-    const memoYear = leaveTypeKey === "annual"
-      ? String(effectiveStart || "").slice(0, 4) || String(new Date().getFullYear() + 1)
+    const memoYear = leaveTypeKey === "annual" || leaveTypeKey === "annual_leave"
+      ? resolveAnnualLeaveAdviceYear(effectiveStart, lr.leave_year_period)
       : String(lr.leave_year_period || "").split("/")[0]
     const subject = getMemoSubject(leaveTypeKey, memoYear, safeDraftSubject, regionalManagerMemoDraft)
 
@@ -883,8 +889,9 @@ export async function GET(
       return_to_work_date: fmtFormalDateWithWeekday(returnDateIso),
     }
     const renderedDraftBody = renderMemoTemplate(usableDraftBody, templateData)
-    const draftBody = leaveTypeKey === "annual"
+    const draftBody = leaveTypeKey === "annual" || leaveTypeKey === "annual_leave"
       ? syncAnnualMemoDraftDates(renderedDraftBody, templateData)
+        .replace(/(respect of the year January to December\s+)\d{4}/i, `$1${memoYear}`)
       : renderedDraftBody
 
     let paragraphs: string[]
@@ -894,7 +901,7 @@ export async function GET(
     let tableTravellingDays = 0
 
     if (leaveTypeKey === "annual") {
-      const built = buildBuiltinBody(lr, effectiveStart, adjustedEffectiveEnd, isCalendarLeave ? calendarEffectiveDays : effectiveDays, returnDateIso, holidayDatesForMemo)
+      const built = buildBuiltinBody(lr, effectiveStart, adjustedEffectiveEnd, isCalendarLeave ? calendarEffectiveDays : effectiveDays, returnDateIso, holidayDatesForMemo, memoYear)
       paragraphs = draftBody
         ? draftBody.split(/\n{2,}/).map((paragraph) => paragraph.trim()).filter(Boolean)
         : built.paragraphs
@@ -910,7 +917,7 @@ export async function GET(
       closingLine = ""
       useTable = false
     } else {
-      const built = buildBuiltinBody(lr, effectiveStart, adjustedEffectiveEnd, isCalendarLeave ? calendarEffectiveDays : effectiveDays, returnDateIso, holidayDatesForMemo)
+      const built = buildBuiltinBody(lr, effectiveStart, adjustedEffectiveEnd, isCalendarLeave ? calendarEffectiveDays : effectiveDays, returnDateIso, holidayDatesForMemo, memoYear)
       paragraphs = built.paragraphs
       closingLine = built.closing
       // The official leave-period table is exclusively for annual leave.

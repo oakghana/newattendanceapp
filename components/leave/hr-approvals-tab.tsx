@@ -25,6 +25,7 @@ import {
 } from 'lucide-react'
 import { useToast } from '@/hooks/use-toast'
 import { TrackedMemoEditor } from '@/components/memo/tracked-memo-editor'
+import { resolveAnnualLeaveAdviceYear } from '@/lib/leave-planning'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -141,6 +142,14 @@ const buildRefNo = (req: LeaveRequest) => {
 const leaveYear = (period?: string | null) => {
   if (!period) return String(new Date().getFullYear() - 1)
   return period.split('/')[0] || period
+}
+
+const leaveAdviceYear = (req: LeaveRequest) => {
+  const leaveType = String(req.leave_type_key || '').toLowerCase().replace(/[\s-]+/g, '_')
+  if (leaveType === 'annual' || leaveType === 'annual_leave') {
+    return resolveAnnualLeaveAdviceYear(req.adjusted_start_date || req.preferred_start_date, req.leave_year_period)
+  }
+  return leaveYear(req.leave_year_period)
 }
 
 const MANDATORY_LEAVE_MEMO_CC = [
@@ -387,7 +396,7 @@ function QccMemoPreviewModal({
   const position = req.user?.position || ''
   const dept = req.user?.departments?.name || ''
   const leaveType = leaveTypeUpper(req.leave_type_key)
-  const yearLabel = leaveYear(req.leave_year_period)
+  const yearLabel = leaveAdviceYear(req)
 
   const startDate = req.adjusted_start_date || req.preferred_start_date
   const endDate = req.adjusted_end_date || req.preferred_end_date
@@ -415,8 +424,16 @@ function QccMemoPreviewModal({
   const refNo = buildRefNo(req)
   const today = fmtDateOrdinal(new Date().toISOString())
   const serial = `${staffSerial.replace(/\s/g, '')}`.toUpperCase() || 'S/N'
-  const previewSubject = String(memoSubject || req.memo_draft_subject || '').trim() || `${leaveType} LEAVE ADVICE FOR ${yearLabel}`
-  const previewParagraphs = splitMemoParagraphs(memoBody || req.memo_draft_body)
+  const isAnnualMemo = ['annual', 'annual_leave'].includes(String(req.leave_type_key || '').toLowerCase().replace(/[\s-]+/g, '_'))
+  const rawPreviewSubject = String(memoSubject || req.memo_draft_subject || '').trim()
+  const correctedDraftSubject = isAnnualMemo
+    ? rawPreviewSubject.replace(/(annual leave advice for\s+)\d{4}/i, `$1${yearLabel}`)
+    : rawPreviewSubject
+  const previewSubject = correctedDraftSubject || `${leaveType} LEAVE ADVICE FOR ${yearLabel}`
+  const rawPreviewParagraphs = splitMemoParagraphs(memoBody || req.memo_draft_body)
+  const previewParagraphs = isAnnualMemo
+    ? rawPreviewParagraphs.map((paragraph) => paragraph.replace(/(respect of the year January to December\s+)\d{4}/i, `$1${yearLabel}`))
+    : rawPreviewParagraphs
   const hasEditedBody = previewParagraphs.length > 0
   const previewCc = buildLeaveMemoCc(memoCc || req.memo_draft_cc)
     .split('\n')

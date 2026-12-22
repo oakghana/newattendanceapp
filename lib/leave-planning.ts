@@ -43,6 +43,17 @@ export type LeavePlanStatus =
 
 export type LeavePlanReviewDecision = "pending" | "approved" | "recommend_change" | "rejected"
 
+export function resolveAnnualLeaveAdviceYear(
+  startDate: unknown,
+  leaveYearPeriod?: unknown,
+  fallbackYear = new Date().getFullYear() + 1,
+): string {
+  const startYear = String(startDate || "").match(/^(\d{4})/)?.[1]
+  if (startYear) return startYear
+  const periodYear = String(leaveYearPeriod || "").match(/^(\d{4})/)?.[1]
+  return periodYear || String(fallbackYear)
+}
+
 /** Statuses that require HOD/manager action */
 export const HOD_PENDING_STATUSES: LeavePlanStatus[] = [
   "pending_hod_review",
