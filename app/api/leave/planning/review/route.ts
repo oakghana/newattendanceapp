@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { notifyLeaveHodApproved, notifyLeaveHodDecision } from "@/lib/workflow-emails"
 import { createAdminClient, createClient } from "@/lib/supabase/server"
 import { calculateRequestedDays, summarizeManagerReviewStatus, type LeavePlanReviewDecision } from "@/lib/leave-planning"
-import { hasReviewerActedOnLeaveStage, isAnnualLeave, canNonRegionalPipelineAct, canRegionalPipelineAct, isHodExemptRole, isSelfLeaveWorkflowRoute } from "@/lib/hr-workflow"
+import { hasReviewerActedOnLeaveStage, isAnnualLeave, canNonRegionalPipelineAct, canRegionalPipelineAct, isHodExemptRole, isSelfLeaveWorkflowRoute, isAccountsExecutiveDepartmentHead, isExcludedLocation } from "@/lib/hr-workflow"
 import { isManagerLeaveCategory } from "@/lib/leave-memo-access"
 import { findRegionalManagerReviewersForStaff, isRegionalManagerScopeMatch, resolveOwnedLocationIdsForRegionalManager, resolveOwnedLocationIdsForRegionalOffice } from "@/lib/regional-manager-scope"
 import { getSavedRegionalReference, isRegionalManagerApprovalStageOpen, isRegionalManagerApprovalWindowOpen, isRegionalManagerMemoTableSourceCurrent } from "@/lib/regional-leave-queue"
@@ -70,7 +70,7 @@ export async function POST(request: NextRequest) {
 
     const { data: profile, error: profileError } = await admin
       .from("user_profiles")
-      .select("id, role, assigned_location_id, region_id, department_id, first_name, last_name, position, signature_data_url")
+      .select("id, role, assigned_location_id, region_id, department_id, first_name, last_name, position, signature_data_url, departments(name, code), geofence_locations!user_profiles_assigned_location_id_fkey(name)")
       .eq("id", user.id)
       .single()
 
@@ -88,6 +88,14 @@ export async function POST(request: NextRequest) {
       .replace(/[-\s]+/g, "_")
 
     const isAdmin = role === "admin" || role === "administrator"
+    const actorLocation = Array.isArray((profile as any).geofence_locations) ? (profile as any).geofence_locations[0] : (profile as any).geofence_locations
+    const actorDepartment = Array.isArray((profile as any).departments) ? (profile as any).departments[0] : (profile as any).departments
+    const isAccountsExecutiveHod = isAccountsExecutiveDepartmentHead({
+      role,
+      departmentName: actorDepartment?.name,
+      departmentCode: actorDepartment?.code,
+      locationName: actorLocation?.name,
+    })
 
     if (!["admin", "administrator", "district_officer", "regional_manager", "regional_manager_officer", "department_head", "hod", "transport_manager", "accounts_executive", "managing_director", "hr", "hr_office", "hr_leave_office", "leave_loan_officer", "hr_executive", "manager_hr", "director_hr", "regional_hr", "regional_hr_head", "regional_hr_office", "regional_hr_officer", "regional_hr_leave_office", "regional_leave_office"].includes(role)) {
       return NextResponse.json({ error: "Only regional managers and department heads can review this request." }, { status: 403 })
@@ -284,7 +292,7 @@ export async function POST(request: NextRequest) {
 
       const { data: targetRequest, error: targetRequestError } = await admin
         .from("leave_plan_requests")
-        .select("id, user_id, leave_type_key, workflow_route, workflow_stage, status, regional_hr_office_user_id, user_profiles:user_id(assigned_location_id, region_id, department_id)")
+        .select("id, user_id, leave_type_key, workflow_route, workflow_stage, status, regional_hr_office_user_id, user_profiles:user_id(assigned_location_id, region_id, department_id, departments(name, code), geofence_locations!user_profiles_assigned_location_id_fkey(name))")
         .eq("id", leave_plan_request_id)
         .maybeSingle()
 
@@ -301,16 +309,21 @@ export async function POST(request: NextRequest) {
       if (isAdminReviewer) {
         // Admin is a nationwide leave reviewer and may act on any current stage.
       } else if (isDepartmentHeadReviewer) {
-        // Department heads are scoped by an explicit staff-to-HOD linkage
-        // (a staff member can be linked to more than one HOD), not by
-        // location/region — that scoping is for the regional pipeline only.
+        // Explicit HOD links remain authoritative; qualifying Accounts Executives
+        // also receive an implicit department scope for nonregional staff.
         const { data: hodLinkage } = await admin
           .from("loan_hod_linkages")
           .select("id")
           .eq("hod_user_id", user.id)
           .eq("staff_user_id", (targetRequest as any).user_id)
           .maybeSingle()
-        if (!hodLinkage) {
+        const targetProfile = Array.isArray(targetRequest.user_profiles) ? targetRequest.user_profiles[0] : targetRequest.user_profiles
+        const targetLocation = Array.isArray(targetProfile?.geofence_locations) ? targetProfile.geofence_locations[0] : targetProfile?.geofence_locations
+        const implicitAccountsHodScope = isAccountsExecutiveHod
+          && !isRegionalRequest
+          && Boolean(profile.department_id && targetProfile?.department_id === profile.department_id)
+          && isExcludedLocation(targetLocation?.name)
+        if (!hodLinkage && !implicitAccountsHodScope) {
           return NextResponse.json({ error: "This staff member is not linked to you as HOD." }, { status: 403 })
         }
       } else if (isHrExecutiveReviewer) {

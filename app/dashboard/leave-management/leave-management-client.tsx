@@ -442,7 +442,7 @@ export function LeaveManagementClient({
   const exportAnnualLeaveToExcel = async () => {
     try {
       const normalizedRole = String(userRole || "").toLowerCase().replace(/[-\s]+/g, "_")
-      const isAuthorized = ["department_head", "accounts_executive", "regional_manager", "hr_officer", "manager_hr", "director_hr", "hr_director", "admin", "hr_leave_office", "leave_loan_officer"].includes(normalizedRole)
+      const isAuthorized = ["department_head", "regional_manager", "hr_officer", "manager_hr", "director_hr", "hr_director", "admin", "hr_leave_office", "leave_loan_officer"].includes(normalizedRole) || isAccountsExecutiveHod
 
       if (!isAuthorized) {
         toast({ title: "Access Denied", description: "Only HOD/RM and HR can export annual leave.", variant: "destructive" })
@@ -453,7 +453,7 @@ export function LeaveManagementClient({
 
       const params = new URLSearchParams({
         location_id: annualExportFilters.locationId || (normalizedRole === "regional_manager" ? userLocationId || "" : ""),
-        department_id: annualExportFilters.departmentId || (normalizedRole === "department_head" ? userDepartment || "" : ""),
+        department_id: annualExportFilters.departmentId || (normalizedRole === "department_head" || isAccountsExecutiveHod ? userDepartment || "" : ""),
       })
       if (annualExportFilters.status) params.set("status", annualExportFilters.status)
       if (annualExportFilters.leaveYear) params.set("leave_year", annualExportFilters.leaveYear)
@@ -740,7 +740,7 @@ export function LeaveManagementClient({
 
   const handleApprove = async (notificationId: string) => {
     const normalized = String(userRole || "").toLowerCase().replace(/[\s-]+/g, "_")
-    const canManageLeave = isAssignedHod || ["admin", "department_head", "accounts_executive", "regional_manager", "regional_manager_officer", "hr_officer", "manager_hr", "director_hr", "hr_director", "hr_leave_office", "leave_loan_officer", "regional_hr", "regional_hr_leave_office", "regional_leave_office"].includes(normalized)
+    const canManageLeave = isAssignedHod || ["admin", "department_head", "regional_manager", "regional_manager_officer", "hr_officer", "manager_hr", "director_hr", "hr_director", "hr_leave_office", "leave_loan_officer", "regional_hr", "regional_hr_leave_office", "regional_leave_office"].includes(normalized)
     if (!canManageLeave) {
       showUnderReviewToast()
       return
@@ -785,7 +785,7 @@ export function LeaveManagementClient({
 
   const handleDismiss = async (notificationId: string, reason: string) => {
     const normalized = String(userRole || "").toLowerCase().replace(/[\s-]+/g, "_")
-    const canManageLeave = isAssignedHod || ["admin", "department_head", "accounts_executive", "regional_manager", "regional_manager_officer", "hr_officer", "manager_hr", "director_hr", "hr_director", "hr_leave_office", "leave_loan_officer", "regional_hr", "regional_hr_leave_office", "regional_leave_office"].includes(normalized)
+    const canManageLeave = isAssignedHod || ["admin", "department_head", "regional_manager", "regional_manager_officer", "hr_officer", "manager_hr", "director_hr", "hr_director", "hr_leave_office", "leave_loan_officer", "regional_hr", "regional_hr_leave_office", "regional_leave_office"].includes(normalized)
     if (!canManageLeave) {
       showUnderReviewToast()
       return
@@ -887,6 +887,7 @@ export function LeaveManagementClient({
 
   const normalizedRole = String(userRole || "").toLowerCase().trim().replace(/[-\s]+/g, "_")
   const isAdmin = normalizedRole === "admin" || normalizedRole === "administrator"
+  const isAccountsExecutiveHod = normalizedRole === "accounts_executive" && isAssignedHod
   const isItAdmin = normalizedRole === "it_admin"
   const isAdministrator = isAdmin && !isItAdmin
   // All authenticated users can access their leave request hub. This does not
@@ -1873,7 +1874,7 @@ export function LeaveManagementClient({
       )}
 
       {/* Export Annual Leave Card - HOD/RM/HR Only */}
-      {["department_head", "accounts_executive", "regional_manager", "hr_officer", "manager_hr", "director_hr", "hr_director", "hr_leave_office", "leave_loan_officer", "regional_hr", "regional_hr_leave_office", "regional_leave_office", "hr_office", "hr", "admin"].includes(String(userRole || "").toLowerCase().replace(/[-\s]+/g, "_")) && (
+      {(["department_head", "regional_manager", "hr_officer", "manager_hr", "director_hr", "hr_director", "hr_leave_office", "leave_loan_officer", "regional_hr", "regional_hr_leave_office", "regional_leave_office", "hr_office", "hr", "admin"].includes(String(userRole || "").toLowerCase().replace(/[-\s]+/g, "_")) || isAccountsExecutiveHod) && (
         <Card className="border border-purple-200 bg-gradient-to-br from-purple-50 to-indigo-50/50">
           <CardHeader className="pb-4">
             <CardTitle className="text-lg font-bold text-purple-900 flex items-center gap-2">
@@ -1883,7 +1884,7 @@ export function LeaveManagementClient({
             <CardDescription className="text-purple-700">Download all staff annual leave requests for your department/region as an Excel file</CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
-            {!["department_head", "regional_manager"].includes(String(userRole || "").toLowerCase().replace(/[-\s]+/g, "_")) ? (
+            {!["department_head", "regional_manager"].includes(String(userRole || "").toLowerCase().replace(/[-\s]+/g, "_")) && !isAccountsExecutiveHod ? (
               <div className="grid gap-3 sm:grid-cols-4">
                 <div className="space-y-1">
                   <Label className="text-xs text-purple-900">Location ID (optional)</Label>
@@ -1903,7 +1904,7 @@ export function LeaveManagementClient({
                 </div>
               </div>
             ) : (
-              <p className="rounded-md bg-purple-100 px-3 py-2 text-sm text-purple-900">Your export is automatically restricted to your assigned {String(userRole).toLowerCase().includes("regional") ? "location" : "department"}.</p>
+              <p className="rounded-md bg-purple-100 px-3 py-2 text-sm text-purple-900">{isAccountsExecutiveHod ? "Your export is restricted to the Accounts department at Head Office and other nonregional locations." : `Your export is automatically restricted to your assigned ${String(userRole).toLowerCase().includes("regional") ? "location" : "department"}.`}</p>
             )}
             <Button
               onClick={exportAnnualLeaveToExcel}

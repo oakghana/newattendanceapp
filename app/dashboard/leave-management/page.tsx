@@ -192,21 +192,32 @@ export default async function LeaveManagementPage() {
       // Query direct request assignment even when legacy linkage tables are empty.
       {
         const requestSelect = "id, user_id, hod_user_id, preferred_start_date, preferred_end_date, reason, leave_type_key, status, workflow_route, workflow_stage, created_at, hod_decision, memo_token, user_profiles:user_id(first_name, last_name, employee_id, assigned_location_id)"
-        const baseHodQuery = (query: any) => query
-          .or("workflow_route.is.null,workflow_route.eq.legacy")
-          .in("status", ["pending_hod_review", "pending_hod", "pending", "submitted", "pending_review"])
-          .eq("is_archived", false)
-          .or("hod_decision.is.null,hod_decision.eq.pending")
-          .order("created_at", { ascending: true })
-          .limit(100)
+        const pendingHodStatuses = ["pending_hod_review", "pending_hod", "pending", "pending_manager_review", "submitted", "pending_review"]
+        const fetchHodRequests = async (scopeQuery: (query: any) => any) => {
+          const rows: any[] = []
+          const fetchRouteRows = async (route: "legacy" | "unrouted") => {
+            for (let offset = 0; ; offset += 300) {
+              let query = admin.from("leave_plan_requests").select(requestSelect)
+              query = route === "legacy" ? query.eq("workflow_route", "legacy") : query.is("workflow_route", null)
+              const { data, error } = await scopeQuery(query)
+                .in("status", pendingHodStatuses)
+                .eq("is_archived", false)
+                .or("hod_decision.is.null,hod_decision.eq.pending")
+                .order("created_at", { ascending: true })
+                .range(offset, offset + 299)
+              if (error) throw error
+              const batch = data || []
+              rows.push(...batch)
+              if (batch.length < 300) break
+            }
+          }
+          await Promise.all([fetchRouteRows("legacy"), fetchRouteRows("unrouted")])
+          return rows
+        }
         const linkedRequests = staffIds.length > 0
-          ? (await baseHodQuery(
-              admin.from("leave_plan_requests").select(requestSelect).in("user_id", staffIds),
-            )).data || []
+          ? await fetchHodRequests((query) => query.in("user_id", staffIds))
           : []
-        const directlyAssignedRequests = (await baseHodQuery(
-          admin.from("leave_plan_requests").select(requestSelect).eq("hod_user_id", user.id),
-        )).data || []
+        const directlyAssignedRequests = await fetchHodRequests((query) => query.eq("hod_user_id", user.id))
         const hodRequests = Array.from(new Map(
           [...linkedRequests, ...directlyAssignedRequests].map((request: any) => [request.id, request]),
         ).values())

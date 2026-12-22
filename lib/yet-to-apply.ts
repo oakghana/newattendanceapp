@@ -1,4 +1,5 @@
 import { isRegionalHrOfficerRole } from "@/lib/leave-planning"
+import { getNonRegionalAccountsDepartmentStaff, isAccountsExecutiveDepartmentHead } from "@/lib/hr-workflow"
 import { resolveOwnedLocationIdsForRegionalOffice } from "@/lib/regional-manager-scope"
 
 export type YetToApplyScope = "regional" | "hod" | "admin"
@@ -159,7 +160,7 @@ export async function resolveYetToApply(
 ): Promise<YetToApplyResolution> {
   const { data: profile, error: profileError } = await admin
     .from("user_profiles")
-    .select("id, role, first_name, last_name, assigned_location_id, region_id")
+    .select("id, role, first_name, last_name, assigned_location_id, region_id, department_id, departments(name, code), geofence_locations!user_profiles_assigned_location_id_fkey(name)")
     .eq("id", userId)
     .maybeSingle()
   if (profileError) throw profileError
@@ -194,14 +195,25 @@ export async function resolveYetToApply(
     ])
     if (linkError) throw linkError
     if (hodIdError) throw hodIdError
-    const staffIds = Array.from(
-      new Set(
-        [...(linkRows || []).map((row: any) => row.staff_user_id), ...(hodIdRows || []).map((row: any) => row.id)]
-          .filter(Boolean)
-          .map(String)
-          .filter((id) => id !== userId),
-      ),
+    const staffIdSet = new Set(
+      [...(linkRows || []).map((row: any) => row.staff_user_id), ...(hodIdRows || []).map((row: any) => row.id)]
+        .filter(Boolean)
+        .map(String)
+        .filter((id) => id !== userId),
     )
+    const actorLocation = Array.isArray(profile.geofence_locations) ? profile.geofence_locations[0] : profile.geofence_locations
+    const actorDepartment = Array.isArray(profile.departments) ? profile.departments[0] : profile.departments
+    const isAccountsExecutiveHod = isAccountsExecutiveDepartmentHead({
+      role: profile.role,
+      departmentName: actorDepartment?.name,
+      departmentCode: actorDepartment?.code,
+      locationName: actorLocation?.name,
+    })
+    if (isAccountsExecutiveHod) {
+      const accountsDepartmentStaff = await getNonRegionalAccountsDepartmentStaff(admin, profile.department_id, userId)
+      for (const staff of accountsDepartmentStaff) staffIdSet.add(String(staff.id))
+    }
+    const staffIds = Array.from(staffIdSet)
     staffRows = staffIds.length ? await fetchProfilesByIds(admin, staffIds) : []
   }
 
