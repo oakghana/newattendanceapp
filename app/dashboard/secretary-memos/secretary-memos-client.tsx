@@ -45,6 +45,7 @@ interface LeaveMemo {
   staff_category: string | null
   start_date: string
   end_date: string
+  granted_days: number
   reason: string | null
   created_at: string
   hr_approved_at: string | null
@@ -99,6 +100,7 @@ interface ApprovedMemo {
   fixed_amount?: number | null
   start_date?: string
   end_date?: string
+  granted_days?: number | null
   md_approved_at: string
   md_approved_by_name: string | null
   status?: string
@@ -137,9 +139,15 @@ function fmtDate(d: string | null) {
   return `${String(date.getDate()).padStart(2, "0")}/${String(date.getMonth() + 1).padStart(2, "0")}/${date.getFullYear()}`
 }
 
-function leaveDays(start: string, end: string) {
-  const diff = (new Date(end).getTime() - new Date(start).getTime()) / (1000 * 60 * 60 * 24) + 1
-  return `${diff} day${diff !== 1 ? "s" : ""}`
+function leaveDays(start: string, end: string, grantedDays?: number | null) {
+  if (grantedDays !== undefined && grantedDays !== null) {
+    const granted = Number(grantedDays)
+    return Number.isInteger(granted) && granted > 0 ? `${granted} day${granted !== 1 ? "s" : ""}` : "Days unavailable"
+  }
+  const startDate = new Date(`${start.slice(0, 10)}T00:00:00`)
+  const endDate = new Date(`${end.slice(0, 10)}T00:00:00`)
+  const diff = Math.floor((endDate.getTime() - startDate.getTime()) / (1000 * 60 * 60 * 24)) + 1
+  return Number.isFinite(diff) && diff > 0 ? `${diff} day${diff !== 1 ? "s" : ""}` : "Days unavailable"
 }
 
 function getLeaveMemoLocation(memo: LeaveMemo): string {
@@ -915,7 +923,7 @@ export function SecretaryMemosClient({ profile, loanMemos, leaveMemos, approvedM
                           <span className="text-slate-300">·</span>
                           <span>{fmtDate(memo.start_date)} &rarr; {fmtDate(memo.end_date)}</span>
                           <span className="text-slate-300">·</span>
-                          <span className="font-semibold text-slate-700">{leaveDays(memo.start_date, memo.end_date)}</span>
+                          <span className="font-semibold text-slate-700">{leaveDays(memo.start_date, memo.end_date, memo.granted_days)}</span>
                         </div>
                         {(memo.status === "hr_rejected" || memo.workflow_stage === "hr_leave_office_correction") && memo.hr_approval_note && (
                           <p className="mt-1 line-clamp-2 text-xs text-amber-800">Correction requested: {memo.hr_approval_note}</p>
@@ -1044,7 +1052,7 @@ export function SecretaryMemosClient({ profile, loanMemos, leaveMemos, approvedM
                             <span className="capitalize font-medium text-slate-700">{typeLabel}</span>
                             {memo.type === "loan" && memo.fixed_amount && <span className="text-emerald-700 font-semibold">{fmtAmt(memo.fixed_amount)}</span>}
                             {memo.type === "leave" && memo.start_date && memo.end_date && (
-                              <span>{fmtDate(memo.start_date)} &rarr; {fmtDate(memo.end_date)} · {leaveDays(memo.start_date, memo.end_date)} days</span>
+                              <span>{fmtDate(memo.start_date)} &rarr; {fmtDate(memo.end_date)} · {leaveDays(memo.start_date, memo.end_date, memo.granted_days)} days</span>
                             )}
                             <span>MD: {memo.md_approved_by_name || "MD"} · {fmtDate(memo.md_approved_at)}</span>
                           </div>
