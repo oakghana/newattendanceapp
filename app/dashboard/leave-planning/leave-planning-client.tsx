@@ -289,20 +289,23 @@ function getMainHodMemoThrough(request: any): MemoThroughFields {
   }
 }
 
-function isOfficeMemoTableCurrent(request: any, table: any, startDate: string, endDate: string, adjustments: { holiday: number; prior: number; outstanding: number; travel: number }) {
-  if (!table) return false
-  const breakdown = request?.adjustment_breakdown || {}
+function isOfficeMemoTableCurrent(requestValue: unknown, tableValue: unknown, startDate: string, endDate: string, adjustments: { holiday: number; prior: number; outstanding: number; travel: number }) {
+  if (!requestValue || typeof requestValue !== "object" || !tableValue || typeof tableValue !== "object") return false
+  const request = requestValue as Record<string, unknown>
+  const table = tableValue as Record<string, unknown>
+  const breakdownValue = request.adjustment_breakdown
+  const breakdown = breakdownValue && typeof breakdownValue === "object" ? breakdownValue as Record<string, unknown> : {}
   const tableStart = String(table.start_date || "").slice(0, 10)
   const tableEnd = String(table.end_date || "").slice(0, 10)
   const tableGrantedDays = Number(table.granted_days)
   const sourceStart = String(table.source_start_date || tableStart).slice(0, 10)
   const sourceEnd = String(table.source_end_date || tableEnd).slice(0, 10)
   const sourceGrantedDays = Number(table.source_granted_days ?? tableGrantedDays)
-  const savedGrantedDays = Number(request?.hr_approved_days ?? request?.adjusted_days ?? request?.requested_days ?? 0)
-  const adjustmentsMatch = adjustments.holiday === Number(request?.holiday_days_deducted ?? breakdown.public_holiday_days ?? 0)
-    && adjustments.prior === Number(request?.prior_leave_days_deducted ?? breakdown.prior_leave_days ?? 0)
-    && adjustments.outstanding === Number(request?.outstanding_leave_days_added ?? breakdown.outstanding_days ?? 0)
-    && adjustments.travel === Number(request?.travelling_days_added ?? breakdown.travelling_days ?? 0)
+  const savedGrantedDays = Number(request.hr_approved_days ?? request.adjusted_days ?? request.requested_days ?? 0)
+  const adjustmentsMatch = adjustments.holiday === Number(request.holiday_days_deducted ?? breakdown.public_holiday_days ?? 0)
+    && adjustments.prior === Number(request.prior_leave_days_deducted ?? breakdown.prior_leave_days ?? 0)
+    && adjustments.outstanding === Number(request.outstanding_leave_days_added ?? breakdown.outstanding_days ?? 0)
+    && adjustments.travel === Number(request.travelling_days_added ?? breakdown.travelling_days ?? 0)
   return tableStart === startDate && tableEnd === endDate
     && sourceStart === startDate && sourceEnd === endDate
     && Number.isInteger(tableGrantedDays) && tableGrantedDays >= 1 && tableGrantedDays <= 365
@@ -3873,13 +3876,20 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       return false
     }
 
+    const savedTableCandidate = officeMemoTableDrafts[requestId] || request.adjustment_breakdown?.office_memo_table
+    const savedTableIsCurrent = isAnnualLeave && isOfficeMemoTableCurrent(request, savedTableCandidate, startDate, endDate, {
+      holiday: holidayDays,
+      prior: priorDays,
+      outstanding: outstandingDays,
+      travel: travellingDays,
+    })
     const holidayDates = holidays.map((holiday) => holiday.holiday_date)
     const calculatedDays = isAnnualLeave
       ? endOverride
         ? calculateWorkingDays(startDate, endDate, holidayDates).workingDays
         : Number(annualCalculation?.grantedDays || 0)
       : Math.max(0, calculateWorkingDays(startDate, endDate, holidayDates).workingDays - holidayDays - priorDays + travellingDays)
-    const finalDays = tableOverride?.granted_days ?? calculatedDays
+    const finalDays = tableOverride?.granted_days ?? (savedTableIsCurrent ? Number(savedTableCandidate.granted_days) : calculatedDays)
     const previousDates = officeMemoDateSnapshots.current[requestId] || {
       start: String(request.adjusted_start_date || request.preferred_start_date || ""),
       end: String(request.adjusted_end_date || request.preferred_end_date || ""),
@@ -3925,16 +3935,13 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       return false
     }
 
-    const savedTableCandidate = officeMemoTableDrafts[requestId] || request.adjustment_breakdown?.office_memo_table
-    const savedTableIsCurrent = Boolean(savedTableCandidate)
-      && String(savedTableCandidate?.source_start_date || savedTableCandidate?.start_date || "").slice(0, 10) === startDate
-      && String(savedTableCandidate?.source_end_date || savedTableCandidate?.end_date || "").slice(0, 10) === endDate
-      && Number(savedTableCandidate?.source_granted_days ?? savedTableCandidate?.granted_days) === finalDays
-    const memoTablePayload: OfficeMemoTableDraft | undefined = tableOverride
+    const memoTablePayload: OfficeMemoTableDraft | null | undefined = tableOverride
       ? { ...tableOverride, start_date: startDate, end_date: endDate, granted_days: finalDays }
       : savedTableIsCurrent
         ? { ...savedTableCandidate, start_date: startDate, end_date: endDate, granted_days: finalDays } as OfficeMemoTableDraft
-        : undefined
+        : savedTableCandidate
+          ? null
+          : undefined
 
     setOfficeMemoSaving(requestId)
     try {
@@ -3955,36 +3962,36 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
           memo_draft_body: memoBody,
           memo_draft_cc: getAdditionalLeaveMemoCc(officeMemoCc[requestId], permanentCcRecipients),
           memo_through: memoThrough,
-          memo_draft_table: tableMatchesForwardDates ? {
-            entitled_label: String(currentOfficeMemoTable?.entitled_label || "").trim(),
-            granted_days: finalDays,
-            start_date: String(adjStart || "").slice(0, 10),
-            end_date: String(adjEnd || "").slice(0, 10),
-            remarks: String(currentOfficeMemoTable?.remarks || "").trim(),
-          } : undefined,
-          forwarded_to_hr_approver_id: forwardToHrExecutiveId || null,
+          memo_draft_table: memoTablePayload,
         }),
       })
-      const json = await res.json()
-      if (!res.ok) {
-        // Special handling for missing memo_reference column — show SQL instructions
-        if (res.status === 503 && json.sql) {
-          toast({
-            title: "Database Setup Required",
-            description: `A new column needs to be added. Please run this SQL in Supabase SQL Editor, then retry:\n${json.sql}`,
-            variant: "destructive",
-          })
-          return
-        }
-        throw new Error(json.error || "HR office review failed")
+      const result = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(result.error || "Could not save memo draft.")
+      setOfficeMemoSubject((current) => ({ ...current, [requestId]: String(result.memoSubject || memoSubject) }))
+      setOfficeMemoBody((current) => ({ ...current, [requestId]: String(result.memoBody || memoBody) }))
+      setOfficeMemoCc((current) => ({ ...current, [requestId]: getAdditionalLeaveMemoCc(result.memoCc || officeMemoCc[requestId], permanentCcRecipients) }))
+      setOfficeMemoThrough((current) => ({ ...current, [requestId]: normalizeMemoThrough(result.memoThrough || memoThrough) }))
+      if (memoTablePayload) {
+        const savedTable = result.memoTable || memoTablePayload
+        setOfficeMemoTableDrafts((current) => ({ ...current, [requestId]: savedTable }))
+        setOfficeAdjStart((current) => ({ ...current, [requestId]: startDate }))
+        setOfficeAdjEnd((current) => ({ ...current, [requestId]: endDate }))
+      } else {
+        setOfficeMemoTableDrafts((current) => {
+          const next = { ...current }
+          delete next[requestId]
+          return next
+        })
       }
-      toast({ title: "Request forwarded to HR Approvers", description: `Adjusted to ${json.adjusted_days} day(s)` })
-      setOfficeExpanded(null)
+      officeMemoDateSnapshots.current[requestId] = currentDates
+      toast({ title: "Memo draft saved", description: "The draft and adjusted leave values are saved without forwarding to HR Executive." })
       await loadData()
-    } catch (e) {
-      toast({ title: "Error", description: e instanceof Error ? e.message : "Review failed", variant: "destructive" })
+      return true
+    } catch (error) {
+      toast({ title: "Could not save memo draft", description: error instanceof Error ? error.message : "Please try again.", variant: "destructive" })
+      return false
     } finally {
-      setOfficeSubmitting(null)
+      setOfficeMemoSaving(null)
     }
   }
 
@@ -4008,16 +4015,15 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
     // HR Leave Office / Regional HR Office may type an end date directly to override the
     // auto-calculated one — e.g. an approved exception that legitimately exceeds entitlement.
     // The auto-calculated value is only the default; a manual edit always wins.
-    const annualEndOverride = isAnnualLeave
-      ? officeAdjEnd[requestId] || (currentOfficeMemoTable && String(currentOfficeMemoTable.start_date || "").slice(0, 10) === String(adjStart).slice(0, 10) ? String(currentOfficeMemoTable.end_date || "") : "")
-      : ""
+    const annualEndOverride = isAnnualLeave ? (officeAdjEnd[requestId] || "") : ""
     const adjEnd = isAnnualLeave ? (annualEndOverride || annualCalc?.endDateIso || "") : officeAdjEnd[requestId]
     const tableGrantedDays = Number(currentOfficeMemoTable?.granted_days)
-    const tableMatchesForwardDates = isAnnualLeave
-      && Boolean(currentOfficeMemoTable)
-      && String(currentOfficeMemoTable?.start_date || "").slice(0, 10) === String(adjStart || "").slice(0, 10)
-      && String(currentOfficeMemoTable?.end_date || "").slice(0, 10) === String(adjEnd || "").slice(0, 10)
-      && Number.isInteger(tableGrantedDays) && tableGrantedDays >= 1 && tableGrantedDays <= 365
+    const tableMatchesForwardDates = isAnnualLeave && isOfficeMemoTableCurrent(request, currentOfficeMemoTable, adjStart, adjEnd, {
+      holiday: annualHolidayDeducted,
+      prior: annualPriorDeducted,
+      outstanding: outstandingDays,
+      travel: annualTravelAdded,
+    })
     const annualAdjustmentRemark = isAnnualLeave && outstandingDays > 0
       ? `${String(rsn || "Annual leave adjustment").trim()} ${outstandingDays} outstanding day(s) added to entitlement.`
       : String(rsn || "").trim()
@@ -4198,7 +4204,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
             start_date: String(adjStart || "").slice(0, 10),
             end_date: String(adjEnd || "").slice(0, 10),
             remarks: String(currentOfficeMemoTable?.remarks || "").trim(),
-          } : undefined,
+          } : currentOfficeMemoTable ? null : undefined,
           forwarded_to_hr_approver_id: forwardToHrExecutiveId || null,
         }),
       })

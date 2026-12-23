@@ -47,8 +47,9 @@ export async function POST(request: NextRequest) {
     const memoTableInput = body.memo_draft_table && typeof body.memo_draft_table === "object" && !Array.isArray(body.memo_draft_table)
       ? body.memo_draft_table as Record<string, unknown>
       : null
-    if (hasMemoTable && !memoTableInput) {
-      return NextResponse.json({ error: "Memo table fields must be submitted as an object." }, { status: 400 })
+    const clearMemoTable = hasMemoTable && body.memo_draft_table === null
+    if (hasMemoTable && !memoTableInput && !clearMemoTable) {
+      return NextResponse.json({ error: "Memo table fields must be submitted as an object or null." }, { status: 400 })
     }
     const requestId = String(body.leave_plan_request_id || "").trim()
     if (!/^[0-9a-f-]{36}$/i.test(requestId)) {
@@ -91,6 +92,7 @@ export async function POST(request: NextRequest) {
     const priorDays = asNonNegativeInteger(body.prior_leave_days_deducted, Number(leaveRequest.prior_leave_days_deducted || 0))
     if (
       [adjustedDays, outstandingDays, holidayDays, travellingDays, priorDays].some((value) => value === null)
+      || adjustedDays === null
       || adjustedDays === 0
       || (memoTableInput && (adjustedDays > 365 || adjustedDays < 1))
     ) {
@@ -135,6 +137,16 @@ export async function POST(request: NextRequest) {
     const currentBreakdown = leaveRequest.adjustment_breakdown && typeof leaveRequest.adjustment_breakdown === "object" && !Array.isArray(leaveRequest.adjustment_breakdown)
       ? leaveRequest.adjustment_breakdown as Record<string, unknown>
       : {}
+    const existingOfficeMemoTable = currentBreakdown.office_memo_table as Record<string, unknown> | undefined
+    const existingOfficeMemoTableIsCurrent = Boolean(existingOfficeMemoTable)
+      && String(existingOfficeMemoTable?.source_start_date || existingOfficeMemoTable?.start_date || "").slice(0, 10) === startDate
+      && String(existingOfficeMemoTable?.source_end_date || existingOfficeMemoTable?.end_date || "").slice(0, 10) === endDate
+      && Number(existingOfficeMemoTable?.source_granted_days ?? existingOfficeMemoTable?.granted_days) === adjustedDays
+      && Number(leaveRequest.holiday_days_deducted ?? currentBreakdown.public_holiday_days ?? 0) === holidayDays
+      && Number(leaveRequest.prior_leave_days_deducted ?? currentBreakdown.prior_leave_days ?? 0) === priorDays
+      && Number(leaveRequest.outstanding_leave_days_added ?? currentBreakdown.outstanding_days ?? 0) === outstandingDays
+      && Number(leaveRequest.travelling_days_added ?? currentBreakdown.travelling_days ?? 0) === travellingDays
+    const clearSavedOfficeMemoTable = clearMemoTable || Boolean(existingOfficeMemoTable && !existingOfficeMemoTableIsCurrent && !memoTableInput)
     const savedAt = new Date().toISOString()
     const officeMemoTable = memoTableInput
       ? {
@@ -150,8 +162,10 @@ export async function POST(request: NextRequest) {
           updated_role: role,
           updated_at: savedAt,
         }
-      : currentBreakdown.office_memo_table || null
-    const nextBreakdown = {
+      : clearSavedOfficeMemoTable
+        ? null
+        : existingOfficeMemoTable || null
+    const nextBreakdown: Record<string, unknown> = {
       ...currentBreakdown,
       outstanding_days: outstandingDays,
       public_holiday_days: holidayDays,
@@ -160,6 +174,7 @@ export async function POST(request: NextRequest) {
       ...(officeMemoTable ? { office_memo_table: officeMemoTable } : {}),
       ...(memoThrough ? { memo_through: { ...memoThrough, updated_by: user.id, updated_role: role, updated_at: savedAt } } : {}),
     }
+    if (clearSavedOfficeMemoTable) delete nextBreakdown.office_memo_table
     const adjustmentReason = Object.prototype.hasOwnProperty.call(body, "adjustment_reason")
       ? String(body.adjustment_reason || "").trim().slice(0, 2000)
       : String(leaveRequest.adjustment_reason || "")

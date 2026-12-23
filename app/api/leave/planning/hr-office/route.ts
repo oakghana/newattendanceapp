@@ -148,12 +148,13 @@ export async function POST(request: NextRequest) {
     } = body
     const hasMemoDraftCc = Object.prototype.hasOwnProperty.call(body, "memo_draft_cc")
     const hasMemoDraftTable = Object.prototype.hasOwnProperty.call(body, "memo_draft_table")
-    const memoDraftTableInput = memo_draft_table && typeof memo_draft_table === "object" && !Array.isArray(memo_draft_table)
-      ? memo_draft_table as Record<string, unknown>
-      : null
-    if (hasMemoDraftTable && !memoDraftTableInput) {
-      return NextResponse.json({ error: "Memo table fields must be submitted as an object." }, { status: 400 })
-    }
+  const memoDraftTableInput = memo_draft_table && typeof memo_draft_table === "object" && !Array.isArray(memo_draft_table)
+    ? memo_draft_table as Record<string, unknown>
+    : null
+  const clearMemoDraftTable = hasMemoDraftTable && memo_draft_table === null
+  if (hasMemoDraftTable && !memoDraftTableInput && !clearMemoDraftTable) {
+    return NextResponse.json({ error: "Memo table fields must be submitted as an object or null." }, { status: 400 })
+  }
 
     // Resolve the HR executive ID from whichever field was sent
     const resolvedHrApproverId = forwarded_to_hr_approver_id || hr_approver_id || null
@@ -297,6 +298,16 @@ export async function POST(request: NextRequest) {
     const memoThroughRecord = memoThrough
       ? { ...memoThrough, updated_by: user.id, updated_role: role, updated_at: memoSavedAt }
       : currentBreakdown.memo_through || null
+    const existingOfficeMemoTable = currentBreakdown.office_memo_table as Record<string, unknown> | undefined
+    const existingOfficeMemoTableIsCurrent = Boolean(existingOfficeMemoTable)
+      && String(existingOfficeMemoTable?.source_start_date || existingOfficeMemoTable?.start_date || "").slice(0, 10) === String(adjusted_start_date).slice(0, 10)
+      && String(existingOfficeMemoTable?.source_end_date || existingOfficeMemoTable?.end_date || "").slice(0, 10) === String(adjusted_end_date).slice(0, 10)
+      && Number(existingOfficeMemoTable?.source_granted_days ?? existingOfficeMemoTable?.granted_days) === computedAdjustedDays
+      && Number((leaveRequest as any).holiday_days_deducted ?? currentBreakdown.public_holiday_days ?? 0) === Number(holiday_days_deducted || 0)
+      && Number((leaveRequest as any).prior_leave_days_deducted ?? currentBreakdown.prior_leave_days ?? 0) === Number(prior_leave_days_deducted || 0)
+      && Number((leaveRequest as any).outstanding_leave_days_added ?? currentBreakdown.outstanding_days ?? 0) === Number(outstanding_leave_days_added || 0)
+      && Number((leaveRequest as any).travelling_days_added ?? currentBreakdown.travelling_days ?? 0) === Number(travelling_days_added || 0)
+    const clearSavedOfficeMemoTable = clearMemoDraftTable || Boolean(existingOfficeMemoTable && !existingOfficeMemoTableIsCurrent && !memoDraftTableInput)
     const officeMemoTable = memoDraftTableInput
       ? {
           entitled_label: String(memoDraftTableInput.entitled_label || "").trim(),
@@ -311,12 +322,15 @@ export async function POST(request: NextRequest) {
           updated_role: role,
           updated_at: memoSavedAt,
         }
-      : currentBreakdown.office_memo_table || null
-    const nextBreakdown = {
+      : clearSavedOfficeMemoTable
+        ? null
+        : existingOfficeMemoTable || null
+    const nextBreakdown: Record<string, unknown> = {
       ...currentBreakdown,
       ...(officeMemoTable ? { office_memo_table: officeMemoTable } : {}),
       ...(memoThroughRecord ? { memo_through: memoThroughRecord } : {}),
     }
+    if (clearSavedOfficeMemoTable) delete nextBreakdown.office_memo_table
 
     const { error: updateError } = await admin
       .from("leave_plan_requests")
