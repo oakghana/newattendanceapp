@@ -160,6 +160,11 @@ export function MyThemePanel({
 
   return (
     <div className="flex flex-col gap-6">
+      {isDepartment && !departmentLocked && (
+        <p role="note" className="rounded-xl border border-gold bg-cream px-4 py-3 text-sm text-cocoa">
+          HODs can submit candidate themes. Discuss them together, then confirm one official department theme here for the Secretariat.
+        </p>
+      )}
       {submission.blockedReason && <EmptyNote emoji="🛠️">{submission.blockedReason}</EmptyNote>}
 
       {submission.canWrite && !submissionLockedByAnotherUser && (
@@ -258,7 +263,7 @@ export function MyThemePanel({
               <ThemeCard key={theme.id} theme={theme}>
                 {isDepartment && !departmentLocked && theme.status === "submitted" && submission.canWrite && (
                   <Button size="sm" onClick={() => void selectDepartmentTheme(theme)} disabled={busy} className="bg-leaf text-cream hover:bg-leaf/90">
-                    🏆 Select for Secretariat
+                    ✅ Confirm for Secretariat
                   </Button>
                 )}
                 {submission.canWrite && theme.authorId === userId && ["draft", "submitted"].includes(theme.status) && (

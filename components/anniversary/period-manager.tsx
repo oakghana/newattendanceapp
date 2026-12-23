@@ -34,6 +34,7 @@ export function PeriodManager({
 }) {
   const { mutate } = useSWRConfig()
   const { period } = dashboard
+  const canManage = dashboard.capabilities.canManagePeriod
   const [busy, setBusy] = useState(false)
   const [values, setValues] = useState({
     opensAt: toInput(period.opens_at),
@@ -102,11 +103,11 @@ export function PeriodManager({
           return [
             <div key={`${key}-date`} className="flex flex-col gap-2">
               <Label htmlFor={`${key}-date`}>📅 {name} date</Label>
-              <Input id={`${key}-date`} type="date" value={date} onChange={(event) => setPart(key, "date", event.target.value)} />
+              <Input id={`${key}-date`} type="date" value={date} disabled={!canManage} onChange={(event) => setPart(key, "date", event.target.value)} />
             </div>,
             <div key={`${key}-time`} className="flex flex-col gap-2">
               <Label htmlFor={`${key}-time`}>🕔 {name} time</Label>
-              <Input id={`${key}-time`} type="time" value={time} onChange={(event) => setPart(key, "time", event.target.value)} />
+              <Input id={`${key}-time`} type="time" value={time} disabled={!canManage} onChange={(event) => setPart(key, "time", event.target.value)} />
             </div>,
           ]
         })}
@@ -120,6 +121,7 @@ export function PeriodManager({
               id={item.key}
               type="datetime-local"
               value={values[item.key]}
+              disabled={!canManage}
               onChange={(event) => setValues((current) => ({ ...current, [item.key]: event.target.value }))}
             />
           </div>
@@ -130,23 +132,29 @@ export function PeriodManager({
         departmental deadline that has already passed.
       </p>
 
-      <div className="flex flex-wrap gap-3">
-        <Button disabled={busy} onClick={() => void act("save", "💾 Submission dates saved")}>
-          💾 Set submission deadline
-        </Button>
-        <Button disabled={busy} onClick={() => void act("open", "🟢 Theme submissions are open")} className="bg-leaf text-cream hover:bg-leaf/90">
-          🟢 Open theme submissions
-        </Button>
-        <Button disabled={busy} variant="outline" onClick={() => void act("extend", "⏳ Deadline extended")}>
-          ⏳ Extend deadline
-        </Button>
-        <Button disabled={busy} variant="outline" onClick={() => void act("reopen", "🔓 Submissions reopened")}>
-          🔓 Reopen submissions
-        </Button>
-        <Button disabled={busy} variant="destructive" onClick={() => void act("close", "🔒 Submissions closed")}>
-          🔒 Close submissions
-        </Button>
-      </div>
+      {canManage ? (
+        <div className="flex flex-wrap gap-3">
+          <Button disabled={busy} onClick={() => void act("save", "💾 Submission dates saved")}>
+            💾 Set submission deadline
+          </Button>
+          <Button disabled={busy} onClick={() => void act("open", "🟢 Theme submissions are open")} className="bg-leaf text-cream hover:bg-leaf/90">
+            🟢 Open theme submissions
+          </Button>
+          <Button disabled={busy} variant="outline" onClick={() => void act("extend", "⏳ Deadline extended")}>
+            ⏳ Extend deadline
+          </Button>
+          <Button disabled={busy} variant="outline" onClick={() => void act("reopen", "🔓 Submissions reopened")}>
+            🔓 Reopen submissions
+          </Button>
+          <Button disabled={busy} variant="destructive" onClick={() => void act("close", "🔒 Submissions closed")}>
+            🔒 Close submissions
+          </Button>
+        </div>
+      ) : (
+        <p className="rounded-xl border border-border bg-muted px-4 py-3 text-sm text-muted-foreground">
+          Only an Administrator can change the submission period.
+        </p>
+      )}
     </section>
   )
 }

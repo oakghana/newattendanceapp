@@ -108,7 +108,7 @@ export async function GET() {
     const departmentBlockedReason = capabilities.departmentHod && !profile.departmentId
       ? "Your profile is not linked to a department yet. Please ask an administrator to update it."
       : null
-    const state = kind ? personalState : departmentState
+    const state = kind ? personalState : capabilities.departmentHod ? departmentState : windowState(period, null)
 
     const dashboard: AnniversaryDashboard = {
       me: {

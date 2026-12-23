@@ -12,7 +12,15 @@ import { PeriodManager } from "./period-manager"
 import { RegionalPanel } from "./regional-panel"
 import { DepartmentThemesPanel, SecretariatPanel } from "./secretariat-panel"
 
-export function AnniversaryPortal({ userId, compose }: { userId: string; compose: boolean }) {
+export function AnniversaryPortal({
+  userId,
+  compose,
+  focus,
+}: {
+  userId: string
+  compose: boolean
+  focus?: "personal" | "department" | "regional"
+}) {
   const { data, error, mutate } = useSWR<AnniversaryDashboard>(
     `/api/anniversary?u=${userId}`,
     anniversaryFetcher,
@@ -40,7 +48,10 @@ export function AnniversaryPortal({ userId, compose }: { userId: string; compose
 
   const { capabilities } = data
   const onSaved = () => mutate()
-  const departmentReminderFocus = compose && capabilities.departmentHod && !data.departmentThemes.some((theme) => ["forwarded", "recommended", "final"].includes(theme.status))
+  const departmentReminderFocus = compose && capabilities.departmentHod && focus !== "regional" && (
+    focus === "department" || (!focus && !data.departmentThemes.some((theme) => ["forwarded", "recommended", "final"].includes(theme.status)))
+  )
+  const regionalReminderFocus = compose && focus === "regional"
   const tabs = [
     capabilities.kind && { value: "mine", label: "✍️ My theme" },
     capabilities.departmentHod && { value: "department", label: "🏢 Department theme" },
@@ -70,7 +81,7 @@ export function AnniversaryPortal({ userId, compose }: { userId: string; compose
         </section>
       )}
 
-      <Tabs defaultValue={departmentReminderFocus ? "department" : tabs[0]?.value} className="min-w-0 gap-5">
+      <Tabs defaultValue={departmentReminderFocus ? "department" : regionalReminderFocus ? "regional" : tabs[0]?.value} className="min-w-0 gap-5">
         <TabsList className="h-auto w-full flex-wrap justify-start gap-2 bg-transparent p-0">
           {tabs.map((tab) => (
             <TabsTrigger
@@ -84,12 +95,12 @@ export function AnniversaryPortal({ userId, compose }: { userId: string; compose
         </TabsList>
         {capabilities.kind && (
           <TabsContent value="mine">
-            <MyThemePanel dashboard={data} userId={userId} mode="personal" autoFocus={compose && !departmentReminderFocus} onSaved={onSaved} />
+            <MyThemePanel dashboard={data} userId={userId} mode="personal" autoFocus={compose && !departmentReminderFocus && !regionalReminderFocus} onSaved={onSaved} />
           </TabsContent>
         )}
         {capabilities.departmentHod && (
           <TabsContent value="department">
-            <MyThemePanel dashboard={data} userId={userId} mode="department" autoFocus={departmentReminderFocus || (compose && !capabilities.kind)} onSaved={onSaved} />
+            <MyThemePanel dashboard={data} userId={userId} mode="department" autoFocus={departmentReminderFocus || (compose && !capabilities.kind && !regionalReminderFocus)} onSaved={onSaved} />
           </TabsContent>
         )}
         {(capabilities.canShortlist || capabilities.canApproveRegion) && (

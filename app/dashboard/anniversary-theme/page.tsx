@@ -9,7 +9,7 @@ export const metadata: Metadata = { title: "80th Anniversary Theme | QCC Attenda
 export default async function AnniversaryThemePage({
   searchParams,
 }: {
-  searchParams: Promise<{ compose?: string }>
+  searchParams: Promise<{ compose?: string; focus?: string }>
 }) {
   const { user } = await createClientAndGetUser()
   if (!user) redirect("/auth/login")
@@ -27,6 +27,7 @@ export default async function AnniversaryThemePage({
     redirect("/dashboard/attendance")
   }
 
-  const { compose } = await searchParams
-  return <AnniversaryPortal userId={user.id} compose={compose === "1"} />
+  const { compose, focus } = await searchParams
+  const reminderFocus = ["personal", "department", "regional"].includes(focus || "") ? focus as "personal" | "department" | "regional" : undefined
+  return <AnniversaryPortal userId={user.id} compose={compose === "1"} focus={reminderFocus} />
 }

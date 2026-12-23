@@ -22,8 +22,8 @@ export async function POST(request: NextRequest) {
   try {
     const context = await getAnniversaryContext()
     if ("error" in context) return context.error
-    if (!context.capabilities.isSecretariat) {
-      return jsonError("Only the Anniversary Secretariat can manage the submission period.", 403)
+    if (!context.capabilities.canManagePeriod) {
+      return jsonError("Only an Administrator can change the anniversary submission period.", 403)
     }
 
     const parsed = periodSchema.safeParse(await request.json().catch(() => null))

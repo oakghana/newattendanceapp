@@ -58,6 +58,7 @@ export interface AnniversaryCapabilities {
   canShortlist: boolean
   canApproveRegion: boolean
   isSecretariat: boolean
+  canManagePeriod: boolean
   isCommittee: boolean
   canFinalApprove: boolean
 }
@@ -104,6 +105,7 @@ export function getAnniversaryCapabilities(
     canShortlist: normalized === "regional_hr",
     canApproveRegion: normalized === "regional_manager",
     isSecretariat,
+    canManagePeriod: normalized === "admin",
     isCommittee,
     canFinalApprove: isCommittee,
   }
@@ -170,6 +172,7 @@ export interface AnniversaryStatus {
   shouldRemind: boolean
   state: WindowState
   deadline: string | null
+  focus: "personal" | "department" | "regional" | null
   regionalNotice: string | null
 }
 

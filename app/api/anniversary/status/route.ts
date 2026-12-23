@@ -49,10 +49,7 @@ export async function GET() {
       shouldRemind = shouldRemind || departmentOutstanding
     }
 
-    const requiredDeadline = departmentOutstanding
-      ? submissionDeadline(period, "department")
-      : submissionDeadline(period, kind)
-
+    let regionalActionNeeded = false
     let regionalNotice: string | null = null
     if (
       region &&
@@ -77,12 +74,30 @@ export async function GET() {
       } else if (!forwarded && capabilities.canApproveRegion && shortlistedRows.length === 3 && !approvedShortlist) {
         regionalNotice = "Regional HR picked three. Approve the shortlist to send it to QCC Management."
       }
+      if (regionalNotice) {
+        regionalActionNeeded = true
+        shouldRemind = true
+      }
     }
+
+    const focus: AnniversaryStatus["focus"] = !shouldRemind
+      ? null
+      : departmentOutstanding
+        ? "department"
+        : regionalActionNeeded
+          ? "regional"
+          : "personal"
+    const requiredDeadline = focus === "department"
+      ? submissionDeadline(period, "department")
+      : focus === "regional"
+        ? period.regional_deadline
+        : submissionDeadline(period, kind)
 
     const status: AnniversaryStatus = {
       shouldRemind,
       state,
       deadline: requiredDeadline,
+      focus,
       regionalNotice,
     }
     return NextResponse.json(status)

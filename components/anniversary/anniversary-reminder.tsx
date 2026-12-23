@@ -64,7 +64,7 @@ export function AnniversaryReminder({
   const [dismissKey, setDismissKey] = useState<string | null>(null)
   const [dismissed, setDismissed] = useState(true)
   const [checkInPrompt, setCheckInPrompt] = useState(false)
-  const { data } = useSWR<AnniversaryStatus>(
+  const { data, mutate: refreshStatus } = useSWR<AnniversaryStatus>(
     eligible ? `${ANNIVERSARY_STATUS_KEY}?u=${userId}` : null,
     anniversaryFetcher,
     { revalidateOnFocus: false, shouldRetryOnError: false },
@@ -85,15 +85,20 @@ export function AnniversaryReminder({
     const handleCheckIn = () => {
       setDismissed(false)
       setCheckInPrompt(true)
+      void refreshStatus()
     }
     window.addEventListener(ANNIVERSARY_CHECK_IN_EVENT, handleCheckIn)
     return () => window.removeEventListener(ANNIVERSARY_CHECK_IN_EVENT, handleCheckIn)
-  }, [eligible])
+  }, [eligible, refreshStatus])
 
   const regionalNotice = data?.regionalNotice
 
   useEffect(() => {
     if (!dismissKey || !regionalNotice || readFlag(`${dismissKey}:regional`)) return
+    if (pathname === ANNIVERSARY_PATH || (data?.focus === "regional" && data.shouldRemind && !dismissed && !suppressed)) {
+      writeFlag(`${dismissKey}:regional`)
+      return
+    }
     writeFlag(`${dismissKey}:regional`)
     toast({
       title: "🗳️ 80th Anniversary regional selection",
@@ -105,7 +110,7 @@ export function AnniversaryReminder({
         </ToastAction>
       ),
     })
-  }, [dismissKey, regionalNotice])
+  }, [dismissKey, regionalNotice, data?.focus, data?.shouldRemind, dismissed, suppressed, pathname])
 
   const dismiss = () => {
     if (dismissKey) writeFlag(dismissKey)
@@ -132,18 +137,36 @@ export function AnniversaryReminder({
             🎈 🫧 🎈
           </div>
           <DialogTitle className="font-festive text-2xl font-extrabold leading-tight">
-            {checkInPrompt ? "🎊 Great check-in! Share your 80th Anniversary idea!" : "🎉 COCOBOD 80TH ANNIVERSARY"}
+            {checkInPrompt
+              ? data?.focus === "regional"
+                ? "🎈 Your region needs its top-three selection!"
+                : data?.focus === "department"
+                  ? "🎈 Confirm your department's theme!"
+                  : "🎊 Great check-in! Share your 80th Anniversary idea!"
+              : "🎉 COCOBOD 80TH ANNIVERSARY"}
           </DialogTitle>
           <DialogDescription className="flex flex-col gap-2 text-sm leading-relaxed text-cocoa">
             <span className="font-festive text-lg font-bold text-leaf">
-              Your Anniversary Theme Contribution Is Needed! 🌱
+              {data?.focus === "regional"
+                ? "Your regional selection is needed! 🌟"
+                : data?.focus === "department"
+                  ? "Your department needs one official theme! 🏢"
+                  : "Your Anniversary Theme Contribution Is Needed! 🌱"}
             </span>
             <span>
-              As COCOBOD prepares to celebrate its 80th Anniversary, your ideas and contributions are important.
-              You are invited to submit a meaningful anniversary theme that reflects COCOBOD&apos;s achievements,
-              commitment to stakeholders and aspirations for the future.
+              {data?.focus === "regional"
+                ? "Review the themes from your region and complete its next selection step for the COCOBOD 80th Anniversary."
+                : data?.focus === "department"
+                  ? "Review your department's candidate themes together and confirm the one official theme for the Secretariat."
+                  : "Share a meaningful anniversary theme that reflects COCOBOD's achievements, commitment to stakeholders and aspirations for the future."}
             </span>
-            <span>Please submit your proposed theme before the official deadline. 🍫✨</span>
+            <span>
+              {data?.focus === "regional"
+                ? data.regionalNotice || "Open your regional panel to continue the selection."
+                : data?.focus === "department"
+                  ? "Confirm one department theme before the departmental deadline."
+                  : "Submit your proposed theme before the official deadline. 🍫✨"}
+            </span>
           </DialogDescription>
           <p className="rounded-xl bg-gold px-3 py-2 text-sm font-bold">
             📅 Submission Deadline: {formatAccra(data?.deadline ?? null)}
@@ -152,11 +175,11 @@ export function AnniversaryReminder({
             size="lg"
             onClick={() => {
               dismiss()
-              router.push(`${ANNIVERSARY_PATH}?compose=1`)
+              router.push(`${ANNIVERSARY_PATH}?compose=1&focus=${data?.focus || "personal"}`)
             }}
             className="bg-leaf font-festive text-base font-bold text-cream hover:bg-leaf/90"
           >
-            🟢 SUBMIT MY THEME NOW
+            {data?.focus === "regional" ? "🌟 OPEN REGIONAL SELECTION" : data?.focus === "department" ? "🏢 CONFIRM DEPARTMENT THEME" : "🟢 SUBMIT MY THEME NOW"}
           </Button>
           <Button variant="ghost" onClick={dismiss} className="text-cocoa hover:bg-gold/20 hover:text-cocoa">
             ⚪ REMIND ME LATER

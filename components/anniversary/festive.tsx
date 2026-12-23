@@ -32,6 +32,13 @@ export function Confetti({ pieces = 80 }: { pieces?: number }) {
   )
 }
 
+const SOURCE_LABELS: Record<AnniversaryTheme["category"], string> = {
+  district: "District Officer",
+  regional_hr: "Regional HR",
+  regional_manager: "Regional Manager",
+  department: "Department",
+}
+
 const STATUS_STYLES: Record<ThemeStatus, string> = {
   draft: "bg-muted text-foreground",
   submitted: "bg-cream text-cocoa border border-gold",
@@ -76,7 +83,7 @@ export function ThemeCard({
       )}
       <p className="text-sm opacity-70">
         <span aria-hidden="true">👤 </span>
-        {theme.authorName} · {theme.origin}
+        {theme.authorName} · {SOURCE_LABELS[theme.category]} · {theme.origin}
       </p>
       {children}
     </article>
