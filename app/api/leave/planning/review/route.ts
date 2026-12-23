@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server"
 import { notifyLeaveHodApproved, notifyLeaveHodDecision } from "@/lib/workflow-emails"
 import { createAdminClient, createClient } from "@/lib/supabase/server"
 import { calculateRequestedDays, summarizeManagerReviewStatus, type LeavePlanReviewDecision } from "@/lib/leave-planning"
+import { calculateAnnualLeaveMemoBreakdown, extractAlreadyEnjoyedDays } from "@/lib/annual-leave-calculator"
+import { resolveEntitlementFromProfile } from "@/lib/annual-leave-entitlement"
 import { hasReviewerActedOnLeaveStage, isAnnualLeave, canNonRegionalPipelineAct, canRegionalPipelineAct, isHodExemptRole, isSelfLeaveWorkflowRoute, isAccountsExecutiveDepartmentHead, isExcludedLocation } from "@/lib/hr-workflow"
 import { isManagerLeaveCategory } from "@/lib/leave-memo-access"
 import { findRegionalManagerReviewersForStaff, isRegionalManagerScopeMatch, resolveOwnedLocationIdsForRegionalManager, resolveOwnedLocationIdsForRegionalOffice } from "@/lib/regional-manager-scope"
@@ -384,7 +386,7 @@ export async function POST(request: NextRequest) {
 
     const { data: leavePlan, error: leavePlanError } = await admin
       .from("leave_plan_requests")
-      .select("id, user_id, leave_year_period, preferred_start_date, preferred_end_date, adjusted_start_date, adjusted_end_date, adjusted_days, entitlement_days, workflow_route, leave_type_key, requested_days, adjustment_breakdown, memo_reference, user_profiles:user_id(assigned_location_id, region_id)")
+      .select("id, user_id, leave_year_period, preferred_start_date, preferred_end_date, adjusted_start_date, adjusted_end_date, adjusted_days, entitlement_days, workflow_route, leave_type_key, requested_days, holiday_days_deducted, prior_leave_days_deducted, travelling_days_added, outstanding_leave_days_added, adjustment_reason, adjustment_breakdown, memo_reference, user_profiles:user_id(assigned_location_id, region_id, staff_category, position, date_of_appointment, hire_date, years_of_service, annual_leave_days)")
       .eq("id", leave_plan_request_id)
       .single()
 
@@ -446,6 +448,7 @@ export async function POST(request: NextRequest) {
     let nextEndDate = leavePlan.adjusted_end_date || leavePlan.preferred_end_date
     let nextRequestedDays = Number(leavePlan.adjusted_days || calculateRequestedDays(nextStartDate, nextEndDate))
     let effectiveEntitlement = Number(leavePlan.entitlement_days || 0)
+    let regionalAnnualBreakdown: ReturnType<typeof calculateAnnualLeaveMemoBreakdown> | null = null
     let entitlementExceededWarning: string | null = null
 
     if (isRegionalForward || decision === "recommend_change" || isRegionalManagerAdjustedApproval) {
@@ -465,14 +468,41 @@ export async function POST(request: NextRequest) {
           return NextResponse.json({ error: "The final adjusted annual leave must also start within the next two months for Regional Manager approval." }, { status: 409 })
         }
       }
-      nextRequestedDays = calculateRequestedDays(nextStartDate, nextEndDate)
+      if ((isRegionalForward || isRegionalManagerAdjustedApproval) && isAnnualLeave(String(leavePlan.leave_type_key || ""))) {
+        const staffProfile = Array.isArray((leavePlan as any).user_profiles) ? (leavePlan as any).user_profiles[0] : (leavePlan as any).user_profiles
+        const publicHolidayDays = Math.max(0, Number(submittedBreakdown.public_holiday_days ?? leavePlan.holiday_days_deducted ?? currentBreakdown.public_holiday_days ?? 0))
+        const priorLeaveDays = Math.max(0, Number(submittedBreakdown.prior_leave_days ?? leavePlan.prior_leave_days_deducted ?? currentBreakdown.prior_leave_days ?? 0))
+        const hasStoredDeductions = submittedBreakdown.public_holiday_days != null || submittedBreakdown.prior_leave_days != null
+          || leavePlan.holiday_days_deducted != null || leavePlan.prior_leave_days_deducted != null
+          || currentBreakdown.public_holiday_days != null || currentBreakdown.prior_leave_days != null
+        const daysAlreadyEnjoyed = hasStoredDeductions
+          ? publicHolidayDays + priorLeaveDays
+          : Math.max(0, Number(extractAlreadyEnjoyedDays(leavePlan.adjustment_reason || adjustment_reason || recommendation) || 0))
+        const outstandingDays = Math.max(0, Number(submittedBreakdown.outstanding_days ?? leavePlan.outstanding_leave_days_added ?? currentBreakdown.outstanding_days ?? 0))
+        const travellingDays = Math.max(0, Number(submittedBreakdown.travelling_days ?? leavePlan.travelling_days_added ?? currentBreakdown.travelling_days ?? 2))
+        const profileEntitlement = staffProfile ? resolveEntitlementFromProfile(staffProfile).annualLeaveDays : 0
+        const baseEntitlementDays = Math.max(0, Number(profileEntitlement || leavePlan.entitlement_days || leavePlan.requested_days || 0))
+        regionalAnnualBreakdown = calculateAnnualLeaveMemoBreakdown({
+          baseEntitlementDays,
+          daysAlreadyEnjoyed,
+          outstandingDays,
+          travellingDays,
+        })
+        nextRequestedDays = regionalAnnualBreakdown.grantedDays
+        effectiveEntitlement = baseEntitlementDays + outstandingDays
+      } else {
+        nextRequestedDays = calculateRequestedDays(nextStartDate, nextEndDate)
+      }
 
       if (nextRequestedDays <= 0) {
         return NextResponse.json({ error: "Adjusted leave date range is invalid." }, { status: 400 })
       }
 
-  const entitlementDays = Number(leavePlan.entitlement_days || 0)
-  const outstandingDays = Number(adjustment_breakdown?.outstanding_days || 0)
+  const entitlementDays = regionalAnnualBreakdown
+    ? regionalAnnualBreakdown.baseEntitlementDays + regionalAnnualBreakdown.daysAlreadyEnjoyed
+    : Number(leavePlan.entitlement_days || 0)
+  const outstandingDays = regionalAnnualBreakdown?.outstandingDays ?? Number(adjustment_breakdown?.outstanding_days || 0)
+  const allowedGrantDays = regionalAnnualBreakdown?.grantedDays ?? (entitlementDays + outstandingDays)
   effectiveEntitlement = entitlementDays + outstandingDays
   // HR Leave Office and the Regional HR Office are the ones adjusting this
   // request and are trusted to decide the final adjusted period — an
@@ -480,8 +510,10 @@ export async function POST(request: NextRequest) {
   // exception, etc.) and must never block them from pushing the request to
   // the next stage. Flag it as a warning on the response instead of a hard
   // 400 so the office can still see and document the excess.
-  if (effectiveEntitlement > 0 && nextRequestedDays > effectiveEntitlement) {
-    entitlementExceededWarning = `Adjusted request (${nextRequestedDays} day(s)) exceeds entitlement (${entitlementDays}${outstandingDays > 0 ? ` + ${outstandingDays} outstanding` : ""} day(s)).`
+  if (allowedGrantDays > 0 && nextRequestedDays > allowedGrantDays) {
+    entitlementExceededWarning = regionalAnnualBreakdown
+      ? `Adjusted request (${nextRequestedDays} day(s)) exceeds the calculated annual grant (${allowedGrantDays} day(s)).`
+      : `Adjusted request (${nextRequestedDays} day(s)) exceeds entitlement (${entitlementDays}${outstandingDays > 0 ? ` + ${outstandingDays} outstanding` : ""} day(s)).`
   }
     }
 
@@ -496,6 +528,27 @@ export async function POST(request: NextRequest) {
       String((workflowRequest as any).staff_category || requestUserProfile?.staff_category || ""),
       String(requestUserProfile?.position || ""),
     )
+    if (isRegionalManagerApprovalComplete && isAnnualLeave(String(leavePlan.leave_type_key || "")) && !regionalAnnualBreakdown) {
+      const staffProfile = Array.isArray((leavePlan as any).user_profiles) ? (leavePlan as any).user_profiles[0] : (leavePlan as any).user_profiles
+      const holidayDays = Math.max(0, Number(leavePlan.holiday_days_deducted ?? currentBreakdown.public_holiday_days ?? 0))
+      const priorDays = Math.max(0, Number(leavePlan.prior_leave_days_deducted ?? currentBreakdown.prior_leave_days ?? 0))
+      const hasStoredDeductions = leavePlan.holiday_days_deducted != null || leavePlan.prior_leave_days_deducted != null
+        || currentBreakdown.public_holiday_days != null || currentBreakdown.prior_leave_days != null
+      const daysAlreadyEnjoyed = hasStoredDeductions
+        ? holidayDays + priorDays
+        : Math.max(0, Number(extractAlreadyEnjoyedDays(leavePlan.adjustment_reason || recommendation) || 0))
+      const outstandingDays = Math.max(0, Number(leavePlan.outstanding_leave_days_added ?? currentBreakdown.outstanding_days ?? 0))
+      const travellingDays = Math.max(0, Number(leavePlan.travelling_days_added ?? currentBreakdown.travelling_days ?? 2))
+      const profileEntitlement = staffProfile ? resolveEntitlementFromProfile(staffProfile).annualLeaveDays : 0
+      const baseEntitlementDays = Math.max(0, Number(profileEntitlement || leavePlan.entitlement_days || leavePlan.requested_days || 0))
+      regionalAnnualBreakdown = calculateAnnualLeaveMemoBreakdown({
+        baseEntitlementDays,
+        daysAlreadyEnjoyed,
+        outstandingDays,
+        travellingDays,
+      })
+      nextRequestedDays = regionalAnnualBreakdown.grantedDays
+    }
     const savedRegionalMemoTable = isRegionalManagerApprovalComplete && isAnnualLeave(String(leavePlan.leave_type_key || ""))
       ? (leavePlan.adjustment_breakdown as any)?.regional_manager_memo_table || null
       : null
@@ -514,6 +567,9 @@ export async function POST(request: NextRequest) {
       }
       if (!isRegionalManagerApprovalWindowOpen({ ...workflowRequest, adjusted_start_date: tableStart })) {
         return NextResponse.json({ error: "Regional Manager approval is available only when the final annual leave starts within the next two months." }, { status: 409 })
+      }
+      if (savedRegionalMemoTable.manual_granted_days_override !== true && tableGrantedDays !== regionalAnnualBreakdown?.grantedDays) {
+        return NextResponse.json({ error: `The saved memo total is stale. Reopen the memo and save the calculated ${regionalAnnualBreakdown?.grantedDays ?? 0} granted days, or mark a documented manual exception.` }, { status: 409 })
       }
       nextStartDate = tableStart
       nextEndDate = tableEnd
@@ -563,6 +619,9 @@ export async function POST(request: NextRequest) {
         regional_manager_user_id: regionalManagerReviewers[0]?.id || null,
       } : {}),
       ...(isRegionalManagerApprovalComplete ? { workflow_stage: requiresMdApproval ? "md_approval_pending" : "completed", memo_generated: true, memo_generated_at: new Date().toISOString(), hr_approver_id: user.id } : {}),
+      ...(isRegionalManagerApprovalComplete && isAnnualLeave(String(leavePlan.leave_type_key || "")) && !savedRegionalMemoTable && regionalAnnualBreakdown
+        ? { adjusted_days: regionalAnnualBreakdown.grantedDays }
+        : {}),
       manager_recommendation: mergedRecommendations || null,
       ...(isRegionalForward ? { adjustment_breakdown: nextBreakdown } : {}),
       ...(isRegionalForward && isAnnualLeave((leavePlan as any).leave_type_key) ? {

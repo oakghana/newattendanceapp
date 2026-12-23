@@ -5,6 +5,8 @@ import { createAdminClient, createClient } from "@/lib/supabase/server"
 import { isHrLeaveOfficeRole, isHrApproverRole, HR_OFFICE_PENDING_STATUSES, resolveAnnualLeaveAdviceYear } from "@/lib/leave-planning"
 import { canNonRegionalPipelineAct, canSelfLeavePipelineAct } from "@/lib/hr-workflow"
 import { isAnnualLeaveType } from "@/lib/annual-leave-processing"
+import { calculateAnnualLeaveMemoBreakdown, extractAlreadyEnjoyedDays } from "@/lib/annual-leave-calculator"
+import { resolveEntitlementFromProfile } from "@/lib/annual-leave-entitlement"
 import { validateMemoThrough } from "@/lib/leave-memo-through"
 import { getAdditionalLeaveMemoCc, getPermanentLeaveMemoCc } from "@/lib/leave-memo-cc"
 import { normalizeAnnualLeaveMemoContent } from "@/lib/annual-leave-memo-content"
@@ -173,7 +175,7 @@ export async function POST(request: NextRequest) {
     // Verify the request exists and is in a state the HR office can process
     const { data: leaveRequest, error: fetchError } = await admin
       .from("leave_plan_requests")
-      .select("id, user_id, status, requested_days, preferred_start_date, preferred_end_date, leave_type_key, entitlement_days, leave_year_period, memo_reference, memo_reference_locked, workflow_route, memo_draft_subject, memo_draft_body, memo_subject, memo_body, memo_draft_cc, adjustment_breakdown")
+      .select("id, user_id, status, requested_days, preferred_start_date, preferred_end_date, leave_type_key, entitlement_days, outstanding_leave_days_added, holiday_days_deducted, prior_leave_days_deducted, travelling_days_added, adjustment_reason, staff_category, leave_year_period, memo_reference, memo_reference_locked, workflow_route, memo_draft_subject, memo_draft_body, memo_subject, memo_body, memo_draft_cc, adjustment_breakdown")
       .eq("id", leave_plan_request_id)
       .single()
 
@@ -200,6 +202,38 @@ export async function POST(request: NextRequest) {
     // Reason for adjustment is mandatory for annual leave, optional for all other leave types
     const leaveTypeKey = String((leaveRequest as any).leave_type_key || "").toLowerCase()
     const requestIsAnnual = isAnnualLeaveType(leaveTypeKey)
+    const existingAdjustmentBreakdown = (leaveRequest as any).adjustment_breakdown && typeof (leaveRequest as any).adjustment_breakdown === "object" && !Array.isArray((leaveRequest as any).adjustment_breakdown)
+      ? (leaveRequest as any).adjustment_breakdown as Record<string, unknown>
+      : {}
+    let expectedAnnualGrant: number | null = null
+    if (requestIsAnnual) {
+      const { data: annualStaffProfile, error: annualStaffProfileError } = await admin
+        .from("user_profiles")
+        .select("staff_category, position, date_of_appointment, hire_date, years_of_service, annual_leave_days")
+        .eq("id", leaveRequest.user_id)
+        .maybeSingle()
+      if (annualStaffProfileError || !annualStaffProfile) {
+        return NextResponse.json({ error: "Staff entitlement profile could not be verified." }, { status: 404 })
+      }
+      const publicHolidayDays = Math.max(0, Number(holiday_days_deducted ?? (leaveRequest as any).holiday_days_deducted ?? existingAdjustmentBreakdown.public_holiday_days ?? 0))
+      const priorLeaveDays = Math.max(0, Number(prior_leave_days_deducted ?? (leaveRequest as any).prior_leave_days_deducted ?? existingAdjustmentBreakdown.prior_leave_days ?? 0))
+      const hasStoredDeductions = holiday_days_deducted != null || prior_leave_days_deducted != null
+        || (leaveRequest as any).holiday_days_deducted != null || (leaveRequest as any).prior_leave_days_deducted != null
+        || existingAdjustmentBreakdown.public_holiday_days != null || existingAdjustmentBreakdown.prior_leave_days != null
+      const daysAlreadyEnjoyed = hasStoredDeductions
+        ? publicHolidayDays + priorLeaveDays
+        : Math.max(0, Number(extractAlreadyEnjoyedDays(adjustment_reason || (leaveRequest as any).adjustment_reason || memo_draft_body || (leaveRequest as any).memo_draft_body) || 0))
+      const outstandingDays = Math.max(0, Number(outstanding_leave_days_added ?? (leaveRequest as any).outstanding_leave_days_added ?? existingAdjustmentBreakdown.outstanding_days ?? 0))
+      const travellingDays = Math.max(0, Number(travelling_days_added ?? (leaveRequest as any).travelling_days_added ?? existingAdjustmentBreakdown.travelling_days ?? 2))
+      const profileEntitlement = resolveEntitlementFromProfile(annualStaffProfile).annualLeaveDays
+      const baseEntitlementDays = Math.max(0, Number(profileEntitlement || (leaveRequest as any).entitlement_days || (leaveRequest as any).requested_days || 0))
+      expectedAnnualGrant = calculateAnnualLeaveMemoBreakdown({
+        baseEntitlementDays,
+        daysAlreadyEnjoyed,
+        outstandingDays,
+        travellingDays,
+      }).grantedDays
+    }
     const rawMemoSubject = String(memo_draft_subject || (leaveRequest as any).memo_draft_subject || (leaveRequest as any).memo_subject || "").trim()
     const rawMemoBody = String(memo_draft_body || (leaveRequest as any).memo_draft_body || (leaveRequest as any).memo_body || "").trim()
     const annualMemoContent = requestIsAnnual
@@ -221,16 +255,25 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    // Compute final adjusted days from date range if not explicitly provided
     const startDt = new Date(adjusted_start_date)
     const endDt = new Date(adjusted_end_date)
     if (isNaN(startDt.getTime()) || isNaN(endDt.getTime()) || endDt < startDt) {
       return NextResponse.json({ error: "Adjusted date range is invalid." }, { status: 400 })
     }
-    const computedAdjustedDays =
-      adjusted_days != null
-        ? Number(adjusted_days)
-        : Math.floor((endDt.getTime() - startDt.getTime()) / (1000 * 60 * 60 * 24)) + 1
+    const manualGrantOverride = memoDraftTableInput?.manual_granted_days_override === true
+    const dateSpanDays = Math.floor((endDt.getTime() - startDt.getTime()) / (1000 * 60 * 60 * 24)) + 1
+    const explicitAdjustedDays = adjusted_days ?? (manualGrantOverride ? memoDraftTableInput?.granted_days : undefined)
+    const computedAdjustedDays = explicitAdjustedDays != null
+      ? Number(explicitAdjustedDays)
+      : requestIsAnnual
+        ? Number(expectedAnnualGrant || 0)
+        : dateSpanDays
+    if (requestIsAnnual && !manualGrantOverride && computedAdjustedDays !== expectedAnnualGrant) {
+      return NextResponse.json({ error: `Granted days must match the annual calculation (${expectedAnnualGrant}) unless the HR Office records a manual override.` }, { status: 400 })
+    }
+    if (manualGrantOverride && String(adjustment_reason || "").trim().length < 10) {
+      return NextResponse.json({ error: "Manual granted-day overrides require an adjustment reason of at least 10 characters." }, { status: 400 })
+    }
 
     if (computedAdjustedDays <= 0) {
       return NextResponse.json({ error: "Adjusted days must be greater than zero." }, { status: 400 })
@@ -256,15 +299,12 @@ export async function POST(request: NextRequest) {
 
     const entitlementDays = Number((leaveRequest as any).entitlement_days || 0)
     const trimmedReason = String(adjustment_reason || "").trim()
-    // Only enforce reason length on entitlement overage for annual leave
-    if (requestIsAnnual && entitlementDays > 0 && computedAdjustedDays > entitlementDays && trimmedReason.length < 10) {
+    if (requestIsAnnual && computedAdjustedDays > Number(expectedAnnualGrant || entitlementDays) && trimmedReason.length < 10) {
       return NextResponse.json(
         {
-          error:
-            `Adjusted leave days (${computedAdjustedDays}) exceed recommended entitlement (${entitlementDays}). ` +
-            "Provide a clear reason (minimum 10 characters) for this HR Leave Office extension.",
+          error: `Adjusted leave days (${computedAdjustedDays}) exceed the calculated annual grant (${expectedAnnualGrant}). Provide a clear reason (minimum 10 characters) for this extension.`,
           code: "HR_EXTENSION_REASON_REQUIRED",
-          entitlement_days: entitlementDays,
+          entitlement_days: expectedAnnualGrant,
           adjusted_days: computedAdjustedDays,
         },
         { status: 400 },
