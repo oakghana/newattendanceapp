@@ -158,6 +158,7 @@ export async function POST(request: NextRequest) {
           source_start_date: startDate,
           source_end_date: endDate,
           source_granted_days: adjustedDays,
+          manual_granted_days_override: memoTableInput.manual_granted_days_override === true,
           updated_by: user.id,
           updated_role: role,
           updated_at: savedAt,

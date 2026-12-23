@@ -318,6 +318,7 @@ export async function POST(request: NextRequest) {
           source_start_date: String(adjusted_start_date).slice(0, 10),
           source_end_date: String(adjusted_end_date).slice(0, 10),
           source_granted_days: computedAdjustedDays,
+          manual_granted_days_override: memoDraftTableInput.manual_granted_days_override === true,
           updated_by: user.id,
           updated_role: role,
           updated_at: memoSavedAt,

@@ -101,6 +101,17 @@ describe("annual leave calculation", () => {
     expect(result.grantedDays).toBe(24)
   })
 
+  it("grants 38 days for 36 core days plus two travelling days", () => {
+    const breakdown = calculateAnnualLeaveMemoBreakdown({
+      baseEntitlementDays: 36,
+      daysAlreadyEnjoyed: 0,
+      outstandingDays: 0,
+      travellingDays: 2,
+    })
+
+    expect(breakdown.grantedDays).toBe(38)
+  })
+
   it("uses the agreed 36 minus 1 plus 4 plus 2 annual breakdown", () => {
     const breakdown = calculateAnnualLeaveMemoBreakdown({
       baseEntitlementDays: 36,

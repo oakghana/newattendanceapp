@@ -715,19 +715,25 @@ export async function GET(
     const lr = leaveRequest as any
     const ap = applicantProfile as any
     const leaveTypeKey = String(lr.leave_type_key || "annual").toLowerCase()
-    const annualPublicHolidayDaysDeducted = Math.max(0, Number(lr.holiday_days_deducted || 0))
-    const annualPriorLeaveDaysDeducted = Math.max(0, Number(lr.prior_leave_days_deducted || 0))
-    const annualExplicitDeduction = lr.prior_leave_days_deducted != null || lr.holiday_days_deducted != null
+    const isAnnualLeaveType = leaveTypeKey === "annual" || leaveTypeKey === "annual_leave"
+    const memoAdjustmentBreakdown = lr.adjustment_breakdown && typeof lr.adjustment_breakdown === "object" && !Array.isArray(lr.adjustment_breakdown)
+      ? lr.adjustment_breakdown as Record<string, unknown>
+      : {}
+    const annualPublicHolidayDaysDeducted = Math.max(0, Number(lr.holiday_days_deducted ?? memoAdjustmentBreakdown.public_holiday_days ?? 0))
+    const annualPriorLeaveDaysDeducted = Math.max(0, Number(lr.prior_leave_days_deducted ?? memoAdjustmentBreakdown.prior_leave_days ?? 0))
+    const hasStoredAnnualDeductions = lr.prior_leave_days_deducted != null || lr.holiday_days_deducted != null
+      || memoAdjustmentBreakdown.prior_leave_days != null || memoAdjustmentBreakdown.public_holiday_days != null
+    const annualExplicitDeduction = hasStoredAnnualDeductions
       ? annualPriorLeaveDaysDeducted + annualPublicHolidayDaysDeducted
       : extractAlreadyEnjoyedDays(lr.adjustment_reason || lr.memo_draft_body)
     const annualDaysAlreadyEnjoyed = Math.max(0, Number(annualExplicitDeduction || 0))
     const annualOutstandingDays = Math.max(0, Number(
-      lr.outstanding_leave_days_added ?? lr.outstanding_leave_days ?? (lr.adjustment_breakdown as any)?.outstanding_days ?? 0,
+      lr.outstanding_leave_days_added ?? lr.outstanding_leave_days ?? memoAdjustmentBreakdown.outstanding_days ?? 0,
     ))
-    const annualTravellingDays = Math.max(0, Number(lr.travelling_days_added || 2))
+    const annualTravellingDays = Math.max(0, Number(lr.travelling_days_added ?? memoAdjustmentBreakdown.travelling_days ?? 2))
     const annualProfileEntitlement = ap ? resolveEntitlementFromProfile(ap).annualLeaveDays : 0
     const annualStoredEntitlement = Math.max(0, annualProfileEntitlement || Number(lr.entitlement_days || lr.leave_entitlement_days || lr.requested_days || 0))
-    const calculatedAnnualBreakdown = leaveTypeKey === "annual"
+    const calculatedAnnualBreakdown = isAnnualLeaveType
       ? calculateAnnualLeaveMemoBreakdown({
           baseEntitlementDays: annualStoredEntitlement,
           daysAlreadyEnjoyed: annualDaysAlreadyEnjoyed,
@@ -746,7 +752,7 @@ export async function GET(
     const rawTableEntitledDays = Number(rawRegionalManagerMemoTable?.entitled_days)
     const rawTableGrantedDays = Number(rawRegionalManagerMemoTable?.granted_days)
     const regionalManagerMemoTableIsCurrent = regionalManagerMemoDraft
-      && leaveTypeKey === "annual"
+      && isAnnualLeaveType
       && rawRegionalManagerMemoTable
       && isRegionalManagerMemoTableSourceCurrent(lr)
       && isValidIsoDate(rawTableStart)
@@ -755,12 +761,13 @@ export async function GET(
       && rawTableEnd >= rawTableStart
       && Number.isInteger(rawTableEntitledDays) && rawTableEntitledDays >= 0 && rawTableEntitledDays <= 365
       && Number.isInteger(rawTableGrantedDays) && rawTableGrantedDays >= 1 && rawTableGrantedDays <= 365
+      && (rawRegionalManagerMemoTable.manual_granted_days_override === true || rawTableGrantedDays === expectedAnnualGrantedDays)
     const regionalManagerMemoTable = regionalManagerMemoTableIsCurrent ? rawRegionalManagerMemoTable : null
     const officeTableStart = String(rawOfficeMemoTable?.start_date || "")
     const officeTableEnd = String(rawOfficeMemoTable?.end_date || "")
     const officeTableGrantedDays = Number(rawOfficeMemoTable?.granted_days)
     const currentGrantedDays = Number(lr.hr_approved_days ?? lr.adjusted_days ?? lr.requested_days ?? 0)
-    const officeTableIsCurrent = leaveTypeKey === "annual"
+    const officeTableIsCurrent = isAnnualLeaveType
       && rawOfficeMemoTable
       && isValidIsoDate(officeTableStart)
       && isValidIsoDate(officeTableEnd)
@@ -771,6 +778,7 @@ export async function GET(
       && Number.isInteger(officeTableGrantedDays) && officeTableGrantedDays >= 1 && officeTableGrantedDays <= 365
       && Number(rawOfficeMemoTable.source_granted_days) === officeTableGrantedDays
       && officeTableGrantedDays === currentGrantedDays
+      && (rawOfficeMemoTable.manual_granted_days_override === true || officeTableGrantedDays === expectedAnnualGrantedDays)
       && String(rawOfficeMemoTable.entitled_label || "").trim().length <= 160
       && String(rawOfficeMemoTable.remarks || "").length <= 1000
     const officeMemoTable = officeTableIsCurrent ? rawOfficeMemoTable : null
@@ -804,39 +812,9 @@ export async function GET(
     }
   }
     let annualMemoDates: ReturnType<typeof calculateAnnualLeaveMemoDates> | null = null
-    // SINGLE SOURCE OF TRUTH for annual leave: this breakdown feeds both the
-    // table numbers (Entitled/Granted/Remarks) and the From/To/resume dates below.
-    // Never recompute entitlement/granted days separately elsewhere in this route.
-    let annualBreakdown: ReturnType<typeof calculateAnnualLeaveMemoBreakdown> | null = null
-    let annualPublicHolidayDaysDeducted = 0
-    let annualPriorLeaveDaysDeducted = 0
-    if (leaveTypeKey === "annual") {
-      annualPublicHolidayDaysDeducted = Math.max(0, Number(lr.holiday_days_deducted || 0))
-      annualPriorLeaveDaysDeducted = Math.max(0, Number(lr.prior_leave_days_deducted || 0))
-      const explicitDeduction = (lr.prior_leave_days_deducted != null || lr.holiday_days_deducted != null)
-        ? annualPriorLeaveDaysDeducted + annualPublicHolidayDaysDeducted
-        : extractAlreadyEnjoyedDays(lr.adjustment_reason || lr.memo_draft_body)
-      const memoOutstandingDays = Math.max(0, Number(
-        lr.outstanding_leave_days_added
-          ?? lr.outstanding_leave_days
-          ?? (lr.adjustment_breakdown as any)?.outstanding_days
-          ?? 0,
-      ))
-      const daysAlreadyEnjoyed = Math.max(0, explicitDeduction ?? 0)
-      const travellingDays = Math.max(0, Number(lr.travelling_days_added || 2))
-      // The staff profile's tier-based entitlement is authoritative (e.g. 36 for senior
-      // staff). Only fall back to the stored/legacy request fields when no profile exists —
-      // this MUST match the entitlement figure shown in the printed table exactly, otherwise
-      // the granted-day count (and therefore the From/To dates) silently drift from the
-      // number the memo displays.
-      const profileEntitlement = ap ? resolveEntitlementFromProfile(ap).annualLeaveDays : 0
-      const storedEntitlement = Math.max(0, profileEntitlement || Number(lr.entitlement_days || lr.leave_entitlement_days || effectiveDays))
-      annualBreakdown = calculateAnnualLeaveMemoBreakdown({
-        baseEntitlementDays: storedEntitlement,
-        daysAlreadyEnjoyed,
-        outstandingDays: memoOutstandingDays,
-        travellingDays,
-      })
+    // One canonical breakdown drives the printed grant and its date calculations.
+    const annualBreakdown = calculatedAnnualBreakdown
+    if (isAnnualLeaveType && annualBreakdown) {
       annualMemoDates = calculateAnnualLeaveMemoDates({
         startDate: effectiveStart,
         entitlementDays: regionalManagerMemoTable
@@ -876,12 +854,13 @@ export async function GET(
             ...annualMemoDates,
             endDate: savedEndDate,
             resumptionDate: getNextWorkingDay(savedAnnualEnd),
-            grantedDays: Math.max(0, Number(lr.adjusted_days || annualBreakdown.grantedDays)),
+            grantedDays: annualBreakdown.grantedDays,
           }
           adjustedEffectiveEnd = savedAnnualEnd
-          effectiveDays = Math.max(0, Number(lr.adjusted_days || annualBreakdown.grantedDays))
+          effectiveDays = annualBreakdown.grantedDays
         } else {
           adjustedEffectiveEnd = annualMemoDates.endDate.toISOString().slice(0, 10)
+          effectiveDays = annualBreakdown.grantedDays
         }
       }
     }
@@ -935,7 +914,7 @@ export async function GET(
     let tableEntitlement = 0
     let tableTravellingDays = 0
 
-    if (leaveTypeKey === "annual") {
+    if (isAnnualLeaveType) {
       const built = buildBuiltinBody(lr, effectiveStart, adjustedEffectiveEnd, isCalendarLeave ? calendarEffectiveDays : effectiveDays, returnDateIso, holidayDatesForMemo, memoYear)
       paragraphs = draftBody
         ? draftBody.split(/\n{2,}/).map((paragraph) => paragraph.trim()).filter(Boolean)
@@ -1125,7 +1104,7 @@ export async function GET(
 
     // ── Annual leave table ─────────────────────────────────────────────
     if (useTable === true) {
-      const isAnnualMemo = leaveTypeKey === "annual"
+      const isAnnualMemo = isAnnualLeaveType
       // CRITICAL: reuse the single annualBreakdown computed above (same object that
       // produced adjustedEffectiveEnd / the resume date). Never recompute entitlement,
       // outstanding, travel, or granted days independently here — a second formula is
@@ -1151,9 +1130,9 @@ export async function GET(
 
       const totalGranted = regionalManagerMemoTable
         ? rawTableGrantedDays
-        : officeMemoTable
-          ? officeTableGrantedDays
-          : Math.max(0, Number(lr.adjusted_days || annualBreakdown?.grantedDays || effectiveDays))
+      : officeMemoTable
+        ? officeTableGrantedDays
+        : Math.max(0, Number(annualBreakdown?.grantedDays ?? effectiveDays))
 
       const remarksParts: string[] = []
       // Remarks confirm the dedicated-field calculation. Free-text reasons
@@ -1404,10 +1383,22 @@ export async function GET(
           leaveType: leaveTypeKey,
           applicant: applicantFullName,
           referenceNumber: refNum || String(lr.request_number || lr.id || ""),
+          leaveStartDate: effectiveStart,
+          leaveEndDate: adjustedEffectiveEnd,
+          approvedDays: Number(isCalendarLeave ? calendarEffectiveDays : effectiveDays),
+          returnToWorkDate: returnDateIso,
+          memoSubject: subject,
+          memoBody: [...paragraphs, closingLine].filter(Boolean).join("\n\n"),
+          memoEntitlement: String(officeMemoTable?.entitled_label || (regionalManagerMemoTable ? `${rawTableEntitledDays} days` : lr.entitlement_days || lr.requested_days || "")),
+          memoRemarks: String(officeMemoTable?.remarks || regionalManagerMemoTable?.remarks || ""),
         },
         referenceNumber: refNum || String(lr.request_number || lr.id || ""),
         staffId: String(lr.user_id || ""),
         staffName: applicantFullName,
+        issuedBy: String(lr.memo_draft_last_edited_by || lr.hr_approver_id || "") || null,
+        allowAdminReissue: normalizeRole(lr.memo_draft_last_edited_role) === "admin",
+        adminAmendedAt: lr.memo_draft_last_edited_at || null,
+        amendmentReason: "Approved leave memo amendment recorded by an administrator.",
         lock: true,
       })
 

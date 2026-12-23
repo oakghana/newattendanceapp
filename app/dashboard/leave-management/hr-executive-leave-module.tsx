@@ -89,6 +89,7 @@ export function HrExecutiveLeaveModule({
           <LeaveCenterWithTabs
             userDepartmentId={userDepartment ?? ""}
             userName={userFirstName && userLastName ? `${userFirstName} ${userLastName}` : undefined}
+            userRole={userRole}
           />
         )}
 

@@ -14,9 +14,12 @@ import { ErrorBoundary } from '@/components/error-boundary'
 interface LeaveCenterWithTabsProps {
   userDepartmentId: string
   userName?: string
+  userRole?: string | null
 }
 
-export function LeaveCenterWithTabs({ userDepartmentId, userName }: LeaveCenterWithTabsProps) {
+export function LeaveCenterWithTabs({ userDepartmentId, userName, userRole }: LeaveCenterWithTabsProps) {
+  const normalizedRole = String(userRole || "").toLowerCase().trim().replace(/[\s-]+/g, "_")
+  const isAdmin = normalizedRole === "admin" || normalizedRole === "administrator"
   const [activeTab, setActiveTab] = useState('hr-approvals')
 
   return (
@@ -98,12 +101,12 @@ export function LeaveCenterWithTabs({ userDepartmentId, userName }: LeaveCenterW
                 All Leave Requests
               </CardTitle>
               <CardDescription>
-                View-only access to all leave requests across the organization with status and history
+                View all leave requests and history. Administrators can amend approved memos with an audit reason.
               </CardDescription>
             </CardHeader>
           </Card>
 
-          <AllRequestsViewSection />
+          <AllRequestsViewSection isAdmin={isAdmin} />
         </TabsContent>
 
         <TabsContent value="payment-advice" className="space-y-4">

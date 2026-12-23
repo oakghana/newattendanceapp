@@ -10,7 +10,8 @@ import { createAdminClient } from "@/lib/supabase/server"
  *  - a unique, hard-to-guess verification code
  *  - a tamper-evident SHA-256 hash of its printed content
  *  - a lock that freezes the hash once the memo reaches a final/approved
- *    state, so any later edit to the underlying record is detectable
+ *    state, so later edits are detectable; an authorized admin amendment
+ *    rotates the verification code and locks a new content snapshot
  *  - a full audit trail of every generate/lock/verify/tamper event
  */
 
@@ -144,6 +145,9 @@ export interface EnsureMemoSecurityParams {
    * freezes the content hash permanently - any later change to the
    * underlying record will be flagged as tampering. */
   lock?: boolean
+  allowAdminReissue?: boolean
+  adminAmendedAt?: string | null
+  amendmentReason?: string | null
 }
 
 export interface MemoSecurityResult {
@@ -171,7 +175,7 @@ async function buildQrDataUrl(verifyUrl: string): Promise<string> {
  * Call this every time a memo PDF is generated (draft or final).
  */
 export async function ensureMemoSecurity(params: EnsureMemoSecurityParams): Promise<MemoSecurityResult> {
-  const { memoType, memoId, fields, referenceNumber, staffId, staffName, issuedBy, lock = false } = params
+  const { memoType, memoId, fields, referenceNumber, staffId, staffName, issuedBy, lock = false, allowAdminReissue = false, adminAmendedAt, amendmentReason } = params
   const supabase = await createAdminClient()
   const currentHash = computeContentHash(fields)
 
@@ -184,7 +188,89 @@ export async function ensureMemoSecurity(params: EnsureMemoSecurityParams): Prom
 
   if (existing) {
     if (existing.locked_at) {
-      const tamperDetected = existing.content_hash !== currentHash
+      const lockedPayload = existing.locked_payload && typeof existing.locked_payload === "object" && !Array.isArray(existing.locked_payload)
+        ? existing.locked_payload as MemoContentFields
+        : null
+      const lockedKeys = lockedPayload ? Object.keys(lockedPayload) : []
+      // Keep old four-field locks verifiable; new fields are hashed after an authorized reissue.
+      const isLegacyPayload = lockedKeys.length > 0 && lockedKeys.length < Object.keys(fields).length && lockedKeys.every((key) => key in fields)
+      const comparableFields = isLegacyPayload
+        ? Object.fromEntries(lockedKeys.map((key) => [key, fields[key]])) as MemoContentFields
+        : fields
+      const comparisonHash = computeContentHash(comparableFields)
+      // Authorized amendments rotate the code; they must not be reported as tampering.
+      const hasAdminAmendmentAfterLock = allowAdminReissue
+        && Boolean(adminAmendedAt)
+        && Date.parse(String(adminAmendedAt)) > Date.parse(String(existing.locked_at))
+
+      if (hasAdminAmendmentAfterLock && lock) {
+        let nextVerificationCode = generateVerificationCode()
+        let codeIsUnique = false
+        for (let attempt = 0; attempt < 5; attempt += 1) {
+          const { data: duplicate } = await supabase
+            .from("memo_security_records")
+            .select("id")
+            .eq("verification_code", nextVerificationCode)
+            .maybeSingle()
+          if (!duplicate) {
+            codeIsUnique = true
+            break
+          }
+          nextVerificationCode = generateVerificationCode()
+        }
+        if (!codeIsUnique) throw new Error("Could not allocate a new memo verification code.")
+
+        const reissuedAt = new Date().toISOString()
+        const previousVerificationCode = existing.verification_code
+        const reason = amendmentReason || "An approved memo was amended by an administrator."
+        const { error: reissueError } = await supabase
+          .from("memo_security_records")
+          .update({
+            verification_code: nextVerificationCode,
+            content_hash: currentHash,
+            locked_payload: fields,
+            locked_at: reissuedAt,
+            issued_at: reissuedAt,
+            issued_by: issuedBy ?? existing.issued_by,
+            reference_number: referenceNumber ?? existing.reference_number,
+            staff_id: staffId ?? existing.staff_id,
+            staff_name: staffName ?? existing.staff_name,
+            status: "active",
+            revoked_at: null,
+            revoked_by: null,
+            revoked_reason: null,
+            updated_at: reissuedAt,
+          })
+          .eq("id", existing.id)
+        if (reissueError) throw reissueError
+        await logMemoAudit({
+          verificationCode: previousVerificationCode,
+          memoType,
+          memoId,
+          action: "revoked",
+          actorId: issuedBy,
+          metadata: { reason, supersededBy: nextVerificationCode },
+        })
+        await logMemoAudit({
+          verificationCode: nextVerificationCode,
+          memoType,
+          memoId,
+          action: "locked",
+          actorId: issuedBy,
+          metadata: { reissued: true, supersedes: previousVerificationCode, reason },
+        })
+        const verifyUrl = await buildVerifyUrl(nextVerificationCode)
+        return {
+          verificationCode: nextVerificationCode,
+          contentHash: currentHash,
+          verifyUrl,
+          qrDataUrl: await buildQrDataUrl(verifyUrl),
+          isLocked: true,
+          tamperDetected: false,
+        }
+      }
+
+      const tamperDetected = existing.content_hash !== comparisonHash
       if (tamperDetected) {
         await logMemoAudit({
           verificationCode: existing.verification_code,
@@ -192,7 +278,7 @@ export async function ensureMemoSecurity(params: EnsureMemoSecurityParams): Prom
           memoId,
           action: "tamper_detected",
           actorId: issuedBy,
-          metadata: { expectedHash: existing.content_hash, actualHash: currentHash },
+          metadata: { expectedHash: existing.content_hash, actualHash: comparisonHash },
         })
       }
       const verifyUrl = await buildVerifyUrl(existing.verification_code)

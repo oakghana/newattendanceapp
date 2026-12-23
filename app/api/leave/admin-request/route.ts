@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server"
 import { createAdminClient, createClient } from "@/lib/supabase/server"
 import { normalizeAppRole } from "@/lib/role-capabilities"
-import { getNextWorkingDay } from "@/lib/annual-leave-calculator"
+import { calculateAnnualLeaveMemoBreakdown, extractAlreadyEnjoyedDays, getNextWorkingDay } from "@/lib/annual-leave-calculator"
+import { resolveEntitlementFromProfile } from "@/lib/annual-leave-entitlement"
 import { normalizeAnnualLeaveMemoContent, stripAnnualLeavePeriodSentence, syncAnnualLeaveMemoDates } from "@/lib/annual-leave-memo-content"
 import { formatDateDDMMYYYY } from "@/lib/date-utils"
 
@@ -56,6 +57,7 @@ function normalizeRegionalTable(table: Record<string, unknown>) {
     source_start_date: String(table.source_start_date || table.start_date || ""),
     source_end_date: String(table.source_end_date || table.end_date || ""),
     source_granted_days: Number(table.source_granted_days ?? table.granted_days ?? 0),
+    manual_granted_days_override: table.manual_granted_days_override === true,
   }
 }
 
@@ -73,7 +75,7 @@ export async function GET(request: NextRequest) {
       .from("leave_plan_requests")
       .select(`
         id, user_id, leave_type_key, leave_year_period, status, workflow_route, workflow_stage,
-        preferred_start_date, preferred_end_date, adjusted_start_date, adjusted_end_date,
+        created_at, submitted_at, preferred_start_date, preferred_end_date, adjusted_start_date, adjusted_end_date,
         requested_days, adjusted_days, entitlement_days, outstanding_leave_days_added,
         holiday_days_deducted, prior_leave_days_deducted, travelling_days_added,
         reason, adjustment_reason, adjustment_breakdown, staff_category,
@@ -156,6 +158,14 @@ export async function PATCH(request: NextRequest) {
     if (fetchError) throw fetchError
     if (!existing || existing.is_archived) return NextResponse.json({ error: "Active leave request not found." }, { status: 404 })
 
+    const { data: staff, error: staffError } = await context.admin
+      .from("user_profiles")
+      .select("id, first_name, last_name, employee_id, email, position, staff_category, date_of_appointment, hire_date, years_of_service, department_id, departments(name, code)")
+      .eq("id", existing.user_id)
+      .maybeSingle()
+    if (staffError || !staff) return NextResponse.json({ error: "Staff entitlement profile could not be loaded." }, { status: 404 })
+    const department = Array.isArray(staff.departments) ? staff.departments[0] : staff.departments
+
     const status = String(existing.status || "").toLowerCase()
     const approved = APPROVED_STATUSES.has(status)
     const isAnnual = isAnnualLeave(existing.leave_type_key)
@@ -171,8 +181,8 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ error: "Approved memo editing is only available after final approval." }, { status: 409 })
     }
 
-    const changeReason = String(body.changeReason || "Admin date correction").trim()
-    if (hasMemoContent && (changeReason.length < 5 || changeReason.length > 1000)) {
+    const changeReason = String(body.changeReason || "").trim()
+    if ((hasMemoContent || approved) && (changeReason.length < 5 || changeReason.length > 1000)) {
       return NextResponse.json({ error: "Enter a change reason between 5 and 1,000 characters." }, { status: 400 })
     }
 
@@ -193,12 +203,41 @@ export async function PATCH(request: NextRequest) {
     const previousStart = String(existing.adjusted_start_date || existing.preferred_start_date || "")
     const previousEnd = String(existing.adjusted_end_date || existing.preferred_end_date || "")
     const datesChanged = startDate !== previousStart || endDate !== previousEnd
+    const holidayDays = Math.max(0, Number(existing.holiday_days_deducted ?? currentBreakdown.public_holiday_days ?? 0))
+    const priorDays = Math.max(0, Number(existing.prior_leave_days_deducted ?? currentBreakdown.prior_leave_days ?? 0))
+    const enjoyedDays = existing.holiday_days_deducted != null || existing.prior_leave_days_deducted != null
+      || currentBreakdown.public_holiday_days != null || currentBreakdown.prior_leave_days != null
+      ? holidayDays + priorDays
+      : Math.max(0, Number(extractAlreadyEnjoyedDays(existing.adjustment_reason || existing.memo_draft_body) || 0))
+    const outstandingDays = Math.max(0, Number(existing.outstanding_leave_days_added ?? currentBreakdown.outstanding_days ?? 0))
+    const travellingDays = Math.max(0, Number(existing.travelling_days_added ?? currentBreakdown.travelling_days ?? 2))
+    const profileEntitlement = resolveEntitlementFromProfile(staff).annualLeaveDays
+    const baseEntitlementDays = Math.max(0, Number(profileEntitlement || existing.entitlement_days || existing.requested_days || 0))
+    const annualBreakdown = isAnnual
+      ? calculateAnnualLeaveMemoBreakdown({
+          baseEntitlementDays,
+          daysAlreadyEnjoyed: enjoyedDays,
+          outstandingDays,
+          travellingDays,
+        })
+      : null
+    const expectedAnnualGrant = annualBreakdown?.grantedDays ?? 0
     const requestedGrantedDays = tableInput?.granted_days ?? body.grantedDays
+    const preserveManualOverride = !tableInput && previousOfficeTable?.manual_granted_days_override === true
     const grantedDays = requestedGrantedDays !== undefined
       ? Number(requestedGrantedDays)
-      : approved && (!datesChanged || isAnnual)
-        ? oldAdjustedDays || dateSpanDays
-        : dateSpanDays
+      : approved && isAnnual
+        ? preserveManualOverride ? Number(previousOfficeTable?.granted_days) : expectedAnnualGrant
+        : approved && !datesChanged
+          ? oldAdjustedDays || dateSpanDays
+          : dateSpanDays
+    const manualGrantOverride = tableInput?.manual_granted_days_override === true
+    if (isAnnual && approved && requestedGrantedDays !== undefined && !manualGrantOverride && grantedDays !== expectedAnnualGrant) {
+      return NextResponse.json({ error: `Granted days must match the calculated annual entitlement (${expectedAnnualGrant}) unless the admin explicitly records a manual override.` }, { status: 400 })
+    }
+    if (manualGrantOverride && changeReason.length < 10) {
+      return NextResponse.json({ error: "Manual granted-day overrides require a change reason of at least 10 characters." }, { status: 400 })
+    }
     if (!Number.isInteger(grantedDays) || grantedDays < 1 || grantedDays > 365) {
       return NextResponse.json({ error: "Granted leave days must be a whole number from 1 to 365." }, { status: 400 })
     }
@@ -237,36 +276,42 @@ export async function PATCH(request: NextRequest) {
         memoBody = stripAnnualLeavePeriodSentence(normalized.body)
       }
     }
+    if (approved && memoBody) {
+      memoBody = stripAnnualLeavePeriodSentence(syncAnnualLeaveMemoDates(memoBody, {
+        leave_start_date: formatDateDDMMYYYY(startDate),
+        leave_end_date: formatDateDDMMYYYY(endDate),
+        return_to_work_date: formatDateDDMMYYYY(getNextWorkingDay(endDate).toISOString().slice(0, 10)),
+        approved_days: grantedDays,
+      }))
+    }
 
     let officeMemoTable: Record<string, unknown> | null = null
-    if (isAnnual) {
-      if (tableInput) {
-        officeMemoTable = {
-          entitled_label: String(tableInput.entitled_label || "").trim(),
-          granted_days: grantedDays,
-          start_date: startDate,
-          end_date: endDate,
-          remarks: String(tableInput.remarks ?? "").trim(),
-          source_start_date: startDate,
-          source_end_date: endDate,
-          source_granted_days: grantedDays,
-          updated_by: context.user.id,
-          updated_role: "admin",
-          updated_at: new Date().toISOString(),
-        }
-      } else if (previousOfficeTable) {
-        officeMemoTable = {
-          ...previousOfficeTable,
-          start_date: startDate,
-          end_date: endDate,
-          granted_days: grantedDays,
-          source_start_date: startDate,
-          source_end_date: endDate,
-          source_granted_days: grantedDays,
-          updated_by: context.user.id,
-          updated_role: "admin",
-          updated_at: new Date().toISOString(),
-        }
+    if (approved && isAnnual && annualBreakdown) {
+      const calculatedEntitledLabel = [
+        `${annualBreakdown.baseEntitlementDays + annualBreakdown.daysAlreadyEnjoyed} days`,
+        outstandingDays > 0 ? `${outstandingDays} outstanding days` : "",
+        travellingDays > 0 ? `${travellingDays} travelling days` : "",
+      ].filter(Boolean).join(" plus ")
+      const calculatedRemarks = [
+        holidayDays > 0 ? `${holidayDays} public holiday day(s) deducted` : "",
+        priorDays > 0 ? `${priorDays} day(s) given/already enjoyed deducted` : "",
+        travellingDays > 0 ? `${travellingDays} travelling day(s) added` : "",
+        outstandingDays > 0 ? `${outstandingDays} outstanding day(s) added to entitlement` : "",
+      ].filter(Boolean).join("; ") || "No day adjustment applied"
+      officeMemoTable = {
+        ...(preserveManualOverride && previousOfficeTable ? previousOfficeTable : {}),
+        entitled_label: String(tableInput?.entitled_label || (preserveManualOverride ? previousOfficeTable?.entitled_label : calculatedEntitledLabel) || calculatedEntitledLabel).trim(),
+        granted_days: grantedDays,
+        start_date: startDate,
+        end_date: endDate,
+        remarks: String(tableInput?.remarks ?? (preserveManualOverride ? previousOfficeTable?.remarks : calculatedRemarks) ?? calculatedRemarks).trim(),
+        source_start_date: startDate,
+        source_end_date: endDate,
+        source_granted_days: grantedDays,
+        manual_granted_days_override: manualGrantOverride || preserveManualOverride,
+        updated_by: context.user.id,
+        updated_role: "admin",
+        updated_at: new Date().toISOString(),
       }
     }
 
@@ -282,7 +327,7 @@ export async function PATCH(request: NextRequest) {
       adjusted_days: grantedDays,
       ...(!approved ? { requested_days: dateSpanDays, original_requested_days: existing.original_requested_days ?? existing.requested_days ?? dateSpanDays } : {}),
       ...(officeMemoTable ? { adjustment_breakdown: nextBreakdown } : {}),
-      ...(hasMemoContent || (approved && isAnnual) ? {
+      ...(hasMemoContent || approved ? {
         memo_draft_subject: memoSubject || null,
         memo_draft_body: memoBody || null,
         memo_subject: memoSubject || null,
@@ -317,6 +362,34 @@ export async function PATCH(request: NextRequest) {
       .maybeSingle()
     if (updateError) throw updateError
     if (!updated) return NextResponse.json({ error: "This leave request changed while you were editing. Reload it and try again." }, { status: 409 })
+
+    let documentSyncWarning: string | null = null
+    if (approved && previousEnd !== endDate) {
+      try {
+        const { error: directNotificationError } = await context.admin
+          .from("leave_resumption_notifications")
+          .update({ leave_end_date: endDate, updated_at: editedAt })
+          .eq("leave_request_id", requestId)
+        if (directNotificationError) throw directNotificationError
+        if (previousEnd) {
+          const { error: legacyNotificationError } = await context.admin
+            .from("leave_resumption_notifications")
+            .update({ leave_end_date: endDate, updated_at: editedAt })
+            .eq("user_id", existing.user_id)
+            .eq("leave_end_date", previousEnd)
+          if (legacyNotificationError) throw legacyNotificationError
+          const { error: resumptionMemoError } = await context.admin
+            .from("leave_resumption_memos")
+            .update({ leave_end_date: endDate, updated_at: editedAt })
+            .eq("staff_user_id", existing.user_id)
+            .eq("leave_end_date", previousEnd)
+          if (resumptionMemoError) throw resumptionMemoError
+        }
+      } catch (syncError) {
+        console.error("[admin-leave-request] Dependent resumption document sync failed:", syncError)
+        documentSyncWarning = "The leave record was updated, but a linked resumption document could not be synchronized."
+      }
+    }
 
     const changedFields = Object.keys(updatePayload).filter((key) => key !== "updated_at")
     const { error: auditError } = await context.admin.from("audit_logs").insert({
@@ -355,15 +428,10 @@ export async function PATCH(request: NextRequest) {
     })
     if (auditError) console.error("[admin-leave-request] Approved leave edit saved but audit logging failed:", auditError)
 
-    const { data: staff } = await context.admin
-      .from("user_profiles")
-      .select("id, first_name, last_name, employee_id, email, position, staff_category, date_of_appointment, hire_date, years_of_service, department_id, departments(name, code)")
-      .eq("id", updated.user_id)
-      .maybeSingle()
-    const department = Array.isArray(staff?.departments) ? staff.departments[0] : staff?.departments
     return NextResponse.json({
       success: true,
       auditWarning: auditError ? "The memo was updated, but the audit record could not be written. Contact an administrator before issuing a signed copy." : null,
+      documentSyncWarning,
       request: {
         ...updated,
         start_date: updated.adjusted_start_date || updated.preferred_start_date || "",

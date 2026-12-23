@@ -124,6 +124,8 @@ export async function POST(request: Request) {
       end_date: memoTableEndDate,
       source_start_date: sourceStartDate,
       source_end_date: sourceEndDate,
+      source_granted_days: memoTableGrantedDays,
+      manual_granted_days_override: memoTable.manual_granted_days_override === true,
       saved_at: new Date().toISOString(),
     }
 

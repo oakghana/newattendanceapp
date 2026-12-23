@@ -80,6 +80,10 @@ interface LeaveRequest {
   adjustment_breakdown?: {
     memo_through?: Partial<MemoThroughFields> | null
     outstanding_days?: number | null
+    public_holiday_days?: number | null
+    prior_leave_days?: number | null
+    travelling_days?: number | null
+    regional_manager_memo_table?: Partial<MemoTableSavePayload & { entitled_days: number; source_start_date: string; source_end_date: string; source_granted_days: number }> | null
     office_memo_table?: Partial<MemoTableSavePayload & { source_start_date: string; source_end_date: string; source_granted_days: number }> | null
   } | null
   memo_office_subject?: string | null
@@ -115,6 +119,10 @@ interface LeaveRequest {
   hr_approval_note?: string | null
   hr_office_reviewer_id?: string | null
   hr_approver_name?: string | null
+  hr_signature_data_url?: string | null
+  hr_signature_text?: string | null
+  regional_manager_name?: string | null
+  workflow_route?: string | null
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -454,13 +462,15 @@ export function QccMemoPreviewModal({
   const startDate = String(req.hr_approved_start_date || req.adjusted_start_date || req.preferred_start_date || '')
   const profileEntitlement = req.user ? resolveEntitlementFromProfile(req.user).annualLeaveDays : 0
   const baseEntitlement = Math.max(0, Number(profileEntitlement || req.entitlement_days || req.leave_entitlement_days || req.requested_days || 0))
-  const holidayDays = Math.max(0, Number(req.holiday_days_deducted || 0))
-  const priorDays = Math.max(0, Number(req.prior_leave_days_deducted || 0))
-  const daysAlreadyEnjoyed = req.prior_leave_days_deducted != null || req.holiday_days_deducted != null
+  const holidayDays = Math.max(0, Number(req.holiday_days_deducted ?? req.adjustment_breakdown?.public_holiday_days ?? 0))
+  const priorDays = Math.max(0, Number(req.prior_leave_days_deducted ?? req.adjustment_breakdown?.prior_leave_days ?? 0))
+  const hasStoredDeductions = req.prior_leave_days_deducted != null || req.holiday_days_deducted != null
+    || req.adjustment_breakdown?.prior_leave_days != null || req.adjustment_breakdown?.public_holiday_days != null
+  const daysAlreadyEnjoyed = hasStoredDeductions
     ? priorDays + holidayDays
     : Math.max(0, extractAlreadyEnjoyedDays(req.adjustment_reason || req.memo_draft_body) || 0)
   const outstandingDays = Math.max(0, Number(req.outstanding_leave_days_added ?? req.outstanding_leave_days ?? req.adjustment_breakdown?.outstanding_days ?? 0))
-  const travelDays = Math.max(0, Number(req.travelling_days_added || 2))
+  const travelDays = Math.max(0, Number(req.travelling_days_added ?? req.adjustment_breakdown?.travelling_days ?? 2))
   const annualBreakdown = isAnnualMemo
     ? calculateAnnualLeaveMemoBreakdown({ baseEntitlementDays: baseEntitlement, daysAlreadyEnjoyed, outstandingDays, travellingDays: travelDays })
     : null
@@ -508,6 +518,7 @@ export function QccMemoPreviewModal({
     source_start_date: savedRegionalTable.source_start_date || savedRegionalTable.start_date,
     source_end_date: savedRegionalTable.source_end_date || savedRegionalTable.end_date,
     source_granted_days: savedRegionalTable.source_granted_days ?? savedRegionalTable.granted_days,
+    manual_granted_days_override: savedRegionalTable.manual_granted_days_override === true,
   } : null)
   const requestStart = String(req.hr_approved_start_date || req.adjusted_start_date || req.preferred_start_date || '').slice(0, 10)
   const requestEnd = String(req.hr_approved_end_date || req.adjusted_end_date || req.preferred_end_date || '').slice(0, 10)
@@ -532,6 +543,8 @@ export function QccMemoPreviewModal({
   const tableStartDate = String(activeMemoTable.start_date).slice(0, 10)
   const tableEndDate = String(activeMemoTable.end_date).slice(0, 10)
   const tableGrantedDays = Number(activeMemoTable.granted_days)
+  const manualGrantedDaysOverride = isAnnualMemo && tableGrantedDays !== Number(annualBreakdown?.grantedDays || 0)
+  const requiredReasonLength = manualGrantedDaysOverride ? 10 : 5
   const tableEntitledLabel = String(activeMemoTable.entitled_label)
   const tableRemarks = String(activeMemoTable.remarks)
   const previewYearLabel = isAnnualMemo ? resolveAnnualLeaveAdviceYear(tableStartDate, req.leave_year_period) : leaveAdviceYear(req)
@@ -607,7 +620,7 @@ export function QccMemoPreviewModal({
   }
 
   const saveEditedDraft = async () => {
-    if (!onSaveDraft || !isMemoTableValid || (editReasonRequired && draftChangeReason.trim().length < 5)) return
+    if (!onSaveDraft || !isMemoTableValid || (editReasonRequired && draftChangeReason.trim().length < requiredReasonLength)) return
     setSavingDraft(true)
     try {
       const saved = await onSaveDraft({
@@ -733,8 +746,9 @@ export function QccMemoPreviewModal({
                   rows={2}
                   maxLength={1000}
                   aria-required="true"
-                  placeholder="Record why this approved memo is being amended."
+                  placeholder={manualGrantedDaysOverride ? "Explain the manual granted-day exception (at least 10 characters)." : "Record why this approved memo is being amended."}
                 />
+                <p className="text-xs text-muted-foreground">{manualGrantedDaysOverride ? "Manual granted-day overrides require a longer reason." : "Enter at least 5 characters."}</p>
               </div>
             )}
           </div>
@@ -746,7 +760,6 @@ export function QccMemoPreviewModal({
           {/* ── Letterhead ─────────────────────────────────────────────── */}
           <div className="flex items-start justify-between">
             {/* Logo left */}
-            {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src="/logos/qcc-logo.png"
               alt="QCC Logo"
@@ -856,8 +869,7 @@ export function QccMemoPreviewModal({
             {/* Signature image or typed name */}
             <div className="min-h-[48px] flex items-end mb-1">
               {resolvedSigDataUrl ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
+                  <img
                   src={resolvedSigDataUrl}
                   alt="HR Signature"
                   className="max-h-12 max-w-[180px] object-contain"
@@ -902,7 +914,7 @@ export function QccMemoPreviewModal({
               <Button type="button" size="sm" variant="outline" onClick={() => setEditingDraft(false)} disabled={savingDraft || draftSaving}>
                 Cancel edit
               </Button>
-              <Button type="button" size="sm" onClick={() => void saveEditedDraft()} disabled={savingDraft || draftSaving || !draftSubject.trim() || !draftBody.trim() || !isMemoTableValid || (editReasonRequired && draftChangeReason.trim().length < 5)}>
+              <Button type="button" size="sm" onClick={() => void saveEditedDraft()} disabled={savingDraft || draftSaving || !draftSubject.trim() || !draftBody.trim() || !isMemoTableValid || (editReasonRequired && draftChangeReason.trim().length < requiredReasonLength)}>
                 {savingDraft || draftSaving ? "Saving…" : saveButtonLabel}
               </Button>
             </>
