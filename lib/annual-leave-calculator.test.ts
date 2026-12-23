@@ -65,9 +65,11 @@ describe("annual leave calculation", () => {
     expect(result.endDate.toISOString().slice(0, 10)).toBe("2026-09-01")
   })
 
-  it("extracts legacy enjoyed-day deductions from adjustment text", () => {
+  it("extracts prior leave but never treats public holidays as spent entitlement", () => {
     expect(extractAlreadyEnjoyedDays("4 given during Christmas holidays")).toBe(4)
     expect(extractAlreadyEnjoyedDays("4 days already enjoyed deducted")).toBe(4)
+    expect(extractAlreadyEnjoyedDays("2 public holiday day(s) deducted")).toBeNull()
+    expect(extractAlreadyEnjoyedDays("2 public holiday day(s) added; 3 days prior leave enjoyed deducted")).toBe(3)
     expect(extractAlreadyEnjoyedDays("No prior leave")).toBeNull()
   })
 
@@ -110,6 +112,26 @@ describe("annual leave calculation", () => {
     })
 
     expect(breakdown.grantedDays).toBe(38)
+  })
+
+  it("extends the calendar period over public holidays without deducting entitlement", () => {
+    const breakdown = calculateAnnualLeaveMemoBreakdown({
+      baseEntitlementDays: 36,
+      daysAlreadyEnjoyed: 0,
+      outstandingDays: 0,
+      travellingDays: 2,
+    })
+    const dates = calculateAnnualLeaveMemoDates({
+      startDate: "2027-01-05",
+      entitlementDays: 36,
+      grantedDays: breakdown.grantedDays,
+      travellingDays: 2,
+      holidayDates: ["2027-01-07"],
+    })
+
+    expect(dates.grantedDays).toBe(38)
+    expect(dates.endDate.toISOString().slice(0, 10)).toBe("2027-02-26")
+    expect(dates.resumptionDate.toISOString().slice(0, 10)).toBe("2027-03-01")
   })
 
   it("uses the agreed 36 minus 1 plus 4 plus 2 annual breakdown", () => {

@@ -688,8 +688,9 @@ export async function GET(
     let holidayDatesForMemo: string[] = []
     try {
       const { data: holidayRows } = await admin
-        .from("public_holidays")
+        .from("ghana_public_holidays")
         .select("holiday_date")
+        .order("holiday_date", { ascending: true })
       if (holidayRows) {
         holidayDatesForMemo = holidayRows.map((h: any) => String(h.holiday_date).slice(0, 10))
       }
@@ -722,12 +723,10 @@ export async function GET(
     const memoAdjustmentBreakdown = lr.adjustment_breakdown && typeof lr.adjustment_breakdown === "object" && !Array.isArray(lr.adjustment_breakdown)
       ? lr.adjustment_breakdown as Record<string, unknown>
       : {}
-    const annualPublicHolidayDaysDeducted = Math.max(0, Number(lr.holiday_days_deducted ?? memoAdjustmentBreakdown.public_holiday_days ?? 0))
     const annualPriorLeaveDaysDeducted = Math.max(0, Number(lr.prior_leave_days_deducted ?? memoAdjustmentBreakdown.prior_leave_days ?? 0))
-    const hasStoredAnnualDeductions = lr.prior_leave_days_deducted != null || lr.holiday_days_deducted != null
-      || memoAdjustmentBreakdown.prior_leave_days != null || memoAdjustmentBreakdown.public_holiday_days != null
-    const annualExplicitDeduction = hasStoredAnnualDeductions
-      ? annualPriorLeaveDaysDeducted + annualPublicHolidayDaysDeducted
+    const hasStoredPriorLeaveDays = lr.prior_leave_days_deducted != null || memoAdjustmentBreakdown.prior_leave_days != null
+    const annualExplicitDeduction = hasStoredPriorLeaveDays
+      ? annualPriorLeaveDaysDeducted
       : extractAlreadyEnjoyedDays(lr.adjustment_reason || lr.memo_draft_body)
     const annualDaysAlreadyEnjoyed = Math.max(0, Number(annualExplicitDeduction || 0))
     const annualOutstandingDays = Math.max(0, Number(
@@ -754,6 +753,14 @@ export async function GET(
     const rawTableEnd = String(rawRegionalManagerMemoTable?.end_date || "")
     const rawTableEntitledDays = Number(rawRegionalManagerMemoTable?.entitled_days)
     const rawTableGrantedDays = Number(rawRegionalManagerMemoTable?.granted_days)
+    const expectedAnnualEndDate = calculatedAnnualBreakdown && baseEffectiveStart
+      ? calculateAnnualLeaveMemoDates({
+          startDate: baseEffectiveStart,
+          entitlementDays: calculatedAnnualBreakdown.baseEntitlementDays + calculatedAnnualBreakdown.outstandingDays,
+          grantedDays: expectedAnnualGrantedDays,
+          holidayDates: holidayDatesForMemo,
+        }).endDate.toISOString().slice(0, 10)
+      : ""
     const regionalManagerMemoTableIsCurrent = regionalManagerMemoDraft
       && isAnnualLeaveType
       && rawRegionalManagerMemoTable
@@ -764,7 +771,8 @@ export async function GET(
       && rawTableEnd >= rawTableStart
       && Number.isInteger(rawTableEntitledDays) && rawTableEntitledDays >= 0 && rawTableEntitledDays <= 365
       && Number.isInteger(rawTableGrantedDays) && rawTableGrantedDays >= 1 && rawTableGrantedDays <= 365
-      && (rawRegionalManagerMemoTable.manual_granted_days_override === true || rawTableGrantedDays === expectedAnnualGrantedDays)
+      && (rawRegionalManagerMemoTable.manual_granted_days_override === true
+        || (rawTableGrantedDays === expectedAnnualGrantedDays && rawTableEnd >= expectedAnnualEndDate))
     const regionalManagerMemoTable = regionalManagerMemoTableIsCurrent ? rawRegionalManagerMemoTable : null
     const officeTableStart = String(rawOfficeMemoTable?.start_date || "")
     const officeTableEnd = String(rawOfficeMemoTable?.end_date || "")
@@ -781,7 +789,8 @@ export async function GET(
       && Number.isInteger(officeTableGrantedDays) && officeTableGrantedDays >= 1 && officeTableGrantedDays <= 365
       && Number(rawOfficeMemoTable.source_granted_days) === officeTableGrantedDays
       && officeTableGrantedDays === currentGrantedDays
-      && (rawOfficeMemoTable.manual_granted_days_override === true || officeTableGrantedDays === expectedAnnualGrantedDays)
+      && (rawOfficeMemoTable.manual_granted_days_override === true
+        || (officeTableGrantedDays === expectedAnnualGrantedDays && officeTableEnd >= expectedAnnualEndDate))
       && String(rawOfficeMemoTable.entitled_label || "").trim().length <= 160
       && String(rawOfficeMemoTable.remarks || "").length <= 1000
     const officeMemoTable = officeTableIsCurrent ? rawOfficeMemoTable : null
@@ -828,13 +837,14 @@ export async function GET(
           : officeMemoTable ? officeTableGrantedDays : annualBreakdown.grantedDays,
         daysAlreadyEnjoyed: 0,
         travellingDays: regionalManagerMemoTable ? 0 : annualBreakdown.travellingDays,
+        holidayDates: holidayDatesForMemo,
       })
       if (regionalManagerMemoTable) {
         const finalTableEnd = new Date(`${rawTableEnd}T00:00:00`)
         annualMemoDates = {
           ...annualMemoDates,
           endDate: finalTableEnd,
-          resumptionDate: getNextWorkingDay(rawTableEnd),
+          resumptionDate: getNextWorkingDay(rawTableEnd, holidayDatesForMemo),
           grantedDays: rawTableGrantedDays,
         }
         adjustedEffectiveEnd = rawTableEnd
@@ -844,23 +854,22 @@ export async function GET(
         annualMemoDates = {
           ...annualMemoDates,
           endDate: finalTableEnd,
-          resumptionDate: getNextWorkingDay(officeTableEnd),
+          resumptionDate: getNextWorkingDay(officeTableEnd, holidayDatesForMemo),
           grantedDays: officeTableGrantedDays,
         }
         adjustedEffectiveEnd = officeTableEnd
         effectiveDays = officeTableGrantedDays
       } else {
         const savedAnnualEnd = String(lr.hr_approved_end_date || lr.adjusted_end_date || "")
-        // A saved end date is only trustworthy when its stored day count agrees with the
-        // calculated grant. Older records saved a calendar-span count (e.g. 53) alongside an
-        // end date that was one working day late, which pushed the printed resumption date out.
+        // Ignore legacy saved end dates that stop before the holiday-aware period requires.
         const savedEndMatchesGrant = Number(lr.adjusted_days) === annualBreakdown.grantedDays
+          && savedAnnualEnd >= annualMemoDates.endDate.toISOString().slice(0, 10)
         if (isValidIsoDate(savedAnnualEnd) && savedEndMatchesGrant) {
           const savedEndDate = new Date(`${savedAnnualEnd}T00:00:00`)
           annualMemoDates = {
             ...annualMemoDates,
             endDate: savedEndDate,
-            resumptionDate: getNextWorkingDay(savedAnnualEnd),
+            resumptionDate: getNextWorkingDay(savedAnnualEnd, holidayDatesForMemo),
             grantedDays: annualBreakdown.grantedDays,
           }
           adjustedEffectiveEnd = savedAnnualEnd
@@ -877,7 +886,7 @@ export async function GET(
   nextCalendarDay.setDate(nextCalendarDay.getDate() + 1)
   const returnDate = isCalendarLeave
     ? nextCalendarDay
-    : (annualMemoDates?.resumptionDate || getNextWorkingDay(adjustedEffectiveEnd))
+    : (annualMemoDates?.resumptionDate || getNextWorkingDay(adjustedEffectiveEnd, holidayDatesForMemo))
     const returnDateIso = returnDate.toISOString()
 
     const leaveLabel   = leaveTypeLabel(leaveTypeKey)

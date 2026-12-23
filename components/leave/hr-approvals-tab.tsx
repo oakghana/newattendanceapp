@@ -462,15 +462,23 @@ export function QccMemoPreviewModal({
   const dept = req.user?.departments?.name || ''
   const leaveType = leaveTypeUpper(req.leave_type_key)
   const isAnnualMemo = ['annual', 'annual_leave'].includes(String(req.leave_type_key || '').toLowerCase().replace(/[\s-]+/g, '_'))
+  const { data: holidayResponse } = useSWR<{ holidays?: Array<{ holiday_date: string }> }>(
+    open && isAnnualMemo ? "/api/leave/holidays" : null,
+    async (url: string) => {
+      const response = await fetch(url, { cache: "no-store" })
+      if (!response.ok) throw new Error("Could not load public holidays")
+      return response.json()
+    },
+    { revalidateOnFocus: false, shouldRetryOnError: false },
+  )
+  const holidayDates = (holidayResponse?.holidays || []).map((holiday) => String(holiday.holiday_date).slice(0, 10))
   const startDate = String(req.hr_approved_start_date || req.adjusted_start_date || req.preferred_start_date || '')
   const profileEntitlement = req.user ? resolveEntitlementFromProfile(req.user).annualLeaveDays : 0
   const baseEntitlement = Math.max(0, Number(profileEntitlement || req.entitlement_days || req.leave_entitlement_days || req.requested_days || 0))
-  const holidayDays = Math.max(0, Number(req.holiday_days_deducted ?? req.adjustment_breakdown?.public_holiday_days ?? 0))
   const priorDays = Math.max(0, Number(req.prior_leave_days_deducted ?? req.adjustment_breakdown?.prior_leave_days ?? 0))
-  const hasStoredDeductions = req.prior_leave_days_deducted != null || req.holiday_days_deducted != null
-    || req.adjustment_breakdown?.prior_leave_days != null || req.adjustment_breakdown?.public_holiday_days != null
-  const daysAlreadyEnjoyed = hasStoredDeductions
-    ? priorDays + holidayDays
+  const hasStoredPriorDeductions = req.prior_leave_days_deducted != null || req.adjustment_breakdown?.prior_leave_days != null
+  const daysAlreadyEnjoyed = hasStoredPriorDeductions
+    ? priorDays
     : Math.max(0, extractAlreadyEnjoyedDays(req.adjustment_reason || req.memo_draft_body) || 0)
   const outstandingDays = Math.max(0, Number(req.outstanding_leave_days_added ?? req.outstanding_leave_days ?? req.adjustment_breakdown?.outstanding_days ?? 0))
   const travelDays = Math.max(0, Number(req.travelling_days_added ?? req.adjustment_breakdown?.travelling_days ?? 2))
@@ -483,8 +491,10 @@ export function QccMemoPreviewModal({
         entitlementDays: annualBreakdown.baseEntitlementDays + annualBreakdown.outstandingDays,
         grantedDays: annualBreakdown.grantedDays,
         travellingDays: annualBreakdown.travellingDays,
+        holidayDates,
       })
     : null
+  const holidayDays = annualMemoDates?.publicHolidayDays || 0
   const throughDefaults: MemoThroughFields = {
     title: dept ? `${dept} HEAD` : 'DEPARTMENT HEAD',
     organization: 'QUALITY CONTROL COMPANY LIMITED',
@@ -498,8 +508,13 @@ export function QccMemoPreviewModal({
     && draftThrough.office.trim().length > 0 && draftThrough.office.length <= 120
   )
   const computedEndDate = annualMemoDates?.endDate.toISOString().slice(0, 10) || ''
-  const savedEndDate = String(req.hr_approved_end_date || req.adjusted_end_date || '')
-  const endDate = isAnnualMemo ? (savedEndDate || computedEndDate) : (savedEndDate || req.preferred_end_date || '')
+  const savedEndDate = String(req.hr_approved_end_date || req.adjusted_end_date || '').slice(0, 10)
+  const savedEndMatchesCurrentGrant = Boolean(annualBreakdown)
+    && Number(req.hr_approved_days ?? req.adjusted_days ?? req.requested_days ?? 0) === Number(annualBreakdown?.grantedDays)
+    && savedEndDate === computedEndDate
+  const endDate = isAnnualMemo
+    ? (savedEndMatchesCurrentGrant ? savedEndDate : computedEndDate)
+    : (savedEndDate || req.preferred_end_date || '')
   const displayedBaseEntitlement = annualBreakdown
     ? annualBreakdown.baseEntitlementDays + annualBreakdown.daysAlreadyEnjoyed
     : baseEntitlement
@@ -511,7 +526,7 @@ export function QccMemoPreviewModal({
       ].filter(Boolean).join(' plus ')
     : String(req.entitlement_days || req.requested_days || 0)
   const remarksParts = [
-    holidayDays > 0 ? `${holidayDays} public holiday day(s) deducted` : '',
+    holidayDays > 0 ? `${holidayDays} public holiday day(s) added to the leave period` : '',
     priorDays > 0 ? `${priorDays} day(s) given/already enjoyed deducted` : '',
     travelDays > 0 ? `${travelDays} travelling day(s) added` : '',
     outstandingDays > 0 ? `${outstandingDays} outstanding day(s) added to entitlement` : '',
@@ -537,7 +552,9 @@ export function QccMemoPreviewModal({
     && String(savedOfficeTable?.source_end_date || '').slice(0, 10) === requestEnd
     && Number(savedOfficeTable?.source_granted_days) === requestGrantedDays
     && Number(savedOfficeTable?.granted_days) === requestGrantedDays
-    && (savedOfficeTable?.manual_granted_days_override === true || Number(savedOfficeTable?.granted_days) === Number(annualBreakdown?.grantedDays))
+    && (savedOfficeTable?.manual_granted_days_override === true
+      || (Number(savedOfficeTable?.granted_days) === Number(annualBreakdown?.grantedDays)
+        && String(savedOfficeTable?.end_date || '').slice(0, 10) === computedEndDate))
   const grantedDays = isAnnualMemo
     ? Math.max(0, Number(savedOfficeTableIsCurrent ? savedOfficeTable?.granted_days : annualBreakdown?.grantedDays ?? req.requested_days ?? 0))
     : Number(req.adjusted_days ?? req.requested_days ?? 0)
@@ -560,7 +577,7 @@ export function QccMemoPreviewModal({
   const previewResumeDateIso = !isValidPreviewDate(tableEndDate)
     ? ""
     : isAnnualMemo
-      ? getNextWorkingDay(tableEndDate).toISOString().slice(0, 10)
+      ? getNextWorkingDay(tableEndDate, holidayDates).toISOString().slice(0, 10)
       : new Date(new Date(tableEndDate).setDate(new Date(tableEndDate).getDate() + 1)).toISOString().slice(0, 10)
   const previewResumeDate = previewResumeDateIso ? formatDateDDMMYYYY(previewResumeDateIso) : 'N/A'
   const isMemoTableValid = !isAnnualMemo || (

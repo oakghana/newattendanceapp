@@ -4,7 +4,7 @@ import { getLeaveMemoAccess } from '@/lib/leave-memo-access'
 import { jsPDF } from 'jspdf'
 import fs from 'fs'
 import path from 'path'
-import { calculateAnnualLeaveMemoBreakdown, calculateAnnualLeaveMemoDates, extractAlreadyEnjoyedDays } from '@/lib/annual-leave-calculator'
+import { calculateAnnualLeaveMemoBreakdown, calculateAnnualLeaveMemoDates, extractAlreadyEnjoyedDays, getNextWorkingDay } from '@/lib/annual-leave-calculator'
 import { resolveEntitlementFromProfile } from '@/lib/annual-leave-entitlement'
 import { ensureMemoSecurity, type MemoType } from '@/lib/memo-security'
 
@@ -42,18 +42,14 @@ function fmtShort(raw: string | null | undefined): string {
   })
 }
 
-  function computeResumeDate(endRaw: string, leaveType?: string): string {
-  const d = new Date(endRaw)
-  d.setDate(d.getDate() + 1)
+function computeResumeDate(endRaw: string, leaveType?: string, holidayDates: string[] = []): string {
   const isCalendarLeave = leaveType === 'maternity' || leaveType === 'paternity'
-  if (!isCalendarLeave) {
-    if (d.getDay() === 6) d.setDate(d.getDate() + 2)
-    if (d.getDay() === 0) d.setDate(d.getDate() + 1)
-  }
+  const d = isCalendarLeave ? new Date(`${endRaw}T00:00:00`) : getNextWorkingDay(endRaw, holidayDates)
+  if (isCalendarLeave) d.setDate(d.getDate() + 1)
   return d.toLocaleDateString('en-GB', {
-  weekday: 'long', day: 'numeric', month: 'long', year: 'numeric',
+    weekday: 'long', day: 'numeric', month: 'long', year: 'numeric',
   })
-  }
+}
 
 function leaveTypeLabel(key: string): string {
   return (key || 'annual')
@@ -249,6 +245,11 @@ export async function GET(request: NextRequest) {
     const startRaw = req.adjusted_start_date || req.preferred_start_date
     const leaveTypeKey = String(req.leave_type_key || 'annual').toLowerCase()
     const isCalendarLeave = leaveTypeKey === 'maternity' || leaveTypeKey === 'paternity'
+    let annualHolidayDates: string[] = []
+    if (leaveTypeKey === 'annual' || leaveTypeKey === 'annual_leave') {
+      const { data: holidayRows } = await admin.from('ghana_public_holidays').select('holiday_date')
+      annualHolidayDates = (holidayRows || []).map((holiday: any) => String(holiday.holiday_date).slice(0, 10))
+    }
     const storedGrantedDays = Number(req.adjusted_days ?? req.requested_days ?? 0)
     // The current staff profile is the source of truth for annual entitlement.
     const entitlementProfile = staff
@@ -274,8 +275,8 @@ export async function GET(request: NextRequest) {
     const breakdown = leaveTypeKey === 'annual'
       ? calculateAnnualLeaveMemoBreakdown({
           baseEntitlementDays: resolvedEntitlement?.annualLeaveDays ?? 36,
-          daysAlreadyEnjoyed: (req.prior_leave_days_deducted != null || req.holiday_days_deducted != null)
-            ? Number(req.prior_leave_days_deducted || 0) + Number(req.holiday_days_deducted || 0)
+          daysAlreadyEnjoyed: req.prior_leave_days_deducted != null
+            ? Number(req.prior_leave_days_deducted || 0)
             : extractAlreadyEnjoyedDays((req as any).adjustment_reason),
           outstandingDays,
           travellingDays: travelDays || 2,
@@ -284,11 +285,6 @@ export async function GET(request: NextRequest) {
     const entitlementDays = leaveTypeKey === 'annual'
       ? (breakdown!.baseEntitlementDays + breakdown!.outstandingDays)
       : (storedEntitledDays || storedGrantedDays)
-    const explicitDeduction = (req.prior_leave_days_deducted != null || req.holiday_days_deducted != null)
-      ? Number(req.prior_leave_days_deducted || 0) + Number(req.holiday_days_deducted || 0)
-      : outstandingBalance?.used_this_period != null
-        ? Number(outstandingBalance.used_this_period)
-        : extractAlreadyEnjoyedDays((req as any).adjustment_reason)
     const annualDates = leaveTypeKey === 'annual'
       ? calculateAnnualLeaveMemoDates({
           startDate: startRaw,
@@ -300,6 +296,7 @@ export async function GET(request: NextRequest) {
       // Pass zero here so the inclusive date calculator does not subtract them again.
       daysAlreadyEnjoyed: 0,
       travellingDays: breakdown?.travellingDays ?? (travelDays || 2),
+      holidayDates: annualHolidayDates,
         })
       : null
     const endRaw = isCalendarLeave && startRaw && (storedEntitledDays || storedGrantedDays) > 0
@@ -320,11 +317,11 @@ export async function GET(request: NextRequest) {
       : travelDays > 0
         ? `${entitledDays} plus ${travelDays} travelling day${travelDays !== 1 ? 's' : ''}`
         : String(entitledDays)
-    const remarks = annualDates && annualDates.daysAlreadyEnjoyed > 0
-      ? `${annualDates.daysAlreadyEnjoyed} day(s) already enjoyed; ${travelDays} travelling day(s) added`
-      : travelDays > 0
-        ? `${travelDays} travelling day${travelDays !== 1 ? 's' : ''} added`
-        : ''
+    const remarks = [
+      annualDates?.daysAlreadyEnjoyed ? `${annualDates.daysAlreadyEnjoyed} day(s) already enjoyed` : "",
+      annualDates?.publicHolidayDays ? `${annualDates.publicHolidayDays} public holiday day(s) added to the leave period` : "",
+      travelDays > 0 ? `${travelDays} travelling day${travelDays !== 1 ? 's' : ''} added` : "",
+    ].filter(Boolean).join("; ")
     
     const leaveTypeName = leaveTypeLabel(leaveTypeKey)
     const yearLabel = req.leave_year_period || String(new Date(startRaw || req.created_at).getFullYear())
@@ -578,7 +575,7 @@ export async function GET(request: NextRequest) {
     doc.setFont('helvetica', 'normal')
     doc.setFontSize(9)
     doc.setTextColor(0)
-    doc.text(`You are to resume duty on ${computeResumeDate(endRaw, leaveTypeKey)}.`, mL, y)
+    doc.text(`You are to resume duty on ${computeResumeDate(endRaw, leaveTypeKey, annualHolidayDates)}.`, mL, y)
     y += 8
 
     // ── Closing ───────────────────────────────────────────────────────────────
