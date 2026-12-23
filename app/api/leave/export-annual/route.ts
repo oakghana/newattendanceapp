@@ -131,16 +131,27 @@ export async function GET(request: NextRequest) {
       return new NextResponse(buffer, { headers: { "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "Content-Disposition": `attachment; filename="Annual_Leave_Export_${new Date().toISOString().slice(0, 10)}.xlsx"` } })
     }
 
-    const { data: profiles, error: profileError } = await admin
-      .from("user_profiles")
-      .select("id, first_name, last_name, employee_id, email, phone, position, department_id, assigned_location_id, departments(name, code), geofence_locations!user_profiles_assigned_location_id_fkey(name, address)")
-      .in("id", userIds)
+    const profiles: any[] = []
+    let profileError: any = null
+    const profileBatchSize = 150
+    for (let offset = 0; offset < userIds.length; offset += profileBatchSize) {
+      const profileBatchIds = userIds.slice(offset, offset + profileBatchSize)
+      const { data: profileBatch, error } = await admin
+        .from("user_profiles")
+        .select("id, first_name, last_name, employee_id, email, phone, position, department_id, assigned_location_id, departments(name, code), geofence_locations!user_profiles_assigned_location_id_fkey(name, address)")
+        .in("id", profileBatchIds)
+      if (error) {
+        profileError = error
+        break
+      }
+      profiles.push(...(profileBatch || []))
+    }
     if (profileError) {
       console.error("[v0] Annual export profile query failed:", profileError)
       return NextResponse.json({ error: "Staff profile details could not be loaded for the annual leave export." }, { status: 500 })
     }
 
-    const profileMap = new Map((profiles || []).map((profile: any) => [String(profile.id), profile]))
+    const profileMap = new Map(profiles.map((profile: any) => [String(profile.id), profile]))
     const allowedRequests = requests.filter((item: any) => {
       const profile = profileMap.get(String(item.user_id))
       if (!profile) return false
