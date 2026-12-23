@@ -76,8 +76,8 @@ export function PeriodManager({
   }
 
   const otherDeadlines = [
-    { key: "regionalDeadline", label: "🗳️ Regional shortlisting deadline" },
-    { key: "departmentDeadline", label: "🏢 Departmental submission deadline" },
+    { key: "regionalDeadline", label: "🗳️ Regional Offices / Ports submission and selection deadline" },
+    { key: "departmentDeadline", label: "🏢 District Offices and Department submission deadline" },
     { key: "reviewDeadline", label: "🏛️ Secretariat review deadline" },
   ] as const
 
@@ -128,8 +128,7 @@ export function PeriodManager({
         ))}
       </div>
       <p className="text-xs text-muted-foreground">
-        If the departmental deadline is blank, departments follow the main closing time. Reopening clears a
-        departmental deadline that has already passed.
+If the District Offices and Department deadline is blank, those submissions follow the main closing time. If the Regional Offices / Ports deadline is blank, they also follow the main closing time.
       </p>
 
       {canManage ? (

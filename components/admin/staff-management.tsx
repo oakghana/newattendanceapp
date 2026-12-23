@@ -154,6 +154,8 @@ const ROLE_OPTIONS = [
   ["transport_manager", "Transport Manager"],
 ] as const
 
+const IT_ADMIN_ROLE_OPTIONS = ROLE_OPTIONS.filter(([value]) => canItAdminCreateRole(value))
+
 export function StaffManagement() {
   const [staff, setStaff] = useState<StaffMember[]>([])
   const [departments, setDepartments] = useState<Department[]>([])
@@ -205,12 +207,20 @@ export function StaffManagement() {
   const [hodRemovalLoading, setHodRemovalLoading] = useState(false)
 
   const [currentUserRole, setCurrentUserRole] = useState<string>("staff")
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null)
   const [currentUserLocationId, setCurrentUserLocationId] = useState<string | null>(null)
   const normalizedCurrentUserRole = String(currentUserRole).trim().toLowerCase().replace(/[-\s]+/g, "_")
   const isAdministrator = ["admin", "administrator"].includes(normalizedCurrentUserRole)
   const isItAdmin = ["it_admin", "itadmin"].includes(normalizedCurrentUserRole)
   const currentUserLocationName = locations.find((location) => location.id === currentUserLocationId)?.name
   const isRegionalItAdmin = isItAdmin && !isNonRegionalLocation(currentUserLocationName)
+  const isItAdminSelfEdit = isItAdmin && Boolean(currentUserId && editingStaff?.id === currentUserId)
+  const isRegionalItAdminSelfEdit = isRegionalItAdmin && isItAdminSelfEdit
+  const isCurrentRoleAssignableByItAdmin = Boolean(
+    editingStaff &&
+    canItAdminCreateRole(editingStaff.role) &&
+    !(isRegionalItAdmin && editingStaff.role === "department_head"),
+  )
   const canManageStaffLinks = isAdministrator || isItAdmin
 
   // Calculate years of service based on date of appointment
@@ -376,6 +386,7 @@ export function StaffManagement() {
       console.log("[v0] Current user role fetch result:", result)
       if (result.success && result.user) {
         console.log("[v0] Setting current user role to:", result.user.role)
+        setCurrentUserId(result.user.id)
         setCurrentUserRole(result.user.role)
         if (result.user.assigned_location_id) {
           setCurrentUserLocationId(result.user.assigned_location_id)
@@ -1025,7 +1036,7 @@ export function StaffManagement() {
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="all">All Roles</SelectItem>
-                  {ROLE_OPTIONS.filter(([value]) => (!isItAdmin || canItAdminCreateRole(value)) && (value !== "leave_loan_officer" || isAdministrator)).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
+                  {ROLE_OPTIONS.filter(([value]) => (!isItAdmin || (canItAdminCreateRole(value) && !(isRegionalItAdmin && value === "department_head"))) && (value !== "leave_loan_officer" || isAdministrator)).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
                 </SelectContent>
               </Select>
             </div>
@@ -1310,13 +1321,20 @@ export function StaffManagement() {
 
           {/* Edit Dialog */}
           {editingStaff && (
-            <Dialog open={!!editingStaff} onOpenChange={() => setEditingStaff(null)}>
+            <Dialog open={!!editingStaff} onOpenChange={() => { setEditingStaff(null); setError(null) }}>
               <DialogContent className="max-w-md">
                 <DialogHeader>
                   <DialogTitle className="font-heading">Edit Staff Member</DialogTitle>
                   <DialogDescription>Update staff member information and assignments</DialogDescription>
                 </DialogHeader>
-                <div className="space-y-4">
+                {isItAdminSelfEdit && (
+                  <p role="status" className="rounded-md border border-border bg-muted px-3 py-2 text-sm text-muted-foreground">
+                    {isRegionalItAdminSelfEdit
+                      ? "Regional IT Admins cannot edit their own staff record here. Select another staff member within your assigned region to update allowed roles."
+                      : "IT Admins cannot change their own role here, but may edit allowed roles for other staff in scope."}
+                  </p>
+                )}
+                <fieldset disabled={isRegionalItAdminSelfEdit} className="space-y-4">
                   <div className="grid grid-cols-2 gap-4">
                     <div>
                       <Label htmlFor="editFirstName" className="font-medium">
@@ -1441,6 +1459,7 @@ export function StaffManagement() {
                     </Label>
                     <Select
                       value={editingStaff.role}
+                      disabled={isItAdminSelfEdit}
                       onValueChange={(value) => setEditingStaff({ ...editingStaff, role: value })}
                     >
                       <SelectTrigger>
@@ -1449,15 +1468,15 @@ export function StaffManagement() {
                       <SelectContent>
                         {isItAdmin ? (
                           <>
-                            <SelectItem value="staff">Staff</SelectItem>
-                            <SelectItem value="nsp">NSP</SelectItem>
-                            <SelectItem value="contract">Contract</SelectItem>
-  {!isRegionalItAdmin && <SelectItem value="department_head">Department Head</SelectItem>}
-  <SelectItem value="regional_manager">Regional Manager</SelectItem>
-  <SelectItem value="district_officer">District Officer (DO)</SelectItem>
-  <SelectItem value="driver">Driver</SelectItem>
-                            <SelectItem value="chief_driver">Chief Driver</SelectItem>
-                              </>
+                            {!isCurrentRoleAssignableByItAdmin && (
+                              <SelectItem value={editingStaff.role} disabled>
+                                {ROLE_OPTIONS.find(([value]) => value === editingStaff.role)?.[1] || editingStaff.role} (current role)
+                              </SelectItem>
+                            )}
+                            {IT_ADMIN_ROLE_OPTIONS.filter(([value]) => !(isRegionalItAdmin && value === "department_head")).map(([value, label]) => (
+                              <SelectItem key={value} value={value}>{label}</SelectItem>
+                            ))}
+                          </>
                         ) : (
                           <>
                             {isAdministrator && <SelectItem value="accounts">Accounts</SelectItem>}
@@ -1574,12 +1593,12 @@ export function StaffManagement() {
                       placeholder="+233 123 456 7890"
                     />
                   </div>
-                </div>
+                </fieldset>
                 <DialogFooter>
                   <Button variant="outline" onClick={() => setEditingStaff(null)}>
                     Cancel
                   </Button>
-                  {canManageStaffLinks && !isHodExemptRole(editingStaff.role) && (
+                  {canManageStaffLinks && !isItAdminSelfEdit && !isHodExemptRole(editingStaff.role) && (
                     <Button
                       variant="outline"
                       onClick={() => {
@@ -1592,7 +1611,7 @@ export function StaffManagement() {
                       Link to HOD
                     </Button>
                   )}
-                  <Button onClick={handleEditStaff}>Update Staff</Button>
+                  <Button onClick={handleEditStaff} disabled={isRegionalItAdminSelfEdit}>Update Staff</Button>
                 </DialogFooter>
               </DialogContent>
             </Dialog>
@@ -1717,10 +1736,11 @@ export function StaffManagement() {
                           <Button
                             size="sm"
                             variant="outline"
-                            onClick={() => setEditingStaff({ ...member })}
+                            onClick={() => { setError(null); setEditingStaff({ ...member }) }}
+                            title={isItAdmin && member.id === currentUserId ? "IT Admins cannot edit their own staff record here" : "Edit staff member"}
                             className="h-8 w-8 p-0 hover:bg-primary/10 hover:border-primary/20"
                             disabled={
-                              isItAdmin && (displayRole(member.role) === "admin" || displayRole(member.role) === "it-admin")
+                              isItAdmin && (member.id === currentUserId || displayRole(member.role) === "admin" || displayRole(member.role) === "it-admin")
                             }
                           >
                             <Edit className="h-3 w-3" />
@@ -1737,17 +1757,18 @@ export function StaffManagement() {
                                 : "h-8 gap-1.5 px-2.5 bg-chart-2 text-white hover:bg-chart-2/90"
                             }
                             disabled={
-                              isItAdmin &&
-                              member.is_active &&
-                              ["admin", "administrator", "it-admin", "it_admin"].includes(
-                                String(member.role || "").trim().toLowerCase().replace(/[-\s]+/g, "_"),
+                              isItAdmin && (
+                                member.id === currentUserId ||
+                                (member.is_active && ["admin", "administrator", "it-admin", "it_admin"].includes(
+                                  String(member.role || "").trim().toLowerCase().replace(/[-\s]+/g, "_"),
+                                ))
                               )
                             }
                           >
                             {member.is_active ? <UserX className="h-3.5 w-3.5" /> : <UserCheck className="h-3.5 w-3.5" />}
                             <span className="text-xs font-medium">{member.is_active ? "Deactivate" : "Activate"}</span>
                           </Button>
-                          {canManageStaffLinks && !isHodExemptRole(member.role) && (
+                          {canManageStaffLinks && !(isItAdmin && member.id === currentUserId) && !isHodExemptRole(member.role) && (
                             <Button
                               size="sm"
                               variant="outline"

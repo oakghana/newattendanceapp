@@ -6,6 +6,7 @@ import {
   CLOSED_DETAIL,
   CLOSED_TITLE,
   formatAccra,
+  submissionDeadline,
   type AnniversaryDashboard,
 } from "@/lib/anniversary"
 
@@ -48,6 +49,11 @@ const JOURNEY = [
 export function AnniversaryHero({ dashboard }: { dashboard: AnniversaryDashboard }) {
   const { state, deadline } = dashboard.submission
   const { period } = dashboard
+  const audienceDeadlines = [
+    { label: "District Officers", value: submissionDeadline(period, "district") },
+    { label: "Departments", value: submissionDeadline(period, "department") },
+    { label: "Regional Offices / Ports", value: submissionDeadline(period, "regional_manager") },
+  ]
 
   return (
     <header className="overflow-hidden rounded-3xl bg-cocoa text-cream shadow-xl">
@@ -97,6 +103,18 @@ export function AnniversaryHero({ dashboard }: { dashboard: AnniversaryDashboard
               <p className="font-festive font-extrabold">🔒 {CLOSED_TITLE}</p>
               <p className="text-sm">{CLOSED_DETAIL} 🙏</p>
             </div>
+          )}
+          {audienceDeadlines.some((item) => item.value) && (
+            <aside aria-labelledby="anniversary-deadline-guide" className="rounded-xl border border-gold/40 bg-cream px-4 py-3 text-cocoa">
+              <p id="anniversary-deadline-guide" className="font-bold">Submission deadline guide</p>
+              <ul className="mt-2 grid gap-1 text-sm sm:grid-cols-3">
+                {audienceDeadlines.map((item) => (
+                  <li key={item.label}>
+                    <span className="font-semibold">{item.label}:</span> {formatAccra(item.value)}
+                  </li>
+                ))}
+              </ul>
+            </aside>
           )}
         </div>
       </div>

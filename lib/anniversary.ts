@@ -120,7 +120,12 @@ export interface PeriodSettings {
 }
 
 export function submissionDeadline(settings: PeriodSettings, kind: AnniversaryKind | null) {
-  if (kind === "department") return settings.department_deadline ?? settings.closes_at
+  if (kind === "department" || kind === "district") {
+    return settings.department_deadline ?? settings.closes_at
+  }
+  if (kind === "regional_hr" || kind === "regional_manager") {
+    return settings.regional_deadline ?? settings.closes_at
+  }
   return settings.closes_at
 }
 

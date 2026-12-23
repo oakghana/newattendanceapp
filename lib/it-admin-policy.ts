@@ -7,6 +7,7 @@ export const IT_ADMIN_CREATABLE_ROLES = [
   "contract",
   "intern",
   "nsp",
+  "department_head",
   "regional_manager",
   "district_officer",
   "driver",

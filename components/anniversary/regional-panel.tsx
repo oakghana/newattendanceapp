@@ -64,7 +64,7 @@ export function RegionalPanel({
         <h2 className="font-festive text-2xl font-extrabold">🌟 {regional.regionName}</h2>
         {dashboard.period.regional_deadline && (
           <p className="text-sm text-muted-foreground">
-            Regional top-three selection deadline: {formatAccra(dashboard.period.regional_deadline)}
+            Regional Offices / Ports submission and selection deadline: {formatAccra(dashboard.period.regional_deadline)}
           </p>
         )}
       </div>
