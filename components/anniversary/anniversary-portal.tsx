@@ -11,6 +11,7 @@ import { ParticipationPanel } from "./participation-panel"
 import { PeriodManager } from "./period-manager"
 import { RegionalPanel } from "./regional-panel"
 import { DepartmentThemesPanel, SecretariatPanel } from "./secretariat-panel"
+import { WorkflowDemoPanel } from "./workflow-demo"
 
 export function AnniversaryPortal({
   userId,
@@ -61,6 +62,7 @@ export function AnniversaryPortal({
     capabilities.isCommittee && { value: "committee", label: "🏆 COCOBOD committee decision" },
     capabilities.isSecretariat && { value: "participation", label: "📊 Participation" },
     capabilities.isSecretariat && { value: "period", label: "⏰ Submission period" },
+    capabilities.isSecretariat && { value: "workflow-demo", label: "🧪 Workflow demo" },
   ].filter(Boolean) as Array<{ value: string; label: string }>
 
   return (
@@ -121,6 +123,9 @@ export function AnniversaryPortal({
             </TabsContent>
             <TabsContent value="period">
               <PeriodManager key={JSON.stringify(data.period)} dashboard={data} onSaved={onSaved} />
+            </TabsContent>
+            <TabsContent value="workflow-demo">
+              <WorkflowDemoPanel />
             </TabsContent>
           </>
         )}
