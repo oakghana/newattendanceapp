@@ -16,6 +16,7 @@ import { isRegionalManagerMemoTableSourceCurrent } from "@/lib/regional-leave-qu
 import { resolveLeaveMemoApprovalDate } from "@/lib/leave-memo-approval-date"
 import { resolveRegionalManagerSignature } from "@/lib/regional-manager-signature"
 import { buildLeaveMemoCcList, getPermanentLeaveMemoCc } from "@/lib/leave-memo-cc"
+import { normalizeAnnualLeaveMemoContent, syncAnnualLeaveMemoDates } from "@/lib/annual-leave-memo-content"
 
 export const runtime = "nodejs"
 
@@ -104,20 +105,6 @@ function renderMemoTemplate(template: string, data: Record<string, any>) {
   return rendered.replace(/[ \t]+\n/g, "\n").trim()
 }
 
-function syncAnnualMemoDraftDates(body: string, data: Record<string, any>) {
-  const dateToken = String.raw`(?:\d{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]+\s*,?\s+\d{4}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4})`
-  let synchronized = String(body || "")
-  synchronized = synchronized.replace(
-    new RegExp(`(with effect from\\s+)${dateToken}(\\s+to\\s+)${dateToken}`, "i"),
-    `$1${String(data.leave_start_date || "")}$2${String(data.leave_end_date || "")}`,
-  )
-  synchronized = synchronized.replace(
-    new RegExp(`(resume\\s+(?:duty\\s+)?on\\s+)${dateToken}`, "i"),
-    `$1${String(data.return_to_work_date || "")}`,
-  )
-  synchronized = synchronized.replace(/(covers\s+)\d+(?=\s+working day\(s\))/i, `$1${String(data.approved_days || "0")}`)
-  return synchronized
-}
 
 function leaveReferenceCode(leaveTypeKey: string) {
   const map: Record<string, string> = {
@@ -166,10 +153,7 @@ function pickBestSignature(rows: any[]): any | null {
     .sort((a, b) => score(b) - score(a))[0] || null
 }
 
-/** Returns the official subject heading per leave type (no "RE:" prefix).
- * Default subjects ignore stale draft text; approved Regional Manager drafts may
- * preserve custom wording, but their annual year is synchronized to the leave dates.
- */
+/** Returns the final subject heading, preserving the saved annual draft unless it is legacy template copy. */
 function getMemoSubject(leaveTypeKey: string, leavePeriod: string, draftSubject?: string | null, allowManagerDraft = false): string {
   const normalizedLeaveType = String(leaveTypeKey || "annual").toLowerCase().replace(/[\s-]+/g, "_")
   const isAnnual = normalizedLeaveType === "annual" || normalizedLeaveType === "annual_leave"
@@ -177,9 +161,8 @@ function getMemoSubject(leaveTypeKey: string, leavePeriod: string, draftSubject?
     ? resolveAnnualLeaveAdviceYear(leavePeriod)
     : String(leavePeriod || new Date().getFullYear())
   const savedSubject = String(draftSubject || "").trim()
-  if (allowManagerDraft && savedSubject) {
-    return isAnnual ? savedSubject.replace(/(annual leave advice for\s+)\d{4}/i, `$1${yearPart}`) : savedSubject
-  }
+  if (isAnnual && savedSubject) return normalizeAnnualLeaveMemoContent(yearPart, savedSubject, "").subject
+  if (allowManagerDraft && savedSubject) return savedSubject
   const map: Record<string, string> = {
     annual:           `ANNUAL LEAVE ADVICE FOR ${yearPart}`,
     annual_leave:     `ANNUAL LEAVE ADVICE FOR ${yearPart}`,
@@ -831,7 +814,20 @@ export async function GET(
         adjustedEffectiveEnd = rawTableEnd
         effectiveDays = rawTableGrantedDays
       } else {
-        adjustedEffectiveEnd = annualMemoDates.endDate.toISOString().slice(0, 10)
+        const savedAnnualEnd = String(lr.hr_approved_end_date || lr.adjusted_end_date || "")
+        if (isValidIsoDate(savedAnnualEnd)) {
+          const savedEndDate = new Date(`${savedAnnualEnd}T00:00:00.000Z`)
+          annualMemoDates = {
+            ...annualMemoDates,
+            endDate: savedEndDate,
+            resumptionDate: getNextWorkingDay(savedEndDate),
+            grantedDays: Math.max(0, Number(lr.adjusted_days || annualBreakdown.grantedDays)),
+          }
+          adjustedEffectiveEnd = savedAnnualEnd
+          effectiveDays = Math.max(0, Number(lr.adjusted_days || annualBreakdown.grantedDays))
+        } else {
+          adjustedEffectiveEnd = annualMemoDates.endDate.toISOString().slice(0, 10)
+        }
       }
     }
 
@@ -848,15 +844,20 @@ export async function GET(
     const rawDraftSubject = String(lr.memo_draft_subject || "").trim()
     const rawDraftBody = String(lr.memo_draft_body || "").trim()
     const looksLikeInterimWorkflowMemo = /leave request received|workflow review|current stage\s*:/i.test(`${rawDraftSubject}\n${rawDraftBody}`)
-    const safeDraftSubject = looksLikeInterimWorkflowMemo ? "" : rawDraftSubject
-    const safeDraftBody = looksLikeInterimWorkflowMemo ? "" : rawDraftBody
-    const usableDraftBody = leaveTypeKey === "annual" && !regionalManagerMemoDraft ? "" : safeDraftBody
+  const safeDraftSubject = looksLikeInterimWorkflowMemo ? "" : rawDraftSubject
+  const safeDraftBody = looksLikeInterimWorkflowMemo ? "" : rawDraftBody
+  const isAnnualMemo = leaveTypeKey === "annual" || leaveTypeKey === "annual_leave"
+  const memoYear = isAnnualMemo
+    ? resolveAnnualLeaveAdviceYear(effectiveStart, lr.leave_year_period)
+    : String(lr.leave_year_period || "").split("/")[0]
+  const annualMemoContent = isAnnualMemo
+    ? normalizeAnnualLeaveMemoContent(memoYear, safeDraftSubject, safeDraftBody)
+    : null
+  const finalDraftSubject = annualMemoContent?.subject || safeDraftSubject
+  const usableDraftBody = annualMemoContent?.body || safeDraftBody
 
-    // Subject (use memo_draft_subject override if present, else per-type heading)
-    const memoYear = leaveTypeKey === "annual" || leaveTypeKey === "annual_leave"
-      ? resolveAnnualLeaveAdviceYear(effectiveStart, lr.leave_year_period)
-      : String(lr.leave_year_period || "").split("/")[0]
-    const subject = getMemoSubject(leaveTypeKey, memoYear, safeDraftSubject, regionalManagerMemoDraft)
+  // Use the same saved annual memo draft shown during HR Executive review.
+  const subject = getMemoSubject(leaveTypeKey, memoYear, finalDraftSubject, regionalManagerMemoDraft)
 
     // Body paragraphs
     const templateData = {
@@ -869,7 +870,7 @@ export async function GET(
     }
     const renderedDraftBody = renderMemoTemplate(usableDraftBody, templateData)
     const draftBody = leaveTypeKey === "annual" || leaveTypeKey === "annual_leave"
-      ? syncAnnualMemoDraftDates(renderedDraftBody, templateData)
+      ? syncAnnualLeaveMemoDates(renderedDraftBody, templateData)
         .replace(/(respect of the year January to December\s+)\d{4}/i, `$1${memoYear}`)
       : renderedDraftBody
 
@@ -1092,7 +1093,9 @@ export async function GET(
           : String(grossEntitlement)
 
       // Use the manager-saved figure when present; otherwise reuse the official entitlement breakdown.
-      const totalGranted = regionalManagerMemoTable ? rawTableGrantedDays : annualBreakdown?.grantedDays ?? effectiveDays
+      const totalGranted = regionalManagerMemoTable
+        ? rawTableGrantedDays
+        : Math.max(0, Number(lr.adjusted_days || annualBreakdown?.grantedDays || effectiveDays))
 
       const remarksParts: string[] = []
       // Remarks confirm the dedicated-field calculation. Free-text reasons

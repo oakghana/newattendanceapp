@@ -28,6 +28,11 @@ import {
 import { useToast } from '@/hooks/use-toast'
 import { TrackedMemoEditor } from '@/components/memo/tracked-memo-editor'
 import { resolveAnnualLeaveAdviceYear } from '@/lib/leave-planning'
+import { normalizeAnnualLeaveMemoContent, syncAnnualLeaveMemoDates } from '@/lib/annual-leave-memo-content'
+import { normalizeMemoThrough, type MemoThroughFields } from '@/lib/leave-memo-through'
+import { calculateAnnualLeaveMemoBreakdown, calculateAnnualLeaveMemoDates, extractAlreadyEnjoyedDays, getNextWorkingDay } from '@/lib/annual-leave-calculator'
+import { resolveEntitlementFromProfile } from '@/lib/annual-leave-entitlement'
+import { formatDateDDMMYYYY } from '@/lib/date-utils'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -50,6 +55,9 @@ interface LeaveRequest {
   memo_draft_subject?: string | null
   memo_draft_body?: string | null
   memo_draft_cc?: string | null
+  memo_reference?: string | null
+  reference_number?: string | null
+  adjustment_breakdown?: { memo_through?: Partial<MemoThroughFields> | null } | null
   memo_office_subject?: string | null
   memo_office_body?: string | null
   memo_office_cc?: string | null
@@ -67,8 +75,22 @@ interface LeaveRequest {
     hire_date?: string | null
     date_of_appointment?: string | null
     years_of_service?: number | null
+    staff_category?: string | null
+    rank?: string | null
     departments?: { id: string; name: string; code?: string }
   } | null
+  entitlement_days?: number | null
+  leave_entitlement_days?: number | null
+  outstanding_leave_days_added?: number | null
+  outstanding_leave_days?: number | null
+  holiday_days_deducted?: number | null
+  prior_leave_days_deducted?: number | null
+  hr_approved_start_date?: string | null
+  hr_approved_end_date?: string | null
+  hr_approved_days?: number | null
+  hr_approval_note?: string | null
+  hr_office_reviewer_id?: string | null
+  hr_approver_name?: string | null
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -129,16 +151,8 @@ const calcYearsOfService = (user: LeaveRequest['user']): string => {
 }
 
 /** Build the "QCC/HRD/AL/2026/XXXX" ref number */
-const buildRefNo = (req: LeaveRequest) => {
-  const year = new Date().getFullYear()
-  const shortId = (req.id || '').replace(/-/g, '').slice(0, 6).toUpperCase()
-  const typeCode = req.leave_type_key === 'annual' ? 'AL'
-    : req.leave_type_key === 'sick' ? 'SL'
-    : req.leave_type_key === 'maternity' ? 'ML'
-    : req.leave_type_key === 'paternity' ? 'PL'
-    : 'LL'
-  return `QCC/HRD/${typeCode}/${year}/${shortId}`
-}
+const buildRefNo = (req: LeaveRequest) =>
+  String(req.memo_reference || req.reference_number || "").trim() || "Pending HR Records reference"
 
 /** Year portion from leave_year_period, e.g. "2025/2026" → "2025" */
 const leaveYear = (period?: string | null) => {
@@ -347,7 +361,7 @@ function InlineSignaturePanel({ onSaved }: {
 
 // ── QCC Memo Preview Modal ────────────────────────────────────────────────────
 
-function QccMemoPreviewModal({
+export function QccMemoPreviewModal({
   open,
   onClose,
   req,
@@ -359,6 +373,8 @@ function QccMemoPreviewModal({
   memoSubject,
   memoBody,
   memoCc,
+  memoThrough,
+  previewDescription,
   permanentCcRecipients,
 }: {
   open: boolean
@@ -372,6 +388,8 @@ function QccMemoPreviewModal({
   memoSubject?: string | null
   memoBody?: string | null
   memoCc?: string | null
+  memoThrough?: Partial<MemoThroughFields> | null
+  previewDescription?: string
   permanentCcRecipients: string[]
 }) {
   // Resolve the best available signature: inline drawn > stored profile
@@ -383,45 +401,90 @@ function QccMemoPreviewModal({
   const position = req.user?.position || ''
   const dept = req.user?.departments?.name || ''
   const leaveType = leaveTypeUpper(req.leave_type_key)
-  const yearLabel = leaveAdviceYear(req)
-
-  const startDate = req.adjusted_start_date || req.preferred_start_date
-  const endDate = req.adjusted_end_date || req.preferred_end_date
-  const grantedDays = req.adjusted_days ?? req.requested_days
-  const travelDays = req.travelling_days_added ?? 0
-  const origDaysForModal = req.original_requested_days ?? (grantedDays - travelDays)
-  const wasAdjusted = travelDays > 0 || (req.adjusted_days != null && req.adjusted_days !== req.requested_days)
-  const entitledDays = origDaysForModal
-  const entitledLabel = travelDays > 0
-    ? `${entitledDays} plus ${travelDays} travelling day${travelDays !== 1 ? 's' : ''}`
-    : String(entitledDays)
-
-  // Return to work = day after end date
-  const endDt = endDate ? new Date(endDate) : null
-  let resumeDate = 'N/A'
-  if (endDt && !isNaN(endDt.getTime())) {
-    endDt.setDate(endDt.getDate() + 1)
-    resumeDate = fmtDateOrdinal(endDt.toISOString())
-  }
-
-  const remarks = travelDays > 0
-    ? `${travelDays} travelling day(s) added`
-    : req.adjustment_reason || '—'
-
-  const refNo = buildRefNo(req)
-  const today = fmtDateOrdinal(new Date().toISOString())
-  const serial = `${staffSerial.replace(/\s/g, '')}`.toUpperCase() || 'S/N'
   const isAnnualMemo = ['annual', 'annual_leave'].includes(String(req.leave_type_key || '').toLowerCase().replace(/[\s-]+/g, '_'))
+  const startDate = String(req.hr_approved_start_date || req.adjusted_start_date || req.preferred_start_date || '')
+  const yearLabel = isAnnualMemo
+    ? resolveAnnualLeaveAdviceYear(startDate, req.leave_year_period)
+    : leaveAdviceYear(req)
+  const profileEntitlement = req.user ? resolveEntitlementFromProfile(req.user).annualLeaveDays : 0
+  const baseEntitlement = Math.max(0, Number(profileEntitlement || req.entitlement_days || req.leave_entitlement_days || req.adjusted_days || req.requested_days || 0))
+  const holidayDays = Math.max(0, Number(req.holiday_days_deducted || 0))
+  const priorDays = Math.max(0, Number(req.prior_leave_days_deducted || 0))
+  const daysAlreadyEnjoyed = req.prior_leave_days_deducted != null || req.holiday_days_deducted != null
+    ? priorDays + holidayDays
+    : Math.max(0, extractAlreadyEnjoyedDays(req.adjustment_reason || req.memo_draft_body) || 0)
+  const outstandingDays = Math.max(0, Number(req.outstanding_leave_days_added ?? req.outstanding_leave_days ?? req.adjustment_breakdown?.outstanding_days ?? 0))
+  const travelDays = Math.max(0, Number(req.travelling_days_added || 2))
+  const annualBreakdown = isAnnualMemo
+    ? calculateAnnualLeaveMemoBreakdown({ baseEntitlementDays: baseEntitlement, daysAlreadyEnjoyed, outstandingDays, travellingDays: travelDays })
+    : null
+  const annualMemoDates = annualBreakdown
+    ? calculateAnnualLeaveMemoDates({
+        startDate,
+        entitlementDays: annualBreakdown.baseEntitlementDays + annualBreakdown.outstandingDays,
+        grantedDays: annualBreakdown.grantedDays,
+        travellingDays: annualBreakdown.travellingDays,
+      })
+    : null
+  const throughDefaults: MemoThroughFields = {
+    title: dept ? `${dept} HEAD` : 'DEPARTMENT HEAD',
+    organization: 'QUALITY CONTROL COMPANY LIMITED',
+    office: dept || 'HEAD OFFICE',
+  }
+  const resolvedThrough = normalizeMemoThrough(memoThrough || req.adjustment_breakdown?.memo_through, throughDefaults)
+  const computedEndDate = annualMemoDates?.endDate.toISOString().slice(0, 10) || ''
+  const savedEndDate = String(req.hr_approved_end_date || req.adjusted_end_date || '')
+  const endDate = isAnnualMemo ? (savedEndDate || computedEndDate) : (savedEndDate || req.preferred_end_date || '')
+  const grantedDays = isAnnualMemo
+    ? Math.max(0, Number(req.hr_approved_days || req.adjusted_days || annualBreakdown?.grantedDays || req.requested_days || 0))
+    : Number(req.adjusted_days ?? req.requested_days ?? 0)
+  const displayedBaseEntitlement = annualBreakdown
+    ? annualBreakdown.baseEntitlementDays + annualBreakdown.daysAlreadyEnjoyed
+    : baseEntitlement
+  const entitledLabel = isAnnualMemo
+    ? [
+        `${displayedBaseEntitlement} day${displayedBaseEntitlement === 1 ? '' : 's'}`,
+        outstandingDays > 0 ? `${outstandingDays} outstanding day${outstandingDays === 1 ? '' : 's'}` : '',
+        travelDays > 0 ? `${travelDays} travelling day${travelDays === 1 ? '' : 's'}` : '',
+      ].filter(Boolean).join(' plus ')
+    : String(req.entitlement_days || req.requested_days || 0)
+  const resumeDateIso = isAnnualMemo && endDate
+    ? getNextWorkingDay(endDate).toISOString().slice(0, 10)
+    : endDate
+      ? new Date(new Date(endDate).setDate(new Date(endDate).getDate() + 1)).toISOString().slice(0, 10)
+      : ''
+  const resumeDate = resumeDateIso ? formatDateDDMMYYYY(resumeDateIso) : 'N/A'
+  const remarksParts = [
+    holidayDays > 0 ? `${holidayDays} public holiday day(s) deducted` : '',
+    priorDays > 0 ? `${priorDays} day(s) given/already enjoyed deducted` : '',
+    travelDays > 0 ? `${travelDays} travelling day(s) added` : '',
+    outstandingDays > 0 ? `${outstandingDays} outstanding day(s) added to entitlement` : '',
+  ].filter(Boolean)
+  const remarks = isAnnualMemo ? Array.from(new Set(remarksParts)).join('; ') || 'No day adjustment applied' : req.adjustment_reason || '—'
+  const annualContent = isAnnualMemo
+    ? normalizeAnnualLeaveMemoContent(yearLabel, memoSubject || req.memo_draft_subject, memoBody || req.memo_draft_body)
+    : null
+  const refNo = buildRefNo(req)
+  const today = formatDateDDMMYYYY(new Date())
+  const serial = `${staffSerial.replace(/\s/g, '')}`.toUpperCase() || 'S/N'
   const rawPreviewSubject = String(memoSubject || req.memo_draft_subject || '').trim()
-  const correctedDraftSubject = isAnnualMemo
-    ? rawPreviewSubject.replace(/(annual leave advice for\s+)\d{4}/i, `$1${yearLabel}`)
-    : rawPreviewSubject
-  const previewSubject = correctedDraftSubject || `${leaveType} LEAVE ADVICE FOR ${yearLabel}`
+  const previewSubject = annualContent?.subject || rawPreviewSubject || `${leaveType} LEAVE ADVICE FOR ${yearLabel}`
   const rawPreviewParagraphs = splitMemoParagraphs(memoBody || req.memo_draft_body)
-  const previewParagraphs = isAnnualMemo
-    ? rawPreviewParagraphs.map((paragraph) => paragraph.replace(/(respect of the year January to December\s+)\d{4}/i, `$1${yearLabel}`))
+  const synchronizedAnnualBody = annualContent
+    ? syncAnnualLeaveMemoDates(annualContent.body, {
+        leave_start_date: formatDateDDMMYYYY(startDate),
+        leave_end_date: formatDateDDMMYYYY(endDate),
+        return_to_work_date: resumeDate,
+        approved_days: grantedDays,
+      })
+    : ''
+  const previewParagraphs = annualContent
+    ? splitMemoParagraphs(synchronizedAnnualBody)
     : rawPreviewParagraphs
   const hasEditedBody = previewParagraphs.length > 0
+  const previewBodyText = previewParagraphs.join("\n").toLowerCase()
+  const hasResumeLine = /resume duty|resume work/i.test(previewBodyText)
+  const hasVacationClosing = /pleasant and relaxing vacation/i.test(previewBodyText)
   const previewCc = buildLeaveMemoCc(memoCc, permanentCcRecipients)
     .split('\n')
     .filter(Boolean)
@@ -433,7 +496,7 @@ function QccMemoPreviewModal({
         <div className="flex items-center justify-between px-5 py-3 border-b border-slate-200 bg-slate-50 sticky top-0 z-10">
           <div>
             <DialogTitle className="text-sm font-semibold text-slate-800">Memo Preview</DialogTitle>
-            <p className="text-xs text-slate-500">Official QCC/COCOBOD leave advice — review before approving</p>
+            <p className="text-xs text-slate-500">{previewDescription || "Official QCC/COCOBOD leave advice — review before approving"}</p>
           </div>
           <button onClick={onClose} className="text-slate-400 hover:text-slate-700 text-xl leading-none font-light">&times;</button>
         </div>
@@ -489,10 +552,10 @@ function QccMemoPreviewModal({
           <div className="mt-3 text-[12px]">
             <p>
               <span className="font-bold">THRO:</span>
-              <span className="font-semibold ml-2 uppercase">{dept ? `${dept} HEAD` : 'DEPARTMENT HEAD'}</span>
+              <span className="font-semibold ml-2 uppercase">{resolvedThrough.title}</span>
             </p>
-            <p className="ml-12 font-semibold uppercase">QUALITY CONTROL COMPANY LIMITED</p>
-            <p className="ml-12 uppercase text-slate-600">{dept}</p>
+            <p className="ml-12 font-semibold uppercase">{resolvedThrough.organization}</p>
+            <p className="ml-12 uppercase text-slate-600">{resolvedThrough.office}</p>
           </div>
 
           {/* Subject — bold + underline, green */}
@@ -519,7 +582,7 @@ function QccMemoPreviewModal({
           </div>
 
           {/* Leave details table */}
-          {!hasEditedBody && <div className="mt-4 border border-slate-300 rounded overflow-hidden text-[12px]">
+          {isAnnualMemo && <div className="mt-4 border border-slate-300 rounded overflow-hidden text-[12px]">
             <table className="w-full border-collapse">
               <thead>
                 <tr className="border-b border-slate-300 bg-slate-50">
@@ -538,8 +601,8 @@ function QccMemoPreviewModal({
                 <tr className="border-b border-slate-200">
                   <td className="px-3 py-2 border-r border-slate-200">{entitledLabel}</td>
                   <td className="px-3 py-2 border-r border-slate-200 font-semibold">{grantedDays}</td>
-                  <td className="px-3 py-2 border-r border-slate-200">{fmtDateOrdinal(startDate)}</td>
-                  <td className="px-3 py-2 border-r border-slate-200">{fmtDateOrdinal(endDate)}</td>
+                  <td className="px-3 py-2 border-r border-slate-200">{formatDateDDMMYYYY(startDate)}</td>
+                  <td className="px-3 py-2 border-r border-slate-200">{formatDateDDMMYYYY(endDate)}</td>
                   <td className="px-3 py-2 text-slate-600">{remarks}</td>
                 </tr>
                 <tr className="bg-slate-50/60">
@@ -552,18 +615,10 @@ function QccMemoPreviewModal({
           </div>}
 
           {/* Resume duty */}
-          {!hasEditedBody && <div className="mt-4 text-[12.5px]">
-            <p>You are to resume duty on <span className="font-semibold">{resumeDate}</span>.</p>
-            <p className="mt-2">We wish you a pleasant and relaxing vacation.</p>
+          {isAnnualMemo && (!hasResumeLine || !hasVacationClosing) && <div className="mt-4 text-[12.5px]">
+            {!hasResumeLine && <p>You are to resume duty on <span className="font-semibold">{resumeDate}</span>.</p>}
+            {!hasVacationClosing && <p className="mt-2">We wish you a pleasant and relaxing vacation.</p>}
           </div>}
-
-          {/* Adjustment line if applicable */}
-          {!hasEditedBody && wasAdjusted && (
-            <div className="mt-1 text-[12px] text-slate-600">
-              <p>Adjustment Details: {grantedDays} working days approved</p>
-            </div>
-          )}
-
 
 
           {/* Signature block */}
@@ -647,11 +702,19 @@ function HrApprovalCard({
 }) {
   const [note, setNote] = useState('')
   const [previewOpen, setPreviewOpen] = useState(false)
-  const [memoSubject, setMemoSubject] = useState(req.memo_draft_subject || '')
-  const [memoBody, setMemoBody] = useState(req.memo_draft_body || '')
+  const isAnnualRequest = ['annual', 'annual_leave'].includes(String(req.leave_type_key || '').toLowerCase().replace(/[\s-]+/g, '_'))
+  const annualMemoYear = isAnnualRequest ? leaveAdviceYear(req) : ''
+  const normalizedAnnualDraft = isAnnualRequest
+    ? normalizeAnnualLeaveMemoContent(annualMemoYear, req.memo_draft_subject, req.memo_draft_body)
+    : null
+  const normalizedOfficeDraft = isAnnualRequest
+    ? normalizeAnnualLeaveMemoContent(annualMemoYear, req.memo_office_subject || req.memo_draft_subject, req.memo_office_body || req.memo_draft_body)
+    : null
+  const [memoSubject, setMemoSubject] = useState(normalizedAnnualDraft?.subject || req.memo_draft_subject || '')
+  const [memoBody, setMemoBody] = useState(normalizedAnnualDraft?.body || req.memo_draft_body || '')
   const [memoCc, setMemoCc] = useState(getAdditionalLeaveMemoCc(req.memo_draft_cc || '', permanentCcRecipients))
-  const originalSubject = req.memo_office_subject || req.memo_draft_subject || ''
-  const originalBody = req.memo_office_body || req.memo_draft_body || ''
+  const originalSubject = normalizedOfficeDraft?.subject || req.memo_office_subject || req.memo_draft_subject || ''
+  const originalBody = normalizedOfficeDraft?.body || req.memo_office_body || req.memo_draft_body || ''
   const originalCc = getAdditionalLeaveMemoCc(req.memo_office_cc || req.memo_draft_cc || '', permanentCcRecipients)
   
   // HR executive date override state
@@ -680,6 +743,14 @@ function HrApprovalCard({
   const sigReady = hasStoredSignature || (inlineSig && (inlineSig.dataUrl || inlineSig.text))
   const previewSigDataUrl = storedSignatureDataUrl || inlineSig?.dataUrl || null
   const previewSigText = inlineSig?.text || null
+  const memoPreviewRequest = overrideMode
+    ? {
+        ...req,
+        adjusted_start_date: hrStartDate || req.adjusted_start_date || req.preferred_start_date,
+        adjusted_end_date: hrEndDate || req.adjusted_end_date || req.preferred_end_date,
+        adjusted_days: hrDays ? Number(hrDays) : req.adjusted_days,
+      }
+    : req
 
   return (
     <>
@@ -868,12 +939,12 @@ function HrApprovalCard({
             {/* Approval note */}
             <div>
               <label className="text-xs font-semibold text-slate-600 block mb-1">
-                Note <span className="font-normal text-slate-400">(required for rejection)</span>
+                HR Office correction note <span className="font-normal text-slate-400">(required to return)</span>
               </label>
               <Textarea
                 value={note}
                 onChange={e => setNote(e.target.value)}
-                placeholder="Add a note..."
+                placeholder="Explain what HR Leave Office should correct before resubmitting."
                 className="text-sm h-20 resize-none"
               />
             </div>
@@ -899,7 +970,7 @@ function HrApprovalCard({
                 onClick={() => onReject(note)}
               >
                 {processing ? <Loader2 className="h-3 w-3 animate-spin" /> : <XCircle className="h-3 w-3" />}
-                Reject
+                Return to HR Office
               </Button>
               <Button
                 size="sm"
@@ -935,16 +1006,17 @@ function HrApprovalCard({
       <QccMemoPreviewModal
         open={previewOpen}
         onClose={() => setPreviewOpen(false)}
-        req={req}
+        req={memoPreviewRequest}
         signerName={signerName}
         signerPosition={signerPosition}
         signatureDataUrl={previewSigDataUrl}
         signatureText={previewSigText}
         storedSignatureDataUrl={storedSignatureDataUrl}
         memoSubject={memoSubject}
-  memoBody={memoBody}
-  memoCc={memoCc}
-  permanentCcRecipients={permanentCcRecipients}
+        memoBody={memoBody}
+        memoCc={memoCc}
+        memoThrough={req.adjustment_breakdown?.memo_through}
+        permanentCcRecipients={permanentCcRecipients}
 />
     </>
   )
@@ -1220,7 +1292,7 @@ export function HrApprovalsTab() {
           throw new Error(data.error || 'Rejection failed')
         }
       } else {
-        toast({ title: 'Leave Rejected', description: data.message || 'Request rejected.' })
+        toast({ title: 'Memo returned to HR Office', description: data.message || 'The memo is back in the HR Leave Office queue for corrections.' })
         setExpandedId(null)
         fetchRequests()
       }
