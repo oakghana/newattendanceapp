@@ -19,47 +19,82 @@ export async function GET() {
 
     const [period, resolveRegion] = await Promise.all([loadPeriod(admin), loadRegionResolver(admin)])
     const region = resolveRegion(profile.locationId)
-    const state = windowState(period, kind)
-    const inScope = kind === "department" ? Boolean(profile.departmentId) : Boolean(kind && region)
-
+    const personalState = windowState(period, kind)
+    const departmentState = capabilities.departmentHod && profile.departmentId
+      ? windowState(period, "department")
+      : null
+    const state = kind ? personalState : departmentState || windowState(period, null)
     let shouldRemind = false
-    if (kind && inScope && state === "open") {
-      const base = admin
+    let departmentOutstanding = false
+
+    if (kind && region && personalState === "open") {
+      const { count, error } = await admin
         .from("anniversary_themes")
         .select("id", { count: "exact", head: true })
-      const { count, error } =
-        kind === "department"
-          ? await base.eq("category", "department").eq("department_id", profile.departmentId!).eq("status", "forwarded")
-          : await base.neq("category", "department").eq("author_id", userId).neq("status", "draft")
+        .eq("author_id", userId)
+        .neq("category", "department")
+        .neq("status", "draft")
       if (error) throw error
       shouldRemind = !count
     }
 
+    if (capabilities.departmentHod && profile.departmentId && departmentState === "open") {
+      const { count, error } = await admin
+        .from("anniversary_themes")
+        .select("id", { count: "exact", head: true })
+        .eq("category", "department")
+        .eq("department_id", profile.departmentId)
+        .eq("status", "forwarded")
+      if (error) throw error
+      departmentOutstanding = !count
+      shouldRemind = shouldRemind || departmentOutstanding
+    }
+
+    const requiredDeadline = departmentOutstanding
+      ? submissionDeadline(period, "department")
+      : submissionDeadline(period, kind)
+
     let regionalNotice: string | null = null
-    if (region && !isPast(period.regional_deadline) && (capabilities.canShortlist || capabilities.canApproveRegion)) {
+    if (
+      region &&
+      !isPast(period.regional_deadline) &&
+      (capabilities.canShortlist || capabilities.canApproveRegion || kind === "district")
+    ) {
       const { data, error } = await admin
         .from("anniversary_themes")
-        .select("status")
+        .select("status, approved_at")
         .eq("region_scope_id", region.scopeId)
         .neq("category", "department")
         .neq("status", "draft")
       if (error) throw error
-      const statuses = (data || []).map((row) => row.status)
-      const shortlisted = statuses.filter((status) => status === "shortlisted").length
+      const rows = data || []
+      const statuses = rows.map((row) => row.status)
+      const shortlistedRows = rows.filter((row) => row.status === "shortlisted")
+      const approvedShortlist = shortlistedRows.length === 3 && shortlistedRows.every((row) => Boolean(row.approved_at))
       const forwarded = statuses.some((status) => ["forwarded", "recommended", "final"].includes(status))
 
-      if (!forwarded && capabilities.canShortlist && shortlisted === 0 && statuses.length >= 3) {
-        regionalNotice = `${statuses.length} themes are in for your region. Please shortlist three.`
-      }
-      if (!forwarded && capabilities.canApproveRegion && shortlisted === 3) {
-        regionalNotice = "Three shortlisted themes are waiting for your approval."
+      if (!forwarded && capabilities.canShortlist && shortlistedRows.length === 0 && statuses.filter((status) => status === "submitted").length >= 3) {
+        regionalNotice = "At least three themes are in. Please shortlist exactly three for your Regional Manager."
+      } else if (!forwarded && capabilities.canApproveRegion && shortlistedRows.length === 3 && !approvedShortlist) {
+        regionalNotice = "Three themes are waiting for your Regional Manager approval."
+      } else if (!forwarded && approvedShortlist && kind === "district") {
+        const eligibleVoters = await districtOfficerIdsForScope(admin, resolveRegion, region.scopeId)
+        const { data: votes, error: voteError } = await admin
+          .from("anniversary_region_votes")
+          .select("voter_id")
+          .eq("region_scope_id", region.scopeId)
+        if (voteError) throw voteError
+        const hasVoted = (votes || []).some((vote) => vote.voter_id === userId)
+        if (!hasVoted) {
+          regionalNotice = `The top three are ready. ${votes?.length || 0} of ${eligibleVoters.length} District Officers have voted; cast your regional ballot.`
+        }
       }
     }
 
     const status: AnniversaryStatus = {
       shouldRemind,
       state,
-      deadline: submissionDeadline(period, kind),
+      deadline: requiredDeadline,
       regionalNotice,
     }
     return NextResponse.json(status)

@@ -42,8 +42,10 @@ export function AnniversaryPortal({ userId, compose }: { userId: string; compose
   const onSaved = () => mutate()
   const tabs = [
     capabilities.kind && { value: "mine", label: "✍️ My theme" },
-    (capabilities.canShortlist || capabilities.canApproveRegion) && { value: "regional", label: "🗳️ Regional selection" },
+    capabilities.departmentHod && { value: "department", label: "🏢 Department theme" },
+    (capabilities.canShortlist || capabilities.canApproveRegion || capabilities.kind === "district") && { value: "regional", label: "🗳️ Choose the regional finalist" },
     capabilities.isSecretariat && { value: "secretariat", label: "🏛️ Secretariat review" },
+    capabilities.isCommittee && { value: "committee", label: "🏆 COCOBOD committee decision" },
     capabilities.isSecretariat && { value: "participation", label: "📊 Participation" },
     capabilities.isSecretariat && { value: "period", label: "⏰ Submission period" },
   ].filter(Boolean) as Array<{ value: string; label: string }>
@@ -80,10 +82,15 @@ export function AnniversaryPortal({ userId, compose }: { userId: string; compose
         </TabsList>
         {capabilities.kind && (
           <TabsContent value="mine">
-            <MyThemePanel dashboard={data} userId={userId} autoFocus={compose} onSaved={onSaved} />
+            <MyThemePanel dashboard={data} userId={userId} mode="personal" autoFocus={compose} onSaved={onSaved} />
           </TabsContent>
         )}
-        {(capabilities.canShortlist || capabilities.canApproveRegion) && (
+        {capabilities.departmentHod && (
+          <TabsContent value="department">
+            <MyThemePanel dashboard={data} userId={userId} mode="department" autoFocus={compose && !capabilities.kind} onSaved={onSaved} />
+          </TabsContent>
+        )}
+        {(capabilities.canShortlist || capabilities.canApproveRegion || capabilities.kind === "district") && (
           <TabsContent value="regional">
             <RegionalPanel dashboard={data} onSaved={onSaved} />
           </TabsContent>
@@ -100,6 +107,11 @@ export function AnniversaryPortal({ userId, compose }: { userId: string; compose
               <PeriodManager key={JSON.stringify(data.period)} dashboard={data} onSaved={onSaved} />
             </TabsContent>
           </>
+        )}
+        {capabilities.isCommittee && (
+          <TabsContent value="committee">
+            <SecretariatPanel dashboard={data} onSaved={onSaved} />
+          </TabsContent>
         )}
       </Tabs>
     </div>

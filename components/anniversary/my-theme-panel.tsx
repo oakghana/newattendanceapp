@@ -25,19 +25,28 @@ const INSPIRATION = ["🏆 Our achievements", "🤝 Farmers and stakeholders", "
 export function MyThemePanel({
   dashboard,
   userId,
+  mode,
   autoFocus,
   onSaved,
 }: {
   dashboard: AnniversaryDashboard
   userId: string
+  mode: "personal" | "department"
   autoFocus: boolean
   onSaved: () => Promise<unknown>
 }) {
   const { mutate } = useSWRConfig()
-  const { capabilities, submission, myThemes, me } = dashboard
-  const isDepartment = capabilities.kind === "department"
+  const { capabilities, me } = dashboard
+  const isDepartment = mode === "department"
+  const submission = (isDepartment ? dashboard.departmentSubmission : dashboard.submission) ?? {
+    state: "closed" as const,
+    deadline: null,
+    canWrite: false,
+    blockedReason: "Your profile is not eligible for department submissions.",
+  }
+  const myThemes = isDepartment ? dashboard.departmentThemes : dashboard.myThemes
   const departmentTheme = isDepartment ? myThemes.find((theme) => theme.status === "forwarded") : undefined
-  const departmentDraft = isDepartment ? myThemes.find((theme) => theme.status === "draft") : undefined
+  const departmentDraft = isDepartment ? myThemes.find((theme) => theme.authorId === userId && theme.status === "draft") : undefined
   const departmentLocked = Boolean(departmentTheme)
   const submissionLockedByAnotherUser = departmentLocked
 
@@ -76,6 +85,7 @@ export function MyThemePanel({
     try {
       const result = await anniversaryRequest("/api/anniversary/themes", "POST", {
         id: editing?.id,
+        category: isDepartment ? "department" : capabilities.kind,
         title,
         description,
         intent,
@@ -99,7 +109,8 @@ export function MyThemePanel({
     if (!window.confirm(`Delete the draft "${theme.title}"?`)) return
     setBusy(true)
     try {
-      await anniversaryRequest(`/api/anniversary/themes?id=${theme.id}`, "DELETE")
+      const category = isDepartment ? "department" : theme.category
+      await anniversaryRequest(`/api/anniversary/themes?id=${theme.id}&category=${category}`, "DELETE")
       if (editing?.id === theme.id) reset()
       await refresh()
     } catch (error) {

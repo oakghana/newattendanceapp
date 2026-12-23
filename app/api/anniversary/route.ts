@@ -29,23 +29,27 @@ export async function GET() {
     const themeQuery = () => admin.from("anniversary_themes").select(THEME_COLUMNS)
 
     let myRows: any[] = []
-    if (kind === "department" && profile.departmentId) {
-      const { data, error } = await themeQuery()
-        .eq("category", "department")
-        .eq("department_id", profile.departmentId)
-      if (error) throw error
-      const officialTheme = (data || []).find((row) => row.status === "forwarded")
-      // Every HOD sees all submitted candidates, one official selection, and only their own draft.
-      myRows = officialTheme
-        ? [officialTheme]
-        : (data || []).filter((row) => row.status !== "draft" || row.author_id === userId)
-    } else if (kind) {
+    if (kind) {
       const { data, error } = await themeQuery()
         .eq("author_id", userId)
         .neq("category", "department")
         .order("created_at", { ascending: false })
       if (error) throw error
       myRows = data || []
+    }
+
+    let departmentRows: any[] = []
+    if (capabilities.departmentHod && profile.departmentId) {
+      const { data, error } = await themeQuery()
+        .eq("category", "department")
+        .eq("department_id", profile.departmentId)
+        .order("created_at", { ascending: false })
+      if (error) throw error
+      const officialTheme = (data || []).find((row) => row.status === "forwarded")
+      // Every HOD sees submitted candidates and one official selection, but only their own draft.
+      departmentRows = officialTheme
+        ? [officialTheme]
+        : (data || []).filter((row) => row.status !== "draft" || row.author_id === userId)
     }
 
     let regional: AnniversaryDashboard["regional"] = null
@@ -127,10 +131,12 @@ export async function GET() {
     }
 
     let secretariat: AnniversaryDashboard["secretariat"] = null
-    if (capabilities.isSecretariat) {
-      const { data, error } = await themeQuery()
-        .in("status", ["forwarded", "recommended", "final"])
-        .order("submitted_at", { ascending: true })
+    if (capabilities.isSecretariat || capabilities.isCommittee) {
+      let reviewQuery = themeQuery().order("submitted_at", { ascending: true })
+      reviewQuery = capabilities.isCommittee
+        ? reviewQuery.eq("status", "recommended")
+        : reviewQuery.in("status", ["forwarded", "recommended", "final"])
+      const { data, error } = await reviewQuery
       if (error) throw error
       secretariat = {
         themes: await toThemes(admin, data || []),
@@ -141,13 +147,16 @@ export async function GET() {
     const { data: finalRows, error: finalError } = await themeQuery().eq("status", "final")
     if (finalError) throw finalError
 
-    const state = windowState(period, kind)
-    let blockedReason: string | null = null
-    if (kind === "department" && !profile.departmentId) {
-      blockedReason = "Your profile is not linked to a department yet. Please ask an administrator to update it."
-    } else if (kind && kind !== "department" && !region) {
-      blockedReason = "Your work location is not linked to a regional office yet. Please ask an administrator to update it."
+    const personalState = windowState(period, kind)
+    const departmentState = windowState(period, "department")
+    let personalBlockedReason: string | null = null
+    if (kind && !region) {
+      personalBlockedReason = "Your work location is not linked to a regional office yet. Please ask an administrator to update it."
     }
+    const departmentBlockedReason = capabilities.departmentHod && !profile.departmentId
+      ? "Your profile is not linked to a department yet. Please ask an administrator to update it."
+      : null
+    const state = kind ? personalState : departmentState
 
     const dashboard: AnniversaryDashboard = {
       me: {
@@ -161,11 +170,20 @@ export async function GET() {
       period,
       submission: {
         state,
-        deadline: submissionDeadline(period, kind),
-        canWrite: Boolean(kind) && state === "open" && !blockedReason,
-        blockedReason,
+        deadline: submissionDeadline(period, kind ?? (capabilities.departmentHod ? "department" : null)),
+        canWrite: Boolean(kind) && personalState === "open" && !personalBlockedReason,
+        blockedReason: personalBlockedReason,
       },
+      departmentSubmission: capabilities.departmentHod
+        ? {
+            state: departmentState,
+            deadline: submissionDeadline(period, "department"),
+            canWrite: departmentState === "open" && !departmentBlockedReason,
+            blockedReason: departmentBlockedReason,
+          }
+        : null,
       myThemes: await toThemes(admin, myRows),
+      departmentThemes: await toThemes(admin, departmentRows),
       regional,
       secretariat,
       finalTheme: (await toThemes(admin, finalRows || []))[0] ?? null,

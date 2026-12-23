@@ -53,7 +53,7 @@ export async function GET() {
     const rows = themes.data || []
     const submittedAuthors = new Set(rows.filter((row) => row.category !== "department").map((row) => row.author_id))
     const forwardedDepartments = new Set(
-      rows.filter((row) => row.category === "department").map((row) => row.department_id),
+      rows.filter((row) => row.category === "department" && row.status === "forwarded").map((row) => row.department_id),
     )
     const headedDepartments = new Set<string>()
     const officers: AnniversaryParticipation["officers"] = []

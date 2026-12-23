@@ -22,6 +22,7 @@ export const ANNIVERSARY_ROUTE_ROLES = [
   "hr_manager",
   "hr_director",
   "managing_director",
+  "anniversary_committee",
   "admin",
   "super_admin",
   "god",
@@ -48,10 +49,12 @@ export const STATUS_LABELS: Record<ThemeStatus, string> = {
 
 export interface AnniversaryCapabilities {
   authorised: boolean
-  kind: AnniversaryKind | null
+  kind: Exclude<AnniversaryKind, "department"> | null
+  departmentHod: boolean
   canShortlist: boolean
   canApproveRegion: boolean
   isSecretariat: boolean
+  isCommittee: boolean
   canFinalApprove: boolean
 }
 
@@ -61,34 +64,36 @@ export function getAnniversaryCapabilities(
 ): AnniversaryCapabilities {
   const normalized = normalizeAppRole(role)
   const department = String(departmentName || "").toLowerCase()
-  const isDepartmentHead =
+  const departmentHod =
     normalized === "department_head" ||
     (normalized === "accounts_executive" && department.includes("account")) ||
     (["hr_executive", "hr_executive_officer", "manager_hr", "director_hr"].includes(normalized) &&
       (department === "hr" || department.includes("human resource"))) ||
     (normalized === "transport_manager" && department.includes("transport")) ||
     (["research_manager", "deputy_research_manager", "research_deputy_manager", "deputy_manager_research"].includes(normalized) &&
-      department.includes("research"))
-  const kind: AnniversaryKind | null =
+      department.includes("research")) ||
+    (normalized === "regional_manager" && (department.includes("research") || department.includes("training school")))
+  const kind: Exclude<AnniversaryKind, "department"> | null =
     normalized === "district_officer"
       ? "district"
       : normalized === "regional_hr"
         ? "regional_hr"
         : normalized === "regional_manager"
           ? "regional_manager"
-          : isDepartmentHead
-            ? "department"
-            : null
+          : null
+  const isCommittee = normalized === "anniversary_committee"
   const isSecretariat =
     isAdminRole(normalized) || isHrExecutiveRole(normalized) || normalized === "managing_director"
 
   return {
-    authorised: kind !== null || isSecretariat,
+    authorised: kind !== null || departmentHod || isSecretariat || isCommittee,
     kind,
+    departmentHod,
     canShortlist: normalized === "regional_hr",
     canApproveRegion: normalized === "regional_manager",
     isSecretariat,
-    canFinalApprove: normalized === "managing_director",
+    isCommittee,
+    canFinalApprove: isCommittee,
   }
 }
 
@@ -171,7 +176,14 @@ export interface AnniversaryDashboard {
     canWrite: boolean
     blockedReason: string | null
   }
+  departmentSubmission: {
+    state: WindowState
+    deadline: string | null
+    canWrite: boolean
+    blockedReason: string | null
+  } | null
   myThemes: AnniversaryTheme[]
+  departmentThemes: AnniversaryTheme[]
   regional: {
     regionName: string
     themes: AnniversaryTheme[]

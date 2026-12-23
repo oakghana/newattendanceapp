@@ -38,20 +38,31 @@ create table if not exists public.anniversary_themes (
     (category <> 'department' and region_location_id is not null and region_scope_id is not null)
   )
 );
-create unique index if not exists anniversary_one_department_submission on public.anniversary_themes (department_id) where category = 'department' and status <> 'draft';
+create unique index if not exists anniversary_one_department_submission on public.anniversary_themes (department_id) where category = 'department' and status = 'forwarded';
 create unique index if not exists anniversary_department_draft_per_author on public.anniversary_themes (department_id, author_id) where category = 'department' and status = 'draft';
-create unique index if not exists anniversary_one_rm_submission_per_region on public.anniversary_themes (region_scope_id) where category = 'regional_manager' and status <> 'draft';
-create unique index if not exists anniversary_rm_draft_per_region_and_author on public.anniversary_themes (region_scope_id, author_id) where category = 'regional_manager' and status = 'draft';
 create unique index if not exists anniversary_one_final_theme on public.anniversary_themes ((true)) where status = 'final';
 create index if not exists anniversary_themes_region_idx on public.anniversary_themes (region_scope_id, status);
 create index if not exists anniversary_themes_author_idx on public.anniversary_themes (author_id);
 
+create table if not exists public.anniversary_region_votes (
+  region_scope_id text not null,
+  voter_id uuid not null references public.user_profiles(id) on delete restrict,
+  theme_id uuid not null references public.anniversary_themes(id) on delete restrict,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  primary key (region_scope_id, voter_id)
+);
+create index if not exists anniversary_region_votes_theme_idx on public.anniversary_region_votes (region_scope_id, theme_id);
+
 alter table public.anniversary_theme_settings enable row level security;
 alter table public.anniversary_themes enable row level security;
+alter table public.anniversary_region_votes enable row level security;
 revoke all on public.anniversary_theme_settings from anon, authenticated;
 revoke all on public.anniversary_themes from anon, authenticated;
+revoke all on public.anniversary_region_votes from anon, authenticated;
 grant select, insert, update, delete on public.anniversary_theme_settings to service_role;
 grant select, insert, update, delete on public.anniversary_themes to service_role;
+grant select, insert, update, delete on public.anniversary_region_votes to service_role;
 
 create or replace function public.anniversary_shortlist_region(p_region text, p_ids uuid[], p_actor uuid)
 returns void language plpgsql security invoker set search_path = '' as $$
@@ -62,6 +73,9 @@ begin
   end if;
   if exists (select 1 from public.anniversary_themes where region_scope_id = p_region and category <> 'department' and status in ('forwarded','recommended','final')) then
     raise exception 'ANNIVERSARY_REGION_FORWARDED';
+  end if;
+  if exists (select 1 from public.anniversary_themes where region_scope_id = p_region and status = 'shortlisted' and approved_at is not null) then
+    raise exception 'ANNIVERSARY_SHORTLIST_LOCKED';
   end if;
   if (select count(*) from public.anniversary_themes where id = any(p_ids) and region_scope_id = p_region and category <> 'department' and status in ('submitted','shortlisted')) <> 3 then
     raise exception 'ANNIVERSARY_INVALID_SELECTION';

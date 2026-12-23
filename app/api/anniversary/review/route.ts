@@ -178,7 +178,7 @@ export async function POST(request: NextRequest) {
 
     if (input.action === "final") {
       if (!capabilities.canFinalApprove) {
-        return jsonError("Only the Managing Director can approve the official theme.", 403)
+        return jsonError("Only a member of the COCOBOD Anniversary Committee can select the official theme.", 403)
       }
     } else {
       if (!capabilities.isSecretariat) return jsonError("Secretariat access is required.", 403)
@@ -191,7 +191,7 @@ export async function POST(request: NextRequest) {
         ? { from: ["forwarded"], values: { status: "recommended", recommended_by: userId, recommended_at: now } }
         : input.action === "unrecommend"
           ? { from: ["recommended"], values: { status: "forwarded", recommended_by: null, recommended_at: null } }
-          : { from: ["forwarded", "recommended"], values: { status: "final", final_by: userId, final_at: now } }
+          : { from: ["recommended"], values: { status: "final", final_by: userId, final_at: now } }
 
     const { data, error } = await admin
       .from("anniversary_themes")

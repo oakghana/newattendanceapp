@@ -56,7 +56,8 @@ export function AnniversaryReminder({
   departmentName?: string | null
   suppressed: boolean
 }) {
-  const eligible = getAnniversaryCapabilities(role, departmentName).kind !== null
+  const capabilities = getAnniversaryCapabilities(role, departmentName)
+  const eligible = capabilities.kind !== null || capabilities.departmentHod
   const pathname = usePathname()
   const router = useRouter()
   const [dismissKey, setDismissKey] = useState<string | null>(null)

@@ -41,20 +41,26 @@ export function SecretariatPanel({
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="font-festive text-2xl font-extrabold">🏛️ Themes received ({secretariat.themes.length})</h2>
+          <h2 className="font-festive text-2xl font-extrabold">
+            {dashboard.capabilities.isCommittee
+              ? `🏆 COCOBOD Committee decision (${secretariat.themes.length})`
+              : `🏛️ Themes received (${secretariat.themes.length})`}
+          </h2>
           <p className="text-sm text-muted-foreground">
             Secretariat review deadline: {formatAccra(dashboard.period.review_deadline)}
           </p>
         </div>
-        <label className="flex cursor-pointer items-center gap-2 text-sm font-semibold">
-          <input
-            type="checkbox"
-            className="size-5 accent-leaf"
-            checked={recommendedOnly}
-            onChange={(event) => setRecommendedOnly(event.target.checked)}
-          />
-          🏅 Recommended only
-        </label>
+        {dashboard.capabilities.isSecretariat && (
+          <label className="flex cursor-pointer items-center gap-2 text-sm font-semibold">
+            <input
+              type="checkbox"
+              className="size-5 accent-leaf"
+              checked={recommendedOnly}
+              onChange={(event) => setRecommendedOnly(event.target.checked)}
+            />
+            🏅 Recommended only
+          </label>
+        )}
       </div>
 
       {themes.length === 0 ? (
@@ -67,28 +73,28 @@ export function SecretariatPanel({
             <ThemeCard key={theme.id} theme={theme} highlighted={theme.status === "final"}>
               {theme.status !== "final" && !dashboard.finalTheme && (
                 <div className="flex flex-wrap gap-2">
-                  {secretariat.reviewOpen && (
+                  {dashboard.capabilities.isSecretariat && secretariat.reviewOpen && ["forwarded", "recommended"].includes(theme.status) && (
                     <Button
                       size="sm"
                       variant="outline"
                       disabled={busy}
                       onClick={() => void act(theme.status === "recommended" ? "unrecommend" : "recommend", theme.id)}
                     >
-                      {theme.status === "recommended" ? "↩️ Remove recommendation" : "🏅 Recommend"}
+                      {theme.status === "recommended" ? "↩️ Remove recommendation" : "🏅 Recommend to the COCOBOD Committee"}
                     </Button>
                   )}
-                  {dashboard.capabilities.canFinalApprove && (
+                  {dashboard.capabilities.canFinalApprove && theme.status === "recommended" && (
                     <Button
                       size="sm"
                       disabled={busy}
                       onClick={() => {
-                        if (window.confirm(`Approve "${theme.title}" as the official 80th Anniversary theme? This cannot be undone.`)) {
+                        if (window.confirm(`Select "${theme.title}" as the official 80th Anniversary theme on behalf of the COCOBOD Committee? This cannot be undone.`)) {
                           void act("final", theme.id)
                         }
                       }}
                       className="bg-cocoa text-gold hover:bg-cocoa/90"
                     >
-                      👑 Approve as official theme
+                      🏆 Committee final decision
                     </Button>
                   )}
                 </div>

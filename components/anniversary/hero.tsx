@@ -39,9 +39,10 @@ function Countdown({ until }: { until: string }) {
 
 const JOURNEY = [
   { emoji: "✍️", title: "Share your theme" },
-  { emoji: "🗳️", title: "Regions choose three" },
-  { emoji: "🏛️", title: "Secretariat reviews" },
-  { emoji: "👑", title: "MD approves the winner" },
+  { emoji: "🏢", title: "Departments choose one" },
+  { emoji: "🌟", title: "Regions pick their top three" },
+  { emoji: "🗳️", title: "Districts choose a finalist" },
+  { emoji: "🏛️", title: "COCOBOD committee decides" },
 ]
 
 export function AnniversaryHero({ dashboard }: { dashboard: AnniversaryDashboard }) {
@@ -100,7 +101,7 @@ export function AnniversaryHero({ dashboard }: { dashboard: AnniversaryDashboard
         </div>
       </div>
 
-      <ol className="grid grid-cols-2 gap-px bg-gold/30 md:grid-cols-4">
+      <ol className="grid grid-cols-2 gap-px bg-gold/30 md:grid-cols-5">
         {JOURNEY.map((step) => (
           <li key={step.title} className="flex items-center gap-3 bg-leaf px-4 py-3">
             <span aria-hidden="true" className="text-2xl">

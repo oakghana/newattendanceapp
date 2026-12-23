@@ -124,6 +124,7 @@ const ROLE_OPTIONS = [
   ["accounts", "Accounts"],
   ["accounts_executive", "Accounts Executive"],
   ["accounts_loan_office", "Accounts Loan Office"],
+  ["anniversary_committee", "COCOBOD Anniversary Committee"],
   ["admin", "Admin"],
   ["audit_staff", "Audit Staff"],
   ["chief_driver", "Chief Driver"],
@@ -1460,6 +1461,7 @@ export function StaffManagement() {
                             {isAdministrator && <SelectItem value="accounts_executive">Accounts Executive</SelectItem>}
                             <SelectItem value="audit_staff">Audit Staff</SelectItem>
                             {isAdministrator && <SelectItem value="admin">Admin</SelectItem>}
+                            {isAdministrator && <SelectItem value="anniversary_committee">COCOBOD Anniversary Committee</SelectItem>}
                             <SelectItem value="contract">Contract</SelectItem>
                             <SelectItem value="department_head">Department Head</SelectItem>
                             <SelectItem value="district_officer">District Officer (DO)</SelectItem>

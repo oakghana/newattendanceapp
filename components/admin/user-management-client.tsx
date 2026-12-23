@@ -355,6 +355,7 @@ export default function UserManagementClient({
                     {/* Managing Director and Secretary — only visible to Admin role */}
                     {currentUserRole === "admin" && (
                       <>
+                        <SelectItem value="anniversary_committee">COCOBOD Anniversary Committee</SelectItem>
                         <SelectItem value="managing_director">Managing Director</SelectItem>
                         <SelectItem value="secretary">Secretary</SelectItem>
                       </>

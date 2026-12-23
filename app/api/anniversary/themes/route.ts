@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
 import { z } from "zod"
-import { CLOSED_TITLE, windowState, type ThemeStatus } from "@/lib/anniversary"
+import { CLOSED_TITLE, windowState, type AnniversaryKind, type ThemeStatus } from "@/lib/anniversary"
 import {
   auditAnniversary,
   getAnniversaryContext,
@@ -14,15 +14,20 @@ const MAX_THEMES_PER_OFFICER = 10
 
 const themeSchema = z.object({
   id: z.string().uuid().optional(),
+  category: z.enum(["district", "regional_hr", "regional_manager", "department"]).optional(),
   title: z.string().trim().min(5, "Your theme needs at least 5 characters.").max(150),
   description: z.string().trim().max(1500).default(""),
   intent: z.enum(["draft", "submit"]),
 })
 
-async function requireOpenWindow(context: AnniversaryContext) {
-  const { kind } = context.capabilities
-  if (!kind) return jsonError("Your role does not submit themes.", 403)
-  const state = windowState(await loadPeriod(context.admin), kind)
+async function requireOpenWindow(context: AnniversaryContext, category: AnniversaryKind) {
+  if (category === "department" && !context.capabilities.departmentHod) {
+    return jsonError("Your assigned role cannot submit a department theme.", 403)
+  }
+  if (category !== "department" && category !== context.capabilities.kind) {
+    return jsonError("Your role cannot submit this theme category.", 403)
+  }
+  const state = windowState(await loadPeriod(context.admin), category)
   if (state === "open") return null
   if (state === "closed") return jsonError(CLOSED_TITLE, 409)
   return jsonError("Theme submissions have not opened yet.", 409)
@@ -36,11 +41,11 @@ export async function POST(request: NextRequest) {
     const parsed = themeSchema.safeParse(await request.json().catch(() => null))
     if (!parsed.success) return jsonError(parsed.error.issues[0]?.message || "Please check your theme.", 400)
 
-    const closed = await requireOpenWindow(context)
-    if (closed) return closed
-
     const { admin, userId, capabilities, profile } = context
-    const kind = capabilities.kind!
+    const kind = parsed.data.category ?? capabilities.kind
+    if (!kind) return jsonError("Your role does not submit themes.", 403)
+    const closed = await requireOpenWindow(context, kind)
+    if (closed) return closed
     const { id, title, description, intent } = parsed.data
     const now = new Date().toISOString()
     const themes = () => admin.from("anniversary_themes")
@@ -55,9 +60,9 @@ export async function POST(request: NextRequest) {
         .eq("category", "department")
         .eq("department_id", profile.departmentId)
       if (error) throw error
-      const alreadyForwarded = (departmentRows || []).find((row) => row.status !== "draft")
+      const alreadyForwarded = (departmentRows || []).find((row) => row.status === "forwarded")
       if (alreadyForwarded) {
-        return jsonError("This department has already forwarded its single official theme. It is locked.", 409)
+        return jsonError("Your department has already selected its one official theme for the Secretariat.", 409)
       }
       const ownDraft = (departmentRows || []).find((row) => row.status === "draft" && row.author_id === userId)
       if (id && (!ownDraft || ownDraft.id !== id)) return jsonError("Only your own draft can be edited.", 403)
@@ -171,16 +176,19 @@ export async function DELETE(request: NextRequest) {
     if ("error" in context) return context.error
     const id = z.string().uuid().safeParse(request.nextUrl.searchParams.get("id"))
     if (!id.success) return jsonError("A valid theme is required.", 400)
+    const category = z.enum(["district", "regional_hr", "regional_manager", "department"]).safeParse(
+      request.nextUrl.searchParams.get("category"),
+    )
+    if (!category.success) return jsonError("A valid theme category is required.", 400)
 
-    const closed = await requireOpenWindow(context)
+    const { admin, userId, profile } = context
+    const closed = await requireOpenWindow(context, category.data)
     if (closed) return closed
 
-    const { admin, userId, capabilities, profile } = context
     let query = admin.from("anniversary_themes").delete().eq("id", id.data).eq("status", "draft")
-    query =
-      capabilities.kind === "department"
-        ? query.eq("category", "department").eq("department_id", profile.departmentId!).eq("author_id", userId)
-        : query.eq("author_id", userId).neq("category", "department")
+    query = category.data === "department"
+      ? query.eq("category", "department").eq("department_id", profile.departmentId!).eq("author_id", userId)
+      : query.eq("category", category.data).eq("author_id", userId)
     const { data, error } = await query.select("id, title")
     if (error) throw error
     if (!data?.length) return jsonError("Only your own drafts can be deleted.", 409)
