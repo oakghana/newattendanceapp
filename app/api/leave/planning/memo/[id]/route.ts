@@ -848,7 +848,11 @@ export async function GET(
         effectiveDays = officeTableGrantedDays
       } else {
         const savedAnnualEnd = String(lr.hr_approved_end_date || lr.adjusted_end_date || "")
-        if (isValidIsoDate(savedAnnualEnd)) {
+        // A saved end date is only trustworthy when its stored day count agrees with the
+        // calculated grant. Older records saved a calendar-span count (e.g. 53) alongside an
+        // end date that was one working day late, which pushed the printed resumption date out.
+        const savedEndMatchesGrant = Number(lr.adjusted_days) === annualBreakdown.grantedDays
+        if (isValidIsoDate(savedAnnualEnd) && savedEndMatchesGrant) {
           const savedEndDate = new Date(`${savedAnnualEnd}T00:00:00`)
           annualMemoDates = {
             ...annualMemoDates,
