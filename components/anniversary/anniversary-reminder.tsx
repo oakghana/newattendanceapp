@@ -106,7 +106,7 @@ export function AnniversaryReminder({
       duration: 30_000,
       action: (
         <ToastAction asChild altText="Open regional selection">
-          <a href={ANNIVERSARY_PATH}>Open</a>
+          <a href={`${ANNIVERSARY_PATH}?compose=1&focus=regional`}>Open regional selection</a>
         </ToastAction>
       ),
     })
