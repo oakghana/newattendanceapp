@@ -37,6 +37,22 @@ import { formatDateDDMMYYYY } from '@/lib/date-utils'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
+interface MemoTableDraft {
+  entitled_label: string
+  granted_days: string
+  start_date: string
+  end_date: string
+  remarks: string
+}
+
+interface MemoTableSavePayload {
+  entitled_label: string
+  granted_days: number
+  start_date: string
+  end_date: string
+  remarks: string
+}
+
 interface LeaveRequest {
   id: string
   user_id: string
@@ -60,7 +76,11 @@ interface LeaveRequest {
   memo_body?: string | null
   memo_reference?: string | null
   reference_number?: string | null
-  adjustment_breakdown?: { memo_through?: Partial<MemoThroughFields> | null; outstanding_days?: number | null } | null
+  adjustment_breakdown?: {
+    memo_through?: Partial<MemoThroughFields> | null
+    outstanding_days?: number | null
+    office_memo_table?: Partial<MemoTableSavePayload & { source_start_date: string; source_end_date: string; source_granted_days: number }> | null
+  } | null
   memo_office_subject?: string | null
   memo_office_body?: string | null
   memo_office_cc?: string | null
@@ -398,12 +418,13 @@ export function QccMemoPreviewModal({
   previewDescription?: string
   permanentCcRecipients: string[]
   canEditDraft?: boolean
-  onSaveDraft?: (draft: { subject: string; body: string }) => Promise<boolean>
+  onSaveDraft?: (draft: { subject: string; body: string; table: MemoTableSavePayload }) => Promise<boolean>
   draftSaving?: boolean
 }) {
   const [editingDraft, setEditingDraft] = useState(false)
   const [draftSubject, setDraftSubject] = useState("")
   const [draftBody, setDraftBody] = useState("")
+  const [draftMemoTable, setDraftMemoTable] = useState<MemoTableDraft | null>(null)
   const [savingDraft, setSavingDraft] = useState(false)
 
   // Resolve the best available signature: inline drawn > stored profile
@@ -417,9 +438,6 @@ export function QccMemoPreviewModal({
   const leaveType = leaveTypeUpper(req.leave_type_key)
   const isAnnualMemo = ['annual', 'annual_leave'].includes(String(req.leave_type_key || '').toLowerCase().replace(/[\s-]+/g, '_'))
   const startDate = String(req.hr_approved_start_date || req.adjusted_start_date || req.preferred_start_date || '')
-  const yearLabel = isAnnualMemo
-    ? resolveAnnualLeaveAdviceYear(startDate, req.leave_year_period)
-    : leaveAdviceYear(req)
   const profileEntitlement = req.user ? resolveEntitlementFromProfile(req.user).annualLeaveDays : 0
   const baseEntitlement = Math.max(0, Number(profileEntitlement || req.entitlement_days || req.leave_entitlement_days || req.adjusted_days || req.requested_days || 0))
   const holidayDays = Math.max(0, Number(req.holiday_days_deducted || 0))
@@ -462,12 +480,6 @@ export function QccMemoPreviewModal({
         travelDays > 0 ? `${travelDays} travelling day${travelDays === 1 ? '' : 's'}` : '',
       ].filter(Boolean).join(' plus ')
     : String(req.entitlement_days || req.requested_days || 0)
-  const resumeDateIso = isAnnualMemo && endDate
-    ? getNextWorkingDay(endDate).toISOString().slice(0, 10)
-    : endDate
-      ? new Date(new Date(endDate).setDate(new Date(endDate).getDate() + 1)).toISOString().slice(0, 10)
-      : ''
-  const resumeDate = resumeDateIso ? formatDateDDMMYYYY(resumeDateIso) : 'N/A'
   const remarksParts = [
     holidayDays > 0 ? `${holidayDays} public holiday day(s) deducted` : '',
     priorDays > 0 ? `${priorDays} day(s) given/already enjoyed deducted` : '',
@@ -475,6 +487,40 @@ export function QccMemoPreviewModal({
     outstandingDays > 0 ? `${outstandingDays} outstanding day(s) added to entitlement` : '',
   ].filter(Boolean)
   const remarks = isAnnualMemo ? Array.from(new Set(remarksParts)).join('; ') || 'No day adjustment applied' : req.adjustment_reason || '—'
+  const savedOfficeTable = req.adjustment_breakdown?.office_memo_table
+  const requestStart = String(req.hr_approved_start_date || req.adjusted_start_date || req.preferred_start_date || '').slice(0, 10)
+  const requestEnd = String(req.hr_approved_end_date || req.adjusted_end_date || req.preferred_end_date || '').slice(0, 10)
+  const requestGrantedDays = Math.max(0, Number(req.hr_approved_days || req.adjusted_days || req.requested_days || 0))
+  const savedOfficeTableIsCurrent = Boolean(savedOfficeTable)
+    && String(savedOfficeTable?.source_start_date || '').slice(0, 10) === requestStart
+    && String(savedOfficeTable?.source_end_date || '').slice(0, 10) === requestEnd
+    && Number(savedOfficeTable?.source_granted_days) === requestGrantedDays
+  const memoTableDefaults: MemoTableDraft = {
+    entitled_label: String(savedOfficeTableIsCurrent ? savedOfficeTable?.entitled_label ?? entitledLabel : entitledLabel),
+    granted_days: String(savedOfficeTableIsCurrent ? savedOfficeTable?.granted_days ?? grantedDays : grantedDays),
+    start_date: String(savedOfficeTableIsCurrent ? savedOfficeTable?.start_date ?? startDate : startDate).slice(0, 10),
+    end_date: String(savedOfficeTableIsCurrent ? savedOfficeTable?.end_date ?? endDate : endDate).slice(0, 10),
+    remarks: String(savedOfficeTableIsCurrent ? savedOfficeTable?.remarks ?? remarks : remarks),
+  }
+  const activeMemoTable = editingDraft && draftMemoTable ? draftMemoTable : memoTableDefaults
+  const tableStartDate = String(activeMemoTable.start_date || startDate).slice(0, 10)
+  const tableEndDate = String(activeMemoTable.end_date || endDate).slice(0, 10)
+  const tableGrantedDays = Number(activeMemoTable.granted_days)
+  const tableEntitledLabel = String(activeMemoTable.entitled_label || entitledLabel)
+  const tableRemarks = String(activeMemoTable.remarks || '')
+  const previewYearLabel = isAnnualMemo ? resolveAnnualLeaveAdviceYear(tableStartDate, req.leave_year_period) : leaveAdviceYear(req)
+  const previewResumeDateIso = isAnnualMemo && tableEndDate
+    ? getNextWorkingDay(tableEndDate).toISOString().slice(0, 10)
+    : tableEndDate
+      ? new Date(new Date(tableEndDate).setDate(new Date(tableEndDate).getDate() + 1)).toISOString().slice(0, 10)
+      : ''
+  const previewResumeDate = previewResumeDateIso ? formatDateDDMMYYYY(previewResumeDateIso) : 'N/A'
+  const isMemoTableValid = tableEntitledLabel.trim().length > 0
+    && Number.isInteger(tableGrantedDays) && tableGrantedDays >= 1 && tableGrantedDays <= 365
+    && /^\d{4}-\d{2}-\d{2}$/.test(tableStartDate)
+    && /^\d{4}-\d{2}-\d{2}$/.test(tableEndDate)
+    && tableEndDate >= tableStartDate
+    && tableRemarks.length <= 1000
   const sourceSubject = editingDraft
     ? draftSubject
     : String(memoSubject || req.memo_draft_subject || req.memo_subject || '').trim()
@@ -485,15 +531,15 @@ export function QccMemoPreviewModal({
   const safePreviewSubject = containsInterimNotice ? "" : sourceSubject
   const safePreviewBody = containsInterimNotice ? "" : sourceBody
   const annualContent = isAnnualMemo
-    ? normalizeAnnualLeaveMemoContent(yearLabel, safePreviewSubject, safePreviewBody)
+    ? normalizeAnnualLeaveMemoContent(previewYearLabel, safePreviewSubject, safePreviewBody)
     : null
   const refNo = buildRefNo(req)
   const today = formatDateDDMMYYYY(new Date())
   const serial = `${staffSerial.replace(/\s/g, '')}`.toUpperCase() || 'S/N'
   const normalizedLeaveType = String(req.leave_type_key || "").toLowerCase().replace(/[\s-]+/g, "_")
   const defaultPreviewSubject: Record<string, string> = {
-    annual: `ANNUAL LEAVE ADVICE FOR ${yearLabel}`,
-    annual_leave: `ANNUAL LEAVE ADVICE FOR ${yearLabel}`,
+    annual: `ANNUAL LEAVE ADVICE FOR ${previewYearLabel}`,
+    annual_leave: `ANNUAL LEAVE ADVICE FOR ${previewYearLabel}`,
     casual: "RE: CASUAL LEAVE",
     sick: "RE: SICK LEAVE",
     maternity: "RE: MATERNITY LEAVE",
@@ -508,10 +554,10 @@ export function QccMemoPreviewModal({
   const normalizedPreviewBody = annualContent?.body || safePreviewBody
   const synchronizedAnnualBody = isAnnualMemo
     ? syncAnnualLeaveMemoDates(normalizedPreviewBody, {
-        leave_start_date: formatDateDDMMYYYY(startDate),
-        leave_end_date: formatDateDDMMYYYY(endDate),
-        return_to_work_date: resumeDate,
-        approved_days: grantedDays,
+        leave_start_date: formatDateDDMMYYYY(tableStartDate),
+        leave_end_date: formatDateDDMMYYYY(tableEndDate),
+        return_to_work_date: previewResumeDate,
+        approved_days: tableGrantedDays,
       })
     : normalizedPreviewBody
   const previewBodyForSave = isAnnualMemo ? synchronizedAnnualBody : normalizedPreviewBody
