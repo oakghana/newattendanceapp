@@ -23,6 +23,8 @@ export const ANNIVERSARY_ROUTE_ROLES = [
   "hr_manager",
   "hr_director",
   "managing_director",
+  "secretary",
+  "anniversary_secretariat",
   "anniversary_committee",
   "admin",
   "super_admin",
@@ -88,7 +90,11 @@ export function getAnniversaryCapabilities(
           : null
   const isCommittee = normalized === "anniversary_committee"
   const isSecretariat =
-    isAdminRole(normalized) || isHrExecutiveRole(normalized) || normalized === "managing_director"
+    isAdminRole(normalized) ||
+    isHrExecutiveRole(normalized) ||
+    normalized === "managing_director" ||
+    normalized === "secretary" ||
+    normalized === "anniversary_secretariat"
 
   return {
     authorised: kind !== null || departmentHod || isSecretariat || isCommittee,
