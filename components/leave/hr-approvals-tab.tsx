@@ -125,6 +125,12 @@ const fmtDate = (d?: string | null) => {
   return dt.toLocaleDateString('en-GH', { day: '2-digit', month: 'short', year: 'numeric' })
 }
 
+function isValidPreviewDate(value: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const date = new Date(`${value}T00:00:00.000Z`)
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value
+}
+
 const fmtDateLong = (d?: string | null) => {
   if (!d) return 'N/A'
   const dt = new Date(d)
@@ -418,7 +424,7 @@ export function QccMemoPreviewModal({
   previewDescription?: string
   permanentCcRecipients: string[]
   canEditDraft?: boolean
-  onSaveDraft?: (draft: { subject: string; body: string; table: MemoTableSavePayload }) => Promise<boolean>
+  onSaveDraft?: (draft: { subject: string; body: string; table?: MemoTableSavePayload }) => Promise<boolean>
   draftSaving?: boolean
 }) {
   const [editingDraft, setEditingDraft] = useState(false)
@@ -503,24 +509,27 @@ export function QccMemoPreviewModal({
     remarks: String(savedOfficeTableIsCurrent ? savedOfficeTable?.remarks ?? remarks : remarks),
   }
   const activeMemoTable = editingDraft && draftMemoTable ? draftMemoTable : memoTableDefaults
-  const tableStartDate = String(activeMemoTable.start_date || startDate).slice(0, 10)
-  const tableEndDate = String(activeMemoTable.end_date || endDate).slice(0, 10)
+  const tableStartDate = String(activeMemoTable.start_date).slice(0, 10)
+  const tableEndDate = String(activeMemoTable.end_date).slice(0, 10)
   const tableGrantedDays = Number(activeMemoTable.granted_days)
-  const tableEntitledLabel = String(activeMemoTable.entitled_label || entitledLabel)
-  const tableRemarks = String(activeMemoTable.remarks || '')
+  const tableEntitledLabel = String(activeMemoTable.entitled_label)
+  const tableRemarks = String(activeMemoTable.remarks)
   const previewYearLabel = isAnnualMemo ? resolveAnnualLeaveAdviceYear(tableStartDate, req.leave_year_period) : leaveAdviceYear(req)
-  const previewResumeDateIso = isAnnualMemo && tableEndDate
-    ? getNextWorkingDay(tableEndDate).toISOString().slice(0, 10)
-    : tableEndDate
-      ? new Date(new Date(tableEndDate).setDate(new Date(tableEndDate).getDate() + 1)).toISOString().slice(0, 10)
-      : ''
+  const previewResumeDateIso = !isValidPreviewDate(tableEndDate)
+    ? ""
+    : isAnnualMemo
+      ? getNextWorkingDay(tableEndDate).toISOString().slice(0, 10)
+      : new Date(new Date(tableEndDate).setDate(new Date(tableEndDate).getDate() + 1)).toISOString().slice(0, 10)
   const previewResumeDate = previewResumeDateIso ? formatDateDDMMYYYY(previewResumeDateIso) : 'N/A'
-  const isMemoTableValid = tableEntitledLabel.trim().length > 0
+  const isMemoTableValid = !isAnnualMemo || (
+    tableEntitledLabel.trim().length > 0
+    && tableEntitledLabel.length <= 160
     && Number.isInteger(tableGrantedDays) && tableGrantedDays >= 1 && tableGrantedDays <= 365
-    && /^\d{4}-\d{2}-\d{2}$/.test(tableStartDate)
-    && /^\d{4}-\d{2}-\d{2}$/.test(tableEndDate)
+    && isValidPreviewDate(tableStartDate)
+    && isValidPreviewDate(tableEndDate)
     && tableEndDate >= tableStartDate
     && tableRemarks.length <= 1000
+  )
   const sourceSubject = editingDraft
     ? draftSubject
     : String(memoSubject || req.memo_draft_subject || req.memo_subject || '').trim()
@@ -572,14 +581,27 @@ export function QccMemoPreviewModal({
   const beginEditingDraft = () => {
     setDraftSubject(previewSubject)
     setDraftBody(previewBodyForSave)
+    setDraftMemoTable({ ...memoTableDefaults })
     setEditingDraft(true)
   }
 
   const saveEditedDraft = async () => {
-    if (!onSaveDraft) return
+    if (!onSaveDraft || !isMemoTableValid) return
     setSavingDraft(true)
     try {
-      const saved = await onSaveDraft({ subject: previewSubject, body: previewBodyForSave })
+      const saved = await onSaveDraft({
+        subject: previewSubject,
+        body: previewBodyForSave,
+        ...(isAnnualMemo ? {
+          table: {
+            entitled_label: tableEntitledLabel.trim(),
+            granted_days: tableGrantedDays,
+            start_date: tableStartDate,
+            end_date: tableEndDate,
+            remarks: tableRemarks.trim(),
+          },
+        } : {}),
+      })
       if (saved) setEditingDraft(false)
     } finally {
       setSavingDraft(false)
@@ -624,6 +646,60 @@ export function QccMemoPreviewModal({
                 className="resize-y bg-white"
               />
             </div>
+            {isAnnualMemo && (
+              <fieldset className="grid gap-3 rounded-lg border border-slate-200 bg-white p-3 sm:grid-cols-2">
+                <legend className="px-1 text-xs font-semibold text-slate-700">Annual leave table fields</legend>
+                <div className="space-y-1">
+                  <label htmlFor={`memo-table-entitled-${req.id}`} className="text-xs font-medium text-slate-600">Number of Days Entitled</label>
+                  <Input
+                    id={`memo-table-entitled-${req.id}`}
+                    value={draftMemoTable?.entitled_label ?? memoTableDefaults.entitled_label}
+                    maxLength={160}
+                    onChange={(event) => setDraftMemoTable((current) => ({ ...(current || memoTableDefaults), entitled_label: event.target.value }))}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor={`memo-table-granted-${req.id}`} className="text-xs font-medium text-slate-600">Number of Days Granted</label>
+                  <Input
+                    id={`memo-table-granted-${req.id}`}
+                    type="number"
+                    min={1}
+                    max={365}
+                    step={1}
+                    value={draftMemoTable?.granted_days ?? memoTableDefaults.granted_days}
+                    onChange={(event) => setDraftMemoTable((current) => ({ ...(current || memoTableDefaults), granted_days: event.target.value }))}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor={`memo-table-start-${req.id}`} className="text-xs font-medium text-slate-600">From</label>
+                  <Input
+                    id={`memo-table-start-${req.id}`}
+                    type="date"
+                    value={draftMemoTable?.start_date ?? memoTableDefaults.start_date}
+                    onChange={(event) => setDraftMemoTable((current) => ({ ...(current || memoTableDefaults), start_date: event.target.value }))}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor={`memo-table-end-${req.id}`} className="text-xs font-medium text-slate-600">To</label>
+                  <Input
+                    id={`memo-table-end-${req.id}`}
+                    type="date"
+                    value={draftMemoTable?.end_date ?? memoTableDefaults.end_date}
+                    onChange={(event) => setDraftMemoTable((current) => ({ ...(current || memoTableDefaults), end_date: event.target.value }))}
+                  />
+                </div>
+                <div className="space-y-1 sm:col-span-2">
+                  <label htmlFor={`memo-table-remarks-${req.id}`} className="text-xs font-medium text-slate-600">Remarks</label>
+                  <Textarea
+                    id={`memo-table-remarks-${req.id}`}
+                    value={draftMemoTable?.remarks ?? memoTableDefaults.remarks}
+                    rows={2}
+                    maxLength={1000}
+                    onChange={(event) => setDraftMemoTable((current) => ({ ...(current || memoTableDefaults), remarks: event.target.value }))}
+                  />
+                </div>
+              </fieldset>
+            )}
           </div>
         )}
 
@@ -716,15 +792,15 @@ export function QccMemoPreviewModal({
               </thead>
               <tbody>
                 <tr className="border-b border-slate-200">
-                  <td className="px-3 py-2 border-r border-slate-200">{entitledLabel}</td>
-                  <td className="px-3 py-2 border-r border-slate-200 font-semibold">{grantedDays}</td>
-                  <td className="px-3 py-2 border-r border-slate-200">{formatDateDDMMYYYY(startDate)}</td>
-                  <td className="px-3 py-2 border-r border-slate-200">{formatDateDDMMYYYY(endDate)}</td>
-                  <td className="px-3 py-2 text-slate-600">{remarks}</td>
+                  <td className="px-3 py-2 border-r border-slate-200">{tableEntitledLabel}</td>
+                  <td className="px-3 py-2 border-r border-slate-200 font-semibold">{tableGrantedDays || "—"}</td>
+                  <td className="px-3 py-2 border-r border-slate-200">{formatDateDDMMYYYY(tableStartDate)}</td>
+                  <td className="px-3 py-2 border-r border-slate-200">{formatDateDDMMYYYY(tableEndDate)}</td>
+                  <td className="px-3 py-2 text-slate-600">{tableRemarks}</td>
                 </tr>
                 <tr className="bg-slate-50/60">
                   <td className="px-3 py-1.5 border-r border-slate-200" />
-                  <td className="px-3 py-1.5 border-r border-slate-200 font-bold">{grantedDays}</td>
+                  <td className="px-3 py-1.5 border-r border-slate-200 font-bold">{tableGrantedDays || "—"}</td>
                   <td colSpan={3} className="px-3 py-1.5" />
                 </tr>
               </tbody>
@@ -733,7 +809,7 @@ export function QccMemoPreviewModal({
 
           {/* Resume duty */}
           {isAnnualMemo && (!hasResumeLine || !hasVacationClosing) && <div className="mt-4 text-[12.5px]">
-            {!hasResumeLine && <p>You are to resume duty on <span className="font-semibold">{resumeDate}</span>.</p>}
+            {!hasResumeLine && <p>You are to resume duty on <span className="font-semibold">{previewResumeDate}</span>.</p>}
             {!hasVacationClosing && <p className="mt-2">We wish you a pleasant and relaxing vacation.</p>}
           </div>}
 
@@ -789,7 +865,7 @@ export function QccMemoPreviewModal({
               <Button type="button" size="sm" variant="outline" onClick={() => setEditingDraft(false)} disabled={savingDraft || draftSaving}>
                 Cancel edit
               </Button>
-              <Button type="button" size="sm" onClick={() => void saveEditedDraft()} disabled={savingDraft || draftSaving || !draftSubject.trim() || !draftBody.trim()}>
+              <Button type="button" size="sm" onClick={() => void saveEditedDraft()} disabled={savingDraft || draftSaving || !draftSubject.trim() || !draftBody.trim() || !isMemoTableValid}>
                 {savingDraft || draftSaving ? "Saving draft…" : "Save draft"}
               </Button>
             </>
@@ -1408,7 +1484,7 @@ export function HrApprovalsTab() {
     }
   }
 
-  // ── Reject ────────────────────────────────────────────────────────────────
+  // ── Reject ──────────────���─────────────────────────────────────────────────
   const handleReject = async (reqId: string, note: string) => {
     if (!note.trim()) {
       toast({ title: 'Correction note required', description: 'Explain what the HR Leave Office must correct before resubmitting.', variant: 'destructive' })

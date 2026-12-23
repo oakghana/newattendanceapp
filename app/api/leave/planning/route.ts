@@ -1066,7 +1066,7 @@ export async function GET(request: NextRequest) {
         try {
           const mainHodChunks = await Promise.all(
             chunkArray(mainHodIds, 150).map((ids) =>
-              admin.from("user_profiles").select("id, first_name, last_name, position").in("id", ids),
+              admin.from("user_profiles").select("id, first_name, last_name, position, departments(name, code), assigned_location_id, region_id, geofence_locations!user_profiles_assigned_location_id_fkey(name, address)").in("id", ids),
             ),
           )
           const mainHodError = mainHodChunks.find((chunk) => chunk.error)?.error

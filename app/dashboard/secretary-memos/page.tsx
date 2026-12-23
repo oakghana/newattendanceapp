@@ -273,6 +273,7 @@ export default async function SecretaryMemosPage() {
     reason: leave.reason,
     created_at: leave.created_at,
     hr_approved_at: leave.hr_approved_at,
+    hr_approval_note: leave.hr_approval_note || null,
     memo_token: leave.memo_token,
     memo_reference: leave.memo_reference,
     memo_reference_locked: leave.memo_reference_locked,

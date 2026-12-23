@@ -48,6 +48,7 @@ interface LeaveMemo {
   reason: string | null
   created_at: string
   hr_approved_at: string | null
+  hr_approval_note?: string | null
   memo_token: string | null
   memo_reference: string | null
   reference_number?: string | null
@@ -495,8 +496,9 @@ export function SecretaryMemosClient({ profile, loanMemos, leaveMemos, approvedM
       const employeeId = String(memo.user_profiles?.employee_id || "").toLowerCase()
       const leaveType = String(memo.leave_type || "").replace(/_/g, " ").toLowerCase()
       const reference = String(memo.memo_reference || memo.reference_number || "").toLowerCase()
+      const correctionNote = String(memo.hr_approval_note || "").toLowerCase()
       const location = getLeaveMemoLocation(memo)
-      const matchesSearch = !q || name.includes(q) || employeeId.includes(q) || leaveType.includes(q) || reference.includes(q)
+      const matchesSearch = !q || name.includes(q) || employeeId.includes(q) || leaveType.includes(q) || reference.includes(q) || correctionNote.includes(q)
       const matchesStatus = statusFilter === "all" || memo.status === statusFilter
       const matchesLocation = leaveLocationFilter === "all" || location === leaveLocationFilter
       const matchesMonth = leaveMonthFilter === "all" || leaveStartMonthKey(memo.start_date) === leaveMonthFilter
@@ -871,7 +873,7 @@ export function SecretaryMemosClient({ profile, loanMemos, leaveMemos, approvedM
               <div className="py-16 text-center text-slate-400">
                 <Calendar className="h-10 w-10 mx-auto mb-3 text-slate-200" />
                 <p className="text-sm font-medium">
-                  {leaveApprovalView === "approved" ? "No approved leave memos match these filters." : "No leave memos awaiting approval match these filters."}
+                  {leaveApprovalView === "approved" ? "No approved leave memos match these filters." : "No leave memos awaiting approval or correction match these filters."}
                 </p>
               </div>
             ) : (
@@ -879,11 +881,14 @@ export function SecretaryMemosClient({ profile, loanMemos, leaveMemos, approvedM
                 {paginatedLeaveMemos.map((memo) => {
                   const name = `${memo.user_profiles?.first_name ?? ""} ${memo.user_profiles?.last_name ?? ""}`.trim().toUpperCase()
                   const initials2 = name.split(" ").map((n) => n[0]).join("").slice(0, 2).toUpperCase()
-                  const statusInfo = memo.workflow_stage === "md_approval_pending"
-                    ? { label: "Waiting for MD Approval", color: "bg-amber-100 text-amber-800 border-amber-200" }
-                    : memo.workflow_stage === "md_approved"
-                      ? { label: "MD Approved", color: "bg-emerald-100 text-emerald-800 border-emerald-200" }
-                      : LEAVE_STATUS_MAP[memo.status] || { label: String(memo.status || "Unknown status").replace(/_/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase()), color: "bg-slate-100 text-slate-600 border-slate-200" }
+                  const isReturnedByHrExecutive = memo.status === "hr_rejected" || memo.workflow_stage === "hr_leave_office_correction"
+                  const statusInfo = isReturnedByHrExecutive
+                    ? { label: "Returned to HR Leave Office", color: "bg-amber-100 text-amber-800 border-amber-200" }
+                    : memo.workflow_stage === "md_approval_pending"
+                      ? { label: "Waiting for MD Approval", color: "bg-amber-100 text-amber-800 border-amber-200" }
+                      : memo.workflow_stage === "md_approved"
+                        ? { label: "MD Approved", color: "bg-emerald-100 text-emerald-800 border-emerald-200" }
+                        : LEAVE_STATUS_MAP[memo.status] || { label: String(memo.status || "Unknown status").replace(/_/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase()), color: "bg-slate-100 text-slate-600 border-slate-200" }
                   const memoAccess = getLeaveMemoAccessForConsole(memo)
                   const locationName = getLeaveMemoLocation(memo)
                   return (
@@ -912,6 +917,9 @@ export function SecretaryMemosClient({ profile, loanMemos, leaveMemos, approvedM
                           <span className="text-slate-300">·</span>
                           <span className="font-semibold text-slate-700">{leaveDays(memo.start_date, memo.end_date)}</span>
                         </div>
+                        {(memo.status === "hr_rejected" || memo.workflow_stage === "hr_leave_office_correction") && memo.hr_approval_note && (
+                          <p className="mt-1 line-clamp-2 text-xs text-amber-800">Correction requested: {memo.hr_approval_note}</p>
+                        )}
                       </div>
                       <div className="flex items-center gap-3 flex-shrink-0">
                         <div className="text-right text-xs text-slate-500">

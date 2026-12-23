@@ -717,6 +717,7 @@ export async function GET(
     const leaveTypeKey = String(lr.leave_type_key || "annual").toLowerCase()
     const regionalManagerMemoDraft = ["regional_manager", "regional_manager_officer"].includes(normalizeRole(lr.memo_draft_last_edited_role))
     const rawRegionalManagerMemoTable = (lr.adjustment_breakdown as any)?.regional_manager_memo_table
+    const rawOfficeMemoTable = (lr.adjustment_breakdown as any)?.office_memo_table
     const baseEffectiveStart = String(lr.hr_approved_start_date || lr.adjusted_start_date || lr.preferred_start_date || "")
     const baseEffectiveEnd = String(lr.hr_approved_end_date || lr.adjusted_end_date || lr.preferred_end_date || "")
     const rawTableStart = String(rawRegionalManagerMemoTable?.start_date || "")
@@ -734,13 +735,34 @@ export async function GET(
       && Number.isInteger(rawTableEntitledDays) && rawTableEntitledDays >= 0 && rawTableEntitledDays <= 365
       && Number.isInteger(rawTableGrantedDays) && rawTableGrantedDays >= 1 && rawTableGrantedDays <= 365
     const regionalManagerMemoTable = regionalManagerMemoTableIsCurrent ? rawRegionalManagerMemoTable : null
+    const officeTableStart = String(rawOfficeMemoTable?.start_date || "")
+    const officeTableEnd = String(rawOfficeMemoTable?.end_date || "")
+    const officeTableGrantedDays = Number(rawOfficeMemoTable?.granted_days)
+    const currentGrantedDays = Number(lr.hr_approved_days ?? lr.adjusted_days ?? lr.requested_days ?? 0)
+    const officeTableIsCurrent = leaveTypeKey === "annual"
+      && rawOfficeMemoTable
+      && isValidIsoDate(officeTableStart)
+      && isValidIsoDate(officeTableEnd)
+      && officeTableStart === baseEffectiveStart
+      && officeTableEnd === baseEffectiveEnd
+      && String(rawOfficeMemoTable.source_start_date || "") === baseEffectiveStart
+      && String(rawOfficeMemoTable.source_end_date || "") === baseEffectiveEnd
+      && Number.isInteger(officeTableGrantedDays) && officeTableGrantedDays >= 1 && officeTableGrantedDays <= 365
+      && Number(rawOfficeMemoTable.source_granted_days) === officeTableGrantedDays
+      && officeTableGrantedDays === currentGrantedDays
+      && String(rawOfficeMemoTable.entitled_label || "").trim().length <= 160
+      && String(rawOfficeMemoTable.remarks || "").length <= 1000
+    const officeMemoTable = officeTableIsCurrent ? rawOfficeMemoTable : null
 
-    // The manager's saved annual memo table is the approved source for its figures;
-    // otherwise use the workflow's final dates and request calculations.
-    const effectiveStart = regionalManagerMemoTable ? rawTableStart : baseEffectiveStart
-    const effectiveEnd = regionalManagerMemoTable ? rawTableEnd : baseEffectiveEnd
+    const effectiveStart = regionalManagerMemoTable
+      ? rawTableStart
+      : officeMemoTable ? officeTableStart : baseEffectiveStart
+    const effectiveEnd = regionalManagerMemoTable
+      ? rawTableEnd
+      : officeMemoTable ? officeTableEnd : baseEffectiveEnd
     let effectiveDays = regionalManagerMemoTable
       ? rawTableGrantedDays
+      : officeMemoTable ? officeTableGrantedDays
       : lr.hr_approved_days !== null && lr.hr_approved_days !== undefined
         ? Number(lr.hr_approved_days)
         : (Number(lr.adjusted_days) || Number(lr.requested_days) || 0)
@@ -799,7 +821,9 @@ export async function GET(
         entitlementDays: regionalManagerMemoTable
           ? rawTableEntitledDays
           : annualBreakdown.baseEntitlementDays + annualBreakdown.outstandingDays,
-        grantedDays: regionalManagerMemoTable ? rawTableGrantedDays : annualBreakdown.grantedDays,
+        grantedDays: regionalManagerMemoTable
+          ? rawTableGrantedDays
+          : officeMemoTable ? officeTableGrantedDays : annualBreakdown.grantedDays,
         daysAlreadyEnjoyed: 0,
         travellingDays: regionalManagerMemoTable ? 0 : annualBreakdown.travellingDays,
       })
@@ -813,6 +837,16 @@ export async function GET(
         }
         adjustedEffectiveEnd = rawTableEnd
         effectiveDays = rawTableGrantedDays
+      } else if (officeMemoTable) {
+        const finalTableEnd = new Date(`${officeTableEnd}T00:00:00`)
+        annualMemoDates = {
+          ...annualMemoDates,
+          endDate: finalTableEnd,
+          resumptionDate: getNextWorkingDay(officeTableEnd),
+          grantedDays: officeTableGrantedDays,
+        }
+        adjustedEffectiveEnd = officeTableEnd
+        effectiveDays = officeTableGrantedDays
       } else {
         const savedAnnualEnd = String(lr.hr_approved_end_date || lr.adjusted_end_date || "")
         if (isValidIsoDate(savedAnnualEnd)) {
@@ -1084,18 +1118,21 @@ export async function GET(
       const grossEntitlement = isAnnualMemo ? baseEntitlement + outstandingDays : baseEntitlement
       const entitlementLabel = regionalManagerMemoTable
         ? `${rawTableEntitledDays} day${rawTableEntitledDays === 1 ? "" : "s"}`
-        : isAnnualMemo
-          ? [
-              `${baseEntitlement} day${baseEntitlement !== 1 ? "s" : ""}`,
-              outstandingDays > 0 ? `${outstandingDays} outstanding day${outstandingDays !== 1 ? "s" : ""}` : "",
-              travelDays > 0 ? `${travelDays} travelling day${travelDays !== 1 ? "s" : ""}` : "",
-            ].filter(Boolean).join(" plus ")
-          : String(grossEntitlement)
+        : officeMemoTable
+          ? String(officeMemoTable.entitled_label || "")
+          : isAnnualMemo
+            ? [
+                `${baseEntitlement} day${baseEntitlement !== 1 ? "s" : ""}`,
+                outstandingDays > 0 ? `${outstandingDays} outstanding day${outstandingDays !== 1 ? "s" : ""}` : "",
+                travelDays > 0 ? `${travelDays} travelling day${travelDays !== 1 ? "s" : ""}` : "",
+              ].filter(Boolean).join(" plus ")
+            : String(grossEntitlement)
 
-      // Use the manager-saved figure when present; otherwise reuse the official entitlement breakdown.
       const totalGranted = regionalManagerMemoTable
         ? rawTableGrantedDays
-        : Math.max(0, Number(lr.adjusted_days || annualBreakdown?.grantedDays || effectiveDays))
+        : officeMemoTable
+          ? officeTableGrantedDays
+          : Math.max(0, Number(lr.adjusted_days || annualBreakdown?.grantedDays || effectiveDays))
 
       const remarksParts: string[] = []
       // Remarks confirm the dedicated-field calculation. Free-text reasons
@@ -1108,7 +1145,9 @@ export async function GET(
       // adjustment reason because it already contains these same clauses.
       const remarksSummary = regionalManagerMemoTable
         ? String(regionalManagerMemoTable.remarks || "").trim() || "No day adjustment applied"
-        : Array.from(new Set(remarksParts)).join("; ") || "No day adjustment applied"
+        : officeMemoTable
+          ? String(officeMemoTable.remarks ?? "")
+          : Array.from(new Set(remarksParts)).join("; ") || "No day adjustment applied"
 
       autoTable(doc, {
         startY: y,

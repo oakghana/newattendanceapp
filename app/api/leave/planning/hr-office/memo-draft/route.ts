@@ -43,6 +43,13 @@ export async function POST(request: NextRequest) {
     if (!body || typeof body !== "object" || Array.isArray(body)) {
       return NextResponse.json({ error: "A valid memo draft payload is required." }, { status: 400 })
     }
+    const hasMemoTable = Object.prototype.hasOwnProperty.call(body, "memo_draft_table")
+    const memoTableInput = body.memo_draft_table && typeof body.memo_draft_table === "object" && !Array.isArray(body.memo_draft_table)
+      ? body.memo_draft_table as Record<string, unknown>
+      : null
+    if (hasMemoTable && !memoTableInput) {
+      return NextResponse.json({ error: "Memo table fields must be submitted as an object." }, { status: 400 })
+    }
     const requestId = String(body.leave_plan_request_id || "").trim()
     if (!/^[0-9a-f-]{36}$/i.test(requestId)) {
       return NextResponse.json({ error: "A valid leave request ID is required." }, { status: 400 })
@@ -66,18 +73,27 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "This memo has already moved beyond HR Leave Office draft review." }, { status: 409 })
     }
 
-    const startDate = String(body.adjusted_start_date || leaveRequest.adjusted_start_date || leaveRequest.preferred_start_date || "").trim()
-    const endDate = String(body.adjusted_end_date || leaveRequest.adjusted_end_date || leaveRequest.preferred_end_date || "").trim()
+    const startDate = String(memoTableInput?.start_date || body.adjusted_start_date || leaveRequest.adjusted_start_date || leaveRequest.preferred_start_date || "").trim()
+    const endDate = String(memoTableInput?.end_date || body.adjusted_end_date || leaveRequest.adjusted_end_date || leaveRequest.preferred_end_date || "").trim()
     if (!isIsoDate(startDate) || !isIsoDate(endDate) || endDate < startDate) {
       return NextResponse.json({ error: "Adjusted leave dates must be valid and the end date cannot precede the start date." }, { status: 400 })
     }
 
-    const adjustedDays = asNonNegativeInteger(body.adjusted_days, Number(leaveRequest.adjusted_days ?? leaveRequest.requested_days ?? 0))
+    const tableEntitledLabel = String(memoTableInput?.entitled_label || "").trim()
+    const tableRemarks = String(memoTableInput?.remarks || "").trim()
+    if (memoTableInput && (!tableEntitledLabel || tableEntitledLabel.length > 160 || tableRemarks.length > 1000)) {
+      return NextResponse.json({ error: "Memo table entitlement label and remarks must be within the allowed lengths." }, { status: 400 })
+    }
+    const adjustedDays = asNonNegativeInteger(memoTableInput?.granted_days ?? body.adjusted_days, Number(leaveRequest.adjusted_days ?? leaveRequest.requested_days ?? 0))
     const outstandingDays = asNonNegativeInteger(body.outstanding_leave_days_added, Number(leaveRequest.outstanding_leave_days_added || 0))
     const holidayDays = asNonNegativeInteger(body.holiday_days_deducted, Number(leaveRequest.holiday_days_deducted || 0))
     const travellingDays = asNonNegativeInteger(body.travelling_days_added, Number(leaveRequest.travelling_days_added || 0))
     const priorDays = asNonNegativeInteger(body.prior_leave_days_deducted, Number(leaveRequest.prior_leave_days_deducted || 0))
-    if ([adjustedDays, outstandingDays, holidayDays, travellingDays, priorDays].some((value) => value === null) || adjustedDays === 0) {
+    if (
+      [adjustedDays, outstandingDays, holidayDays, travellingDays, priorDays].some((value) => value === null)
+      || adjustedDays === 0
+      || (memoTableInput && (adjustedDays > 365 || adjustedDays < 1))
+    ) {
       return NextResponse.json({ error: "Memo day counts must be whole numbers within the supported range." }, { status: 400 })
     }
 
@@ -120,12 +136,28 @@ export async function POST(request: NextRequest) {
       ? leaveRequest.adjustment_breakdown as Record<string, unknown>
       : {}
     const savedAt = new Date().toISOString()
+    const officeMemoTable = memoTableInput
+      ? {
+          entitled_label: tableEntitledLabel,
+          granted_days: adjustedDays,
+          start_date: startDate,
+          end_date: endDate,
+          remarks: tableRemarks,
+          source_start_date: startDate,
+          source_end_date: endDate,
+          source_granted_days: adjustedDays,
+          updated_by: user.id,
+          updated_role: role,
+          updated_at: savedAt,
+        }
+      : currentBreakdown.office_memo_table || null
     const nextBreakdown = {
       ...currentBreakdown,
       outstanding_days: outstandingDays,
       public_holiday_days: holidayDays,
       prior_leave_days: priorDays,
       travelling_days: travellingDays,
+      ...(officeMemoTable ? { office_memo_table: officeMemoTable } : {}),
       ...(memoThrough ? { memo_through: { ...memoThrough, updated_by: user.id, updated_role: role, updated_at: savedAt } } : {}),
     }
     const adjustmentReason = Object.prototype.hasOwnProperty.call(body, "adjustment_reason")
@@ -197,6 +229,7 @@ export async function POST(request: NextRequest) {
       memoBody: updatedRequest.memo_draft_body,
       memoCc: updatedRequest.memo_draft_cc,
       memoThrough: (updatedRequest.adjustment_breakdown as any)?.memo_through || null,
+      memoTable: (updatedRequest.adjustment_breakdown as any)?.office_memo_table || null,
     })
   } catch (error) {
     console.error("[hr-office-memo-draft] save error:", error)

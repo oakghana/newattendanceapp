@@ -196,6 +196,18 @@ type LeaveMemoCcSettingsResponse = {
   updatedByName?: string | null
 }
 
+type OfficeMemoTableDraft = {
+  entitled_label: string
+  granted_days: number
+  start_date: string
+  end_date: string
+  remarks: string
+  source_start_date?: string
+  source_end_date?: string
+  source_granted_days?: number
+  updated_at?: string
+}
+
 async function fetchLeaveMemoCcSettings(url: string): Promise<LeaveMemoCcSettingsResponse> {
   const response = await fetch(url, { cache: "no-store" })
   const result = await response.json().catch(() => ({}))
@@ -213,6 +225,12 @@ function buildLeaveMemoCc(value?: string | null, permanentCc: readonly string[] 
 
 function isInterimWorkflowMemo(subject?: string | null, body?: string | null) {
   return isInterimLeaveMemoContent(subject, body)
+}
+
+function isValidIsoDateValue(value: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const date = new Date(`${value}T00:00:00.000Z`)
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value
 }
 
 function isHrExecutiveCorrectionReturn(request: any) {
@@ -260,13 +278,36 @@ function fmtName(user?: any) {
 }
 
 function getMainHodMemoThrough(request: any): MemoThroughFields {
-  const department = String(request?.user?.departments?.name || request?.department_name || "").trim()
+  const staffDepartment = String(request?.user?.departments?.name || request?.department_name || "").trim()
+  const mainHodDepartment = String(request?.primary_hod?.departments?.name || "").trim()
+  const mainHodLocation = String(request?.primary_hod?.geofence_locations?.name || "").trim()
   const mainHodPosition = String(request?.primary_hod?.position || "").trim()
   return {
-    title: mainHodPosition || (department ? `${department} HEAD` : DEFAULT_MEMO_THROUGH.title),
+    title: mainHodPosition || (mainHodDepartment ? `${mainHodDepartment} HEAD` : staffDepartment ? `${staffDepartment} HEAD` : DEFAULT_MEMO_THROUGH.title),
     organization: DEFAULT_MEMO_THROUGH.organization,
-    office: department || DEFAULT_MEMO_THROUGH.office,
+    office: mainHodLocation || mainHodDepartment || staffDepartment || DEFAULT_MEMO_THROUGH.office,
   }
+}
+
+function isOfficeMemoTableCurrent(request: any, table: any, startDate: string, endDate: string, adjustments: { holiday: number; prior: number; outstanding: number; travel: number }) {
+  if (!table) return false
+  const breakdown = request?.adjustment_breakdown || {}
+  const tableStart = String(table.start_date || "").slice(0, 10)
+  const tableEnd = String(table.end_date || "").slice(0, 10)
+  const tableGrantedDays = Number(table.granted_days)
+  const sourceStart = String(table.source_start_date || tableStart).slice(0, 10)
+  const sourceEnd = String(table.source_end_date || tableEnd).slice(0, 10)
+  const sourceGrantedDays = Number(table.source_granted_days ?? tableGrantedDays)
+  const savedGrantedDays = Number(request?.hr_approved_days ?? request?.adjusted_days ?? request?.requested_days ?? 0)
+  const adjustmentsMatch = adjustments.holiday === Number(request?.holiday_days_deducted ?? breakdown.public_holiday_days ?? 0)
+    && adjustments.prior === Number(request?.prior_leave_days_deducted ?? breakdown.prior_leave_days ?? 0)
+    && adjustments.outstanding === Number(request?.outstanding_leave_days_added ?? breakdown.outstanding_days ?? 0)
+    && adjustments.travel === Number(request?.travelling_days_added ?? breakdown.travelling_days ?? 0)
+  return tableStart === startDate && tableEnd === endDate
+    && sourceStart === startDate && sourceEnd === endDate
+    && Number.isInteger(tableGrantedDays) && tableGrantedDays >= 1 && tableGrantedDays <= 365
+    && sourceGrantedDays === tableGrantedDays && savedGrantedDays === tableGrantedDays
+    && adjustmentsMatch
 }
 
 function resolveOfficeMemoThrough(request: any, value?: unknown): MemoThroughFields {
@@ -1568,6 +1609,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
   const [officeMemoSubject, setOfficeMemoSubject] = useState<Record<string, string>>({})
   const [officeMemoBody, setOfficeMemoBody] = useState<Record<string, string>>({})
   const [officeMemoThrough, setOfficeMemoThrough] = useState<Record<string, MemoThroughFields>>({})
+  const [officeMemoTableDrafts, setOfficeMemoTableDrafts] = useState<Record<string, OfficeMemoTableDraft>>({})
   const officeMemoDateSnapshots = useRef<Record<string, { start: string; end: string; days: number }>>({})
   const [officeMemoCc, setOfficeMemoCc] = useState<Record<string, string>>({})
   const [officeTemplateKey, setOfficeTemplateKey] = useState<Record<string, string>>({})
@@ -2766,7 +2808,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
   const hrOfficeFilteredQueue: any[] = useMemo(() => {
     let rows = hrOfficeTab === "returned"
       ? [...hrOfficeReturnedQueue]
-      : hrOfficeQueue.filter((request: any) => !isHrExecutiveCorrectionReturn(request))
+      : [...hrOfficeQueue]
 
     if (hrOfficeStatusFilter !== "all") {
       rows = rows.filter((r: any) => String(r?.status || "") === hrOfficeStatusFilter)
@@ -2779,23 +2821,25 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
         const employeeId = String(r?.user?.employee_id || "").toLowerCase()
         const leaveType = leaveTypeLabelShort(String(r?.leave_type_key || "")).toLowerCase()
         const status = getStatusLabel(String(r?.status || "")).toLowerCase()
+        const rejectionNote = String(r?.hr_approval_note || "").toLowerCase()
         return (
           fullName.includes(search) ||
           employeeId.includes(search) ||
           leaveType.includes(search) ||
-          status.includes(search)
+          status.includes(search) ||
+          rejectionNote.includes(search)
         )
       })
     }
 
-  if (hrOfficeLocationFilter !== "all") {
+  if (hrOfficeTab !== "returned" && hrOfficeLocationFilter !== "all") {
   rows = rows.filter((r: any) => {
   const loc = String(r?.user?.geofence_locations?.name || r?.user?.location_name || r?.location_name || "")
   return loc === hrOfficeLocationFilter
   })
   }
 
-  if (hrOfficeRankFilter !== "all") {
+  if (hrOfficeTab !== "returned" && hrOfficeRankFilter !== "all") {
   rows = rows.filter((r: any) => String(r?.user?.rank || r?.rank || "") === hrOfficeRankFilter)
   }
 
@@ -2807,7 +2851,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
     })
   }
 
-  if (hrOfficeDeptFilter !== "all") {
+  if (hrOfficeTab !== "returned" && hrOfficeDeptFilter !== "all") {
       rows = rows.filter((r: any) => {
         const dept = String(r?.user?.departments?.name || r?.user?.department_name || r?.department_name || "")
         return dept === hrOfficeDeptFilter
@@ -2847,7 +2891,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       if (hrOfficeLocationFilter !== "all" && loc !== hrOfficeLocationFilter) return false
       if (hrOfficeRankFilter !== "all" && rank !== hrOfficeRankFilter) return false
       if (hrOfficeDeptFilter !== "all" && dept !== hrOfficeDeptFilter) return false
-      if (hrOfficeAnnualMonthFilter !== "all") {
+  if (hrOfficeTab !== "returned" && hrOfficeAnnualMonthFilter !== "all") {
         const leaveType = String(r?.leave_type_key || r?.leave_type || "").toLowerCase()
         const startDate = String(r?.adjusted_start_date || r?.preferred_start_date || r?.start_date || "")
         if (!leaveType.includes("annual") || startDate.slice(5, 7) !== hrOfficeAnnualMonthFilter) return false
@@ -3789,13 +3833,23 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
     }
   }
 
-  const saveHrOfficeMemoDraft = async (requestId: string, draftOverride?: { subject: string; body: string }): Promise<boolean> => {
+  const saveHrOfficeMemoDraft = async (requestId: string, draftOverride?: { subject: string; body: string; table?: OfficeMemoTableDraft }): Promise<boolean> => {
     const request = hrOfficeQueue.find((row: any) => String(row.id) === String(requestId))
     if (!request) return false
 
     const leaveType = String(request.leave_type_key || "").toLowerCase()
     const isAnnualLeave = leaveType === "annual" || leaveType === "annual_leave"
-    const startDate = String(officeAdjStart[requestId] || request.adjusted_start_date || request.preferred_start_date || "")
+    const tableOverride = isAnnualLeave ? draftOverride?.table : undefined
+    if (tableOverride && (
+      !tableOverride.entitled_label.trim() || tableOverride.entitled_label.length > 160
+      || !Number.isInteger(tableOverride.granted_days) || tableOverride.granted_days < 1 || tableOverride.granted_days > 365
+      || !isValidIsoDateValue(tableOverride.start_date) || !isValidIsoDateValue(tableOverride.end_date)
+      || tableOverride.end_date < tableOverride.start_date || tableOverride.remarks.length > 1000
+    )) {
+      toast({ title: "Memo table fields are invalid", description: "Check the entitlement label, granted days, date range, and remarks before saving.", variant: "destructive" })
+      return false
+    }
+    const startDate = String(tableOverride?.start_date || officeAdjStart[requestId] || request.adjusted_start_date || request.preferred_start_date || "")
     const holidayDays = Math.max(0, Number(officeHolidayDays[requestId] || 0))
     const priorDays = Math.max(0, Number(officePriorDays[requestId] || 0))
     const outstandingDays = Math.max(0, Number(officeOutstandingDays[requestId] || 0))
@@ -3810,7 +3864,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
     const annualCalculation = isAnnualLeave
       ? computeAnnualAdjustedEndDate(startDate, entitlementDays, priorDays + holidayDays, outstandingDays, travellingDays)
       : null
-    const endOverride = String(officeAdjEnd[requestId] || "")
+    const endOverride = String(tableOverride?.end_date || officeAdjEnd[requestId] || "")
     const endDate = isAnnualLeave
       ? endOverride || annualCalculation?.endDateIso || request.adjusted_end_date || request.preferred_end_date || ""
       : endOverride || request.adjusted_end_date || request.preferred_end_date || ""
@@ -3820,11 +3874,12 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
     }
 
     const holidayDates = holidays.map((holiday) => holiday.holiday_date)
-    const finalDays = isAnnualLeave
+    const calculatedDays = isAnnualLeave
       ? endOverride
         ? calculateWorkingDays(startDate, endDate, holidayDates).workingDays
         : Number(annualCalculation?.grantedDays || 0)
       : Math.max(0, calculateWorkingDays(startDate, endDate, holidayDates).workingDays - holidayDays - priorDays + travellingDays)
+    const finalDays = tableOverride?.granted_days ?? calculatedDays
     const previousDates = officeMemoDateSnapshots.current[requestId] || {
       start: String(request.adjusted_start_date || request.preferred_start_date || ""),
       end: String(request.adjusted_end_date || request.preferred_end_date || ""),
@@ -3870,6 +3925,17 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       return false
     }
 
+    const savedTableCandidate = officeMemoTableDrafts[requestId] || request.adjustment_breakdown?.office_memo_table
+    const savedTableIsCurrent = Boolean(savedTableCandidate)
+      && String(savedTableCandidate?.source_start_date || savedTableCandidate?.start_date || "").slice(0, 10) === startDate
+      && String(savedTableCandidate?.source_end_date || savedTableCandidate?.end_date || "").slice(0, 10) === endDate
+      && Number(savedTableCandidate?.source_granted_days ?? savedTableCandidate?.granted_days) === finalDays
+    const memoTablePayload: OfficeMemoTableDraft | undefined = tableOverride
+      ? { ...tableOverride, start_date: startDate, end_date: endDate, granted_days: finalDays }
+      : savedTableIsCurrent
+        ? { ...savedTableCandidate, start_date: startDate, end_date: endDate, granted_days: finalDays } as OfficeMemoTableDraft
+        : undefined
+
     setOfficeMemoSaving(requestId)
     try {
       const response = await fetch("/api/leave/planning/hr-office/memo-draft", {
@@ -3889,30 +3955,44 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
           memo_draft_body: memoBody,
           memo_draft_cc: getAdditionalLeaveMemoCc(officeMemoCc[requestId], permanentCcRecipients),
           memo_through: memoThrough,
+          memo_draft_table: tableMatchesForwardDates ? {
+            entitled_label: String(currentOfficeMemoTable?.entitled_label || "").trim(),
+            granted_days: finalDays,
+            start_date: String(adjStart || "").slice(0, 10),
+            end_date: String(adjEnd || "").slice(0, 10),
+            remarks: String(currentOfficeMemoTable?.remarks || "").trim(),
+          } : undefined,
+          forwarded_to_hr_approver_id: forwardToHrExecutiveId || null,
         }),
       })
-      const result = await response.json().catch(() => ({}))
-      if (!response.ok) throw new Error(result.error || "Could not save memo draft.")
-      setOfficeMemoSubject((current) => ({ ...current, [requestId]: String(result.memoSubject || memoSubject) }))
-      setOfficeMemoBody((current) => ({ ...current, [requestId]: String(result.memoBody || memoBody) }))
-      setOfficeMemoCc((current) => ({ ...current, [requestId]: getAdditionalLeaveMemoCc(result.memoCc || officeMemoCc[requestId], permanentCcRecipients) }))
-      setOfficeMemoThrough((current) => ({ ...current, [requestId]: normalizeMemoThrough(result.memoThrough || memoThrough) }))
-      officeMemoDateSnapshots.current[requestId] = currentDates
-      toast({ title: "Memo draft saved", description: "The draft and adjusted leave values are saved without forwarding to HR Executive." })
+      const json = await res.json()
+      if (!res.ok) {
+        // Special handling for missing memo_reference column — show SQL instructions
+        if (res.status === 503 && json.sql) {
+          toast({
+            title: "Database Setup Required",
+            description: `A new column needs to be added. Please run this SQL in Supabase SQL Editor, then retry:\n${json.sql}`,
+            variant: "destructive",
+          })
+          return
+        }
+        throw new Error(json.error || "HR office review failed")
+      }
+      toast({ title: "Request forwarded to HR Approvers", description: `Adjusted to ${json.adjusted_days} day(s)` })
+      setOfficeExpanded(null)
       await loadData()
-      return true
-    } catch (error) {
-      toast({ title: "Could not save memo draft", description: error instanceof Error ? error.message : "Please try again.", variant: "destructive" })
-      return false
+    } catch (e) {
+      toast({ title: "Error", description: e instanceof Error ? e.message : "Review failed", variant: "destructive" })
     } finally {
-      setOfficeMemoSaving(null)
+      setOfficeSubmitting(null)
     }
   }
 
   const submitHrOfficeReview = async (requestId: string, forwardToHrExecutiveId?: string) => {
-    const adjStart = officeAdjStart[requestId]
-    const rsn = officeReason[requestId]
     const request = hrOfficeQueue.find(r => r.id === requestId)
+    const currentOfficeMemoTable = officeMemoTableDrafts[requestId] || request?.adjustment_breakdown?.office_memo_table
+    const adjStart = officeAdjStart[requestId] || request?.adjusted_start_date || request?.preferred_start_date || ""
+    const rsn = officeReason[requestId]
   const leaveType = String(request?.leave_type_key || "").toLowerCase()
   const isAnnualLeave = leaveType === "annual" || leaveType === "annual_leave"
   const outstandingDays = isAnnualLeave ? Math.max(0, Number(officeOutstandingDays[requestId] || 0)) : 0
@@ -3928,8 +4008,16 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
     // HR Leave Office / Regional HR Office may type an end date directly to override the
     // auto-calculated one — e.g. an approved exception that legitimately exceeds entitlement.
     // The auto-calculated value is only the default; a manual edit always wins.
-    const annualEndOverride = isAnnualLeave ? (officeAdjEnd[requestId] || "") : ""
+    const annualEndOverride = isAnnualLeave
+      ? officeAdjEnd[requestId] || (currentOfficeMemoTable && String(currentOfficeMemoTable.start_date || "").slice(0, 10) === String(adjStart).slice(0, 10) ? String(currentOfficeMemoTable.end_date || "") : "")
+      : ""
     const adjEnd = isAnnualLeave ? (annualEndOverride || annualCalc?.endDateIso || "") : officeAdjEnd[requestId]
+    const tableGrantedDays = Number(currentOfficeMemoTable?.granted_days)
+    const tableMatchesForwardDates = isAnnualLeave
+      && Boolean(currentOfficeMemoTable)
+      && String(currentOfficeMemoTable?.start_date || "").slice(0, 10) === String(adjStart || "").slice(0, 10)
+      && String(currentOfficeMemoTable?.end_date || "").slice(0, 10) === String(adjEnd || "").slice(0, 10)
+      && Number.isInteger(tableGrantedDays) && tableGrantedDays >= 1 && tableGrantedDays <= 365
     const annualAdjustmentRemark = isAnnualLeave && outstandingDays > 0
       ? `${String(rsn || "Annual leave adjustment").trim()} ${outstandingDays} outstanding day(s) added to entitlement.`
       : String(rsn || "").trim()
@@ -4022,9 +4110,11 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       : (adjStart && adjEnd ? calculateWorkingDays(adjStart, adjEnd, holidayDatesForCalc).workingDays : 0)
     // Annual leave: use the shared breakdown directly so this always matches adjEnd above
     // (public holidays and prior leave enjoyed are deductions, travel/outstanding are additions).
-    const finalDays = isAnnualLeave
-      ? (annualCalc?.grantedDays ?? 0)
-      : Math.max(0, baseDays - holidayDeducted - priorDeducted + travelAdded)
+    const finalDays = tableMatchesForwardDates
+      ? tableGrantedDays
+      : isAnnualLeave
+        ? (annualCalc?.grantedDays ?? 0)
+        : Math.max(0, baseDays - holidayDeducted - priorDeducted + travelAdded)
 
     // Get selected HR executive name for confirmation
     const selectedExec = hrExecutives.find(e => e.id === forwardToHrExecutiveId)
@@ -4102,6 +4192,13 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
           memo_draft_body: memoDraftBodyForSave || null,
           memo_draft_cc: getAdditionalLeaveMemoCc(officeMemoCc[requestId], permanentCcRecipients),
           memo_through: memoThrough,
+          memo_draft_table: tableMatchesForwardDates ? {
+            entitled_label: String(currentOfficeMemoTable?.entitled_label || "").trim(),
+            granted_days: finalDays,
+            start_date: String(adjStart || "").slice(0, 10),
+            end_date: String(adjEnd || "").slice(0, 10),
+            remarks: String(currentOfficeMemoTable?.remarks || "").trim(),
+          } : undefined,
           forwarded_to_hr_approver_id: forwardToHrExecutiveId || null,
         }),
       })
@@ -5430,6 +5527,10 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
               if (value === "returned") {
                 setHrOfficeSearch("")
                 setHrOfficeStatusFilter("all")
+                setHrOfficeAnnualMonthFilter("all")
+                setHrOfficeLocationFilter("all")
+                setHrOfficeRankFilter("all")
+                setHrOfficeDeptFilter("all")
               }
             }} className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
@@ -6144,23 +6245,32 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                                     : (adjStart && adjEnd
                                         ? calculateWorkingDays(adjStart, adjEnd, holidayDatesForRender).workingDays
                                         : Number(req.requested_days || 0))
-                                  // Public holidays and prior leave are deductions; travelling days are additions.
-                                  // Annual leave uses the shared breakdown directly so this always matches adjEnd
-                                  // above — unless the office typed an explicit end date override, in which case
-                                  // the granted days follow the actual working days of that manually chosen range.
-                                  const finalDays = isAnnualRow
-                                    ? (annualEndOverride && adjStart && adjEnd
-                                        ? calculateWorkingDays(adjStart, adjEnd, holidayDatesForRender).workingDays
-                                        : (annualCalc?.grantedDays ?? 0))
-                                    : Math.max(0, baseDays - holidayD - priorD + travelD)
-                                    const generatedReason = [
+  // Public holidays and prior leave are deductions; travelling days are additions.
+  // Annual leave uses the shared breakdown directly so this always matches adjEnd
+  // above — unless the office typed an explicit end date exception.
+  const calculatedFinalDays = isAnnualRow
+  ? (annualEndOverride && adjStart && adjEnd
+  ? calculateWorkingDays(adjStart, adjEnd, holidayDatesForRender).workingDays
+  : (annualCalc?.grantedDays ?? 0))
+  : Math.max(0, baseDays - holidayD - priorD + travelD)
+  const savedOfficeMemoTable = officeMemoTableDrafts[req.id] || req.adjustment_breakdown?.office_memo_table
+  const savedOfficeMemoTableIsCurrent = isAnnualRow && isOfficeMemoTableCurrent(req, savedOfficeMemoTable, adjStart, adjEnd, {
+    holiday: holidayD,
+    prior: priorD,
+    outstanding: outstandingD,
+    travel: travelD,
+  })
+  const finalDays = savedOfficeMemoTableIsCurrent ? Number(savedOfficeMemoTable.granted_days) : calculatedFinalDays
+  const generatedReason = [
   outstandingD > 0 ? `${outstandingD} outstanding leave day(s) added` : "",
   holidayD > 0 ? `${holidayD} public holiday day(s) deducted` : "",
                                     priorD > 0 ? `${priorD} day(s) given/already enjoyed deducted` : "",
                                     travelD > 0 ? `${travelD} travelling day(s) added` : "",
                                   ].filter(Boolean).join("; ")
-                      const mainHodName = fmtName(req.primary_hod) !== "—" ? fmtName(req.primary_hod) : String(req.hod_reviewer_name || "").trim()
-                      const mainHodThrough = getMainHodMemoThrough(req)
+  const mainHodName = fmtName(req.primary_hod) !== "—" ? fmtName(req.primary_hod) : String(req.hod_reviewer_name || "").trim()
+  const mainHodPosition = String(req.primary_hod?.position || "").trim()
+  const mainHodOffice = String(req.primary_hod?.geofence_locations?.name || req.primary_hod?.departments?.name || "").trim()
+  const mainHodThrough = getMainHodMemoThrough(req)
                       const previewMemoThrough = resolveOfficeMemoThrough(req, officeMemoThrough[req.id] || req.adjustment_breakdown?.memo_through)
                       const previewMemoRequest = {
                         ...req,
@@ -6173,7 +6283,11 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                         holiday_days_deducted: holidayD,
                         travelling_days_added: travelD,
                         prior_leave_days_deducted: priorD,
-                        adjustment_breakdown: { ...(req.adjustment_breakdown || {}), memo_through: previewMemoThrough },
+                        adjustment_breakdown: {
+    ...(req.adjustment_breakdown || {}),
+    ...(savedOfficeMemoTableIsCurrent ? { office_memo_table: savedOfficeMemoTable } : {}),
+    memo_through: previewMemoThrough,
+  },
                       }
                       const previewDefaultMemo = buildMemoTemplate(previewMemoRequest)
                       const previewMemoSubject = officeMemoSubject[req.id] || previewDefaultMemo.subject
@@ -6603,6 +6717,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
 
                             <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-4 space-y-3">
                               <p className="text-xs font-semibold text-blue-900 uppercase tracking-wide">Memo Details</p>
+                              {!isRegionalHr && <p className="text-xs text-blue-800">Use Preview Final Memo → Edit memo to revise the document and save your changes as a draft.</p>}
 
                               {isRegionalHr && String(req.workflow_route || "").toLowerCase() === "regional" ? (
                                 <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3">
@@ -6629,21 +6744,11 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                                 </div>
                               )}
 
-                              <div className="space-y-1">
-                                <Label className="text-xs font-semibold text-slate-700">Memo subject</Label>
-                                <Input
-                                  value={officeMemoSubject[req.id] || ""}
-                                  onChange={(e) => setOfficeMemoSubject((p) => ({ ...p, [req.id]: e.target.value }))}
-                                  placeholder="Memo subject forwarded to the HR Executive"
-                                  className="h-9 bg-white"
-                                />
-                              </div>
-
                               <section aria-labelledby={`office-memo-through-title-${req.id}`} className="space-y-3 rounded-lg border border-border bg-background p-3">
                                 <div>
                                   <h4 id={`office-memo-through-title-${req.id}`} className="text-xs font-semibold text-slate-800">THRO / Through routing</h4>
                                   <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">Routing is prefilled from the staff member&apos;s main HOD and saved with the memo draft.</p>
-                                  <p className="mt-1 text-[11px] text-slate-600">Main HOD: {mainHodName || "Not assigned"}{req.primary_hod?.position ? ` · ${req.primary_hod.position}` : ""}</p>
+                                  <p className="mt-1 text-[11px] text-slate-600">Main HOD: {mainHodName || "Not assigned"}{mainHodPosition ? ` · ${mainHodPosition}` : ""}{mainHodOffice ? ` · ${mainHodOffice}` : ""}</p>
                                 </div>
                                 <div className="grid gap-3 sm:grid-cols-2">
                                   <div className="space-y-1">
@@ -6809,6 +6914,77 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                   </div>
                 )}
               </TabsContent>
+
+              {!isRegionalHr && (
+                <TabsContent value="returned" className="space-y-4">
+                  <Card className="border border-amber-200 bg-white shadow-sm">
+                    <CardHeader className="pb-3">
+                      <CardTitle className="text-base">Returned by HR Executive</CardTitle>
+                      <p className="text-sm text-muted-foreground">Requests returned for correction are collected here, including legacy rejected records.</p>
+                    </CardHeader>
+                    <CardContent className="space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <Input
+                          aria-label="Search returned leave memos"
+                          value={hrOfficeSearch}
+                          onChange={(event) => setHrOfficeSearch(event.target.value)}
+                          placeholder="Search by staff name, employee ID, leave type, or rejection note"
+                          className="max-w-xl"
+                        />
+                        <p className="text-xs text-muted-foreground">{hrOfficeFilteredQueue.length} returned memo(s)</p>
+                      </div>
+                      {hrOfficeVisibleRows.length === 0 ? (
+                        <div className="rounded-lg border border-dashed border-amber-200 bg-amber-50/40 px-4 py-10 text-center text-sm text-muted-foreground">
+                          No returned memos match your search.
+                        </div>
+                      ) : (
+                        <div className="space-y-3">
+                          {hrOfficeVisibleRows.map((request: any) => (
+                            <div key={request.id} className="flex flex-col gap-3 rounded-lg border border-amber-100 bg-amber-50/40 p-4 sm:flex-row sm:items-start sm:justify-between">
+                              <div className="min-w-0 space-y-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <p className="font-semibold text-foreground">{fmtName(request.user)}</p>
+                                  <Badge variant="outline" className="border-amber-300 bg-white text-amber-800">Returned for corrections</Badge>
+                                </div>
+                                <p className="text-xs text-muted-foreground">
+                                  {String(request.user?.employee_id || "No employee ID")} · {leaveTypeLabelShort(String(request.leave_type_key || ""))} · {fmtDate(request.adjusted_start_date || request.preferred_start_date)} to {fmtDate(request.adjusted_end_date || request.preferred_end_date)}
+                                </p>
+                                {request.hr_approval_note && (
+                                  <p className="pt-1 text-sm text-amber-900">HR Executive note: {String(request.hr_approval_note)}</p>
+                                )}
+                              </div>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                className="shrink-0 border-amber-300 bg-white text-amber-900 hover:bg-amber-100"
+                                onClick={() => {
+                                  setOfficeExpanded(String(request.id))
+                                  setHrOfficeTab("operations")
+                                }}
+                              >
+                                Open for correction
+                              </Button>
+                            </div>
+                          ))}
+                          {hrOfficeFilteredQueue.length > hrOfficePageSize && (
+                            <div className="flex items-center justify-between rounded-lg border border-slate-200 bg-white p-3">
+                              <p className="text-xs text-muted-foreground">
+                                Showing {(hrOfficePage - 1) * hrOfficePageSize + 1} to {Math.min(hrOfficePage * hrOfficePageSize, hrOfficeFilteredQueue.length)} of {hrOfficeFilteredQueue.length}
+                              </p>
+                              <div className="flex items-center gap-2">
+                                <Button size="sm" variant="outline" disabled={hrOfficePage <= 1} onClick={() => setHrOfficePage((page) => Math.max(1, page - 1))}>Previous</Button>
+                                <span className="text-xs font-medium text-foreground">Page {hrOfficePage} / {hrOfficeTotalPages}</span>
+                                <Button size="sm" variant="outline" disabled={hrOfficePage >= hrOfficeTotalPages} onClick={() => setHrOfficePage((page) => Math.min(hrOfficeTotalPages, page + 1))}>Next</Button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </CardContent>
+                  </Card>
+                </TabsContent>
+              )}
 
               {isRegionalHr && (
                 <TabsContent value="forwarded" className="space-y-4">

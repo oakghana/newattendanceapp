@@ -9,6 +9,13 @@ import { validateMemoThrough } from "@/lib/leave-memo-through"
 import { getAdditionalLeaveMemoCc, getPermanentLeaveMemoCc } from "@/lib/leave-memo-cc"
 import { normalizeAnnualLeaveMemoContent } from "@/lib/annual-leave-memo-content"
 
+function isValidIsoDate(value: unknown): value is string {
+  const normalized = String(value || "")
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(normalized)) return false
+  const date = new Date(`${normalized}T00:00:00.000Z`)
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === normalized
+}
+
 export async function PATCH(request: NextRequest) {
   try {
     const supabase = await createClient()
@@ -134,11 +141,19 @@ export async function POST(request: NextRequest) {
       memo_draft_body,
       memo_draft_cc,
       memo_through,
+      memo_draft_table,
       // Support both field names — client sends forwarded_to_hr_approver_id
       hr_approver_id,
       forwarded_to_hr_approver_id,
     } = body
     const hasMemoDraftCc = Object.prototype.hasOwnProperty.call(body, "memo_draft_cc")
+    const hasMemoDraftTable = Object.prototype.hasOwnProperty.call(body, "memo_draft_table")
+    const memoDraftTableInput = memo_draft_table && typeof memo_draft_table === "object" && !Array.isArray(memo_draft_table)
+      ? memo_draft_table as Record<string, unknown>
+      : null
+    if (hasMemoDraftTable && !memoDraftTableInput) {
+      return NextResponse.json({ error: "Memo table fields must be submitted as an object." }, { status: 400 })
+    }
 
     // Resolve the HR executive ID from whichever field was sent
     const resolvedHrApproverId = forwarded_to_hr_approver_id || hr_approver_id || null
@@ -220,6 +235,24 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Adjusted days must be greater than zero." }, { status: 400 })
     }
 
+    if (memoDraftTableInput) {
+      const tableEntitledLabel = String(memoDraftTableInput.entitled_label || "").trim()
+      const tableStart = String(memoDraftTableInput.start_date || "").trim()
+      const tableEnd = String(memoDraftTableInput.end_date || "").trim()
+      const tableGrantedDays = Number(memoDraftTableInput.granted_days)
+      const tableRemarks = String(memoDraftTableInput.remarks || "").trim()
+      if (
+        !tableEntitledLabel || tableEntitledLabel.length > 160 || tableRemarks.length > 1000
+        || !isValidIsoDate(tableStart) || !isValidIsoDate(tableEnd) || tableEnd < tableStart
+        || tableStart !== String(adjusted_start_date).slice(0, 10)
+        || tableEnd !== String(adjusted_end_date).slice(0, 10)
+        || !Number.isInteger(tableGrantedDays) || tableGrantedDays < 1 || tableGrantedDays > 365
+        || tableGrantedDays !== computedAdjustedDays
+      ) {
+        return NextResponse.json({ error: "Memo table fields must match the valid adjusted dates and granted days." }, { status: 400 })
+      }
+    }
+
     const entitlementDays = Number((leaveRequest as any).entitlement_days || 0)
     const trimmedReason = String(adjustment_reason || "").trim()
     // Only enforce reason length on entitlement overage for annual leave
@@ -264,8 +297,24 @@ export async function POST(request: NextRequest) {
     const memoThroughRecord = memoThrough
       ? { ...memoThrough, updated_by: user.id, updated_role: role, updated_at: memoSavedAt }
       : currentBreakdown.memo_through || null
+    const officeMemoTable = memoDraftTableInput
+      ? {
+          entitled_label: String(memoDraftTableInput.entitled_label || "").trim(),
+          granted_days: computedAdjustedDays,
+          start_date: String(adjusted_start_date).slice(0, 10),
+          end_date: String(adjusted_end_date).slice(0, 10),
+          remarks: String(memoDraftTableInput.remarks || "").trim(),
+          source_start_date: String(adjusted_start_date).slice(0, 10),
+          source_end_date: String(adjusted_end_date).slice(0, 10),
+          source_granted_days: computedAdjustedDays,
+          updated_by: user.id,
+          updated_role: role,
+          updated_at: memoSavedAt,
+        }
+      : currentBreakdown.office_memo_table || null
     const nextBreakdown = {
       ...currentBreakdown,
+      ...(officeMemoTable ? { office_memo_table: officeMemoTable } : {}),
       ...(memoThroughRecord ? { memo_through: memoThroughRecord } : {}),
     }
 
