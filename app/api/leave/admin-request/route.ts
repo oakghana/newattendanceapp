@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { createAdminClient, createClient } from "@/lib/supabase/server"
 import { normalizeAppRole } from "@/lib/role-capabilities"
-import { calculateAnnualLeaveMemoBreakdown, extractAlreadyEnjoyedDays, getNextWorkingDay } from "@/lib/annual-leave-calculator"
+import { calculateAnnualLeaveMemoBreakdown, countPublicHolidayDaysInRange, extractAlreadyEnjoyedDays, getNextWorkingDay } from "@/lib/annual-leave-calculator"
 import { resolveEntitlementFromProfile } from "@/lib/annual-leave-entitlement"
 import { normalizeAnnualLeaveMemoContent, stripAnnualLeavePeriodSentence, syncAnnualLeaveMemoDates } from "@/lib/annual-leave-memo-content"
 import { formatDateDDMMYYYY } from "@/lib/date-utils"
@@ -201,6 +201,12 @@ export async function PATCH(request: NextRequest) {
     if (!isValidDate(startDate) || !isValidDate(endDate) || startDate > endDate) {
       return NextResponse.json({ error: "A valid start date and end date are required." }, { status: 400 })
     }
+    let holidayDates: string[] = []
+    if (isAnnual) {
+      const { data: holidayRows } = await context.admin.from("ghana_public_holidays").select("holiday_date")
+      holidayDates = (holidayRows || []).map((row: any) => String(row.holiday_date).slice(0, 10))
+    }
+    const publicHolidayDaysAdded = isAnnual ? countPublicHolidayDaysInRange(startDate, endDate, holidayDates) : 0
 
     const currentBreakdown = isRecord(existing.adjustment_breakdown) ? existing.adjustment_breakdown : {}
     const previousOfficeTable = isRecord(currentBreakdown.office_memo_table)
@@ -213,11 +219,10 @@ export async function PATCH(request: NextRequest) {
     const previousStart = String(existing.adjusted_start_date || existing.preferred_start_date || "")
     const previousEnd = String(existing.adjusted_end_date || existing.preferred_end_date || "")
     const datesChanged = startDate !== previousStart || endDate !== previousEnd
-    const holidayDays = Math.max(0, Number(existing.holiday_days_deducted ?? currentBreakdown.public_holiday_days ?? 0))
     const priorDays = Math.max(0, Number(existing.prior_leave_days_deducted ?? currentBreakdown.prior_leave_days ?? 0))
-    const enjoyedDays = existing.holiday_days_deducted != null || existing.prior_leave_days_deducted != null
-      || currentBreakdown.public_holiday_days != null || currentBreakdown.prior_leave_days != null
-      ? holidayDays + priorDays
+    const hasStoredPriorDays = existing.prior_leave_days_deducted != null || currentBreakdown.prior_leave_days != null
+    const enjoyedDays = hasStoredPriorDays
+      ? priorDays
       : Math.max(0, Number(extractAlreadyEnjoyedDays(existing.adjustment_reason || existing.memo_draft_body) || 0))
     const outstandingDays = Math.max(0, Number(existing.outstanding_leave_days_added ?? currentBreakdown.outstanding_days ?? 0))
     const travellingDays = Math.max(0, Number(existing.travelling_days_added ?? currentBreakdown.travelling_days ?? 2))
@@ -290,7 +295,7 @@ export async function PATCH(request: NextRequest) {
       memoBody = stripAnnualLeavePeriodSentence(syncAnnualLeaveMemoDates(memoBody, {
         leave_start_date: formatDateDDMMYYYY(startDate),
         leave_end_date: formatDateDDMMYYYY(endDate),
-        return_to_work_date: formatDateDDMMYYYY(getNextWorkingDay(endDate).toISOString().slice(0, 10)),
+        return_to_work_date: formatDateDDMMYYYY(getNextWorkingDay(endDate, holidayDates).toISOString().slice(0, 10)),
         approved_days: grantedDays,
       }))
     }
@@ -303,7 +308,7 @@ export async function PATCH(request: NextRequest) {
         travellingDays > 0 ? `${travellingDays} travelling days` : "",
       ].filter(Boolean).join(" plus ")
       const calculatedRemarks = [
-        holidayDays > 0 ? `${holidayDays} public holiday day(s) deducted` : "",
+        publicHolidayDaysAdded > 0 ? `${publicHolidayDaysAdded} public holiday day(s) added to the leave period` : "",
         priorDays > 0 ? `${priorDays} day(s) given/already enjoyed deducted` : "",
         travellingDays > 0 ? `${travellingDays} travelling day(s) added` : "",
         outstandingDays > 0 ? `${outstandingDays} outstanding day(s) added to entitlement` : "",
@@ -327,6 +332,10 @@ export async function PATCH(request: NextRequest) {
 
     const editedAt = new Date().toISOString()
     const nextBreakdown: Record<string, unknown> = { ...currentBreakdown }
+    if (isAnnual) {
+      nextBreakdown.public_holiday_days = 0
+      nextBreakdown.public_holiday_days_added = publicHolidayDaysAdded
+    }
     if (officeMemoTable) nextBreakdown.office_memo_table = officeMemoTable
     const previousMemoThrough = isRecord(currentBreakdown.memo_through) ? currentBreakdown.memo_through : null
     const throughChanged = Boolean(memoThroughInput) && (
@@ -350,6 +359,7 @@ export async function PATCH(request: NextRequest) {
       adjusted_end_date: endDate,
       auto_calculated_end_date: endDate,
       adjusted_days: grantedDays,
+      ...(isAnnual ? { holiday_days_deducted: 0 } : {}),
       ...(!approved ? { requested_days: dateSpanDays, original_requested_days: existing.original_requested_days ?? existing.requested_days ?? dateSpanDays } : {}),
       ...(officeMemoTable || throughChanged ? { adjustment_breakdown: nextBreakdown } : {}),
       ...(hasMemoContent || approved ? {

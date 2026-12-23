@@ -5,7 +5,7 @@ import { createAdminClient, createClient } from "@/lib/supabase/server"
 import { isHrLeaveOfficeRole, isHrApproverRole, HR_OFFICE_PENDING_STATUSES, resolveAnnualLeaveAdviceYear } from "@/lib/leave-planning"
 import { canNonRegionalPipelineAct, canSelfLeavePipelineAct } from "@/lib/hr-workflow"
 import { isAnnualLeaveType } from "@/lib/annual-leave-processing"
-import { calculateAnnualLeaveMemoBreakdown, extractAlreadyEnjoyedDays } from "@/lib/annual-leave-calculator"
+import { calculateAnnualLeaveMemoBreakdown, countPublicHolidayDaysInRange, extractAlreadyEnjoyedDays } from "@/lib/annual-leave-calculator"
 import { resolveEntitlementFromProfile } from "@/lib/annual-leave-entitlement"
 import { validateMemoThrough } from "@/lib/leave-memo-through"
 import { getAdditionalLeaveMemoCc, getPermanentLeaveMemoCc } from "@/lib/leave-memo-cc"
@@ -202,6 +202,7 @@ export async function POST(request: NextRequest) {
     // Reason for adjustment is mandatory for annual leave, optional for all other leave types
     const leaveTypeKey = String((leaveRequest as any).leave_type_key || "").toLowerCase()
     const requestIsAnnual = isAnnualLeaveType(leaveTypeKey)
+    const persistedHolidayDays = requestIsAnnual ? 0 : Math.max(0, Number(holiday_days_deducted ?? (leaveRequest as any).holiday_days_deducted ?? 0))
     const existingAdjustmentBreakdown = (leaveRequest as any).adjustment_breakdown && typeof (leaveRequest as any).adjustment_breakdown === "object" && !Array.isArray((leaveRequest as any).adjustment_breakdown)
       ? (leaveRequest as any).adjustment_breakdown as Record<string, unknown>
       : {}
@@ -215,13 +216,11 @@ export async function POST(request: NextRequest) {
       if (annualStaffProfileError || !annualStaffProfile) {
         return NextResponse.json({ error: "Staff entitlement profile could not be verified." }, { status: 404 })
       }
-      const publicHolidayDays = Math.max(0, Number(holiday_days_deducted ?? (leaveRequest as any).holiday_days_deducted ?? existingAdjustmentBreakdown.public_holiday_days ?? 0))
       const priorLeaveDays = Math.max(0, Number(prior_leave_days_deducted ?? (leaveRequest as any).prior_leave_days_deducted ?? existingAdjustmentBreakdown.prior_leave_days ?? 0))
-      const hasStoredDeductions = holiday_days_deducted != null || prior_leave_days_deducted != null
-        || (leaveRequest as any).holiday_days_deducted != null || (leaveRequest as any).prior_leave_days_deducted != null
-        || existingAdjustmentBreakdown.public_holiday_days != null || existingAdjustmentBreakdown.prior_leave_days != null
-      const daysAlreadyEnjoyed = hasStoredDeductions
-        ? publicHolidayDays + priorLeaveDays
+      const hasStoredPriorLeaveDays = prior_leave_days_deducted != null
+        || (leaveRequest as any).prior_leave_days_deducted != null || existingAdjustmentBreakdown.prior_leave_days != null
+      const daysAlreadyEnjoyed = hasStoredPriorLeaveDays
+        ? priorLeaveDays
         : Math.max(0, Number(extractAlreadyEnjoyedDays(adjustment_reason || (leaveRequest as any).adjustment_reason || memo_draft_body || (leaveRequest as any).memo_draft_body) || 0))
       const outstandingDays = Math.max(0, Number(outstanding_leave_days_added ?? (leaveRequest as any).outstanding_leave_days_added ?? existingAdjustmentBreakdown.outstanding_days ?? 0))
       const travellingDays = Math.max(0, Number(travelling_days_added ?? (leaveRequest as any).travelling_days_added ?? existingAdjustmentBreakdown.travelling_days ?? 2))
@@ -260,6 +259,14 @@ export async function POST(request: NextRequest) {
     if (isNaN(startDt.getTime()) || isNaN(endDt.getTime()) || endDt < startDt) {
       return NextResponse.json({ error: "Adjusted date range is invalid." }, { status: 400 })
     }
+    let publicHolidayDates: string[] = []
+    if (requestIsAnnual) {
+      const { data: holidayRows } = await admin.from("ghana_public_holidays").select("holiday_date")
+      publicHolidayDates = (holidayRows || []).map((row: any) => String(row.holiday_date).slice(0, 10))
+    }
+    const publicHolidayDaysAdded = requestIsAnnual
+      ? countPublicHolidayDaysInRange(adjusted_start_date, adjusted_end_date, publicHolidayDates)
+      : 0
     const manualGrantOverride = memoDraftTableInput?.manual_granted_days_override === true
     const dateSpanDays = Math.floor((endDt.getTime() - startDt.getTime()) / (1000 * 60 * 60 * 24)) + 1
     const explicitAdjustedDays = adjusted_days ?? (manualGrantOverride ? memoDraftTableInput?.granted_days : undefined)
@@ -343,7 +350,7 @@ export async function POST(request: NextRequest) {
       && String(existingOfficeMemoTable?.source_start_date || existingOfficeMemoTable?.start_date || "").slice(0, 10) === String(adjusted_start_date).slice(0, 10)
       && String(existingOfficeMemoTable?.source_end_date || existingOfficeMemoTable?.end_date || "").slice(0, 10) === String(adjusted_end_date).slice(0, 10)
       && Number(existingOfficeMemoTable?.source_granted_days ?? existingOfficeMemoTable?.granted_days) === computedAdjustedDays
-      && Number((leaveRequest as any).holiday_days_deducted ?? currentBreakdown.public_holiday_days ?? 0) === Number(holiday_days_deducted || 0)
+      && Number((leaveRequest as any).holiday_days_deducted ?? currentBreakdown.public_holiday_days ?? 0) === persistedHolidayDays
       && Number((leaveRequest as any).prior_leave_days_deducted ?? currentBreakdown.prior_leave_days ?? 0) === Number(prior_leave_days_deducted || 0)
       && Number((leaveRequest as any).outstanding_leave_days_added ?? currentBreakdown.outstanding_days ?? 0) === Number(outstanding_leave_days_added || 0)
       && Number((leaveRequest as any).travelling_days_added ?? currentBreakdown.travelling_days ?? 0) === Number(travelling_days_added || 0)
@@ -368,6 +375,8 @@ export async function POST(request: NextRequest) {
         : existingOfficeMemoTable || null
     const nextBreakdown: Record<string, unknown> = {
       ...currentBreakdown,
+      public_holiday_days: persistedHolidayDays,
+      public_holiday_days_added: publicHolidayDaysAdded,
       ...(officeMemoTable ? { office_memo_table: officeMemoTable } : {}),
       ...(memoThroughRecord ? { memo_through: memoThroughRecord } : {}),
     }
@@ -383,7 +392,7 @@ export async function POST(request: NextRequest) {
         adjusted_start_date,
         adjusted_end_date,
         adjustment_reason: trimmedReason,
-        holiday_days_deducted: Number(holiday_days_deducted || 0),
+        holiday_days_deducted: persistedHolidayDays,
         travelling_days_added: Number(travelling_days_added || 0),
         prior_leave_days_deducted: Number(prior_leave_days_deducted || 0),
         adjustment_breakdown: nextBreakdown,
@@ -437,7 +446,7 @@ export async function POST(request: NextRequest) {
           adjusted_start_date,
           adjusted_end_date,
           adjustment_reason: trimmedReason,
-          holiday_days_deducted: Number(holiday_days_deducted || 0),
+          holiday_days_deducted: persistedHolidayDays,
           travelling_days_added: Number(travelling_days_added || 0),
           prior_leave_days_deducted: Number(prior_leave_days_deducted || 0),
           adjustment_breakdown: nextBreakdown,

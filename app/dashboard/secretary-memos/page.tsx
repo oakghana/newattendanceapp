@@ -4,10 +4,10 @@ import { SecretaryMemosClient } from "./secretary-memos-client"
 import { regionalSecretaryRoles, resolveMemoVisibilityScope } from "@/lib/hr-workflow"
 import { resolveOwnedLocationIdsForRegionalManager } from "@/lib/regional-manager-scope"
 import { canAccessMemoConsole, isHrExecutiveRole } from "@/lib/role-capabilities"
-import { calculateAnnualLeaveMemoBreakdown, extractAlreadyEnjoyedDays } from "@/lib/annual-leave-calculator"
+import { calculateAnnualLeaveMemoBreakdown, calculateAnnualLeaveMemoDates, extractAlreadyEnjoyedDays } from "@/lib/annual-leave-calculator"
 import { resolveEntitlementFromProfile } from "@/lib/annual-leave-entitlement"
 
-function getLeaveMemoGrantedDays(request: any, profile: any): number {
+function getLeaveMemoSummary(request: any, profile: any, holidayDates: string[]): { grantedDays: number; endDate: string } {
   const leaveType = String(request.leave_type_key || "").toLowerCase().replace(/[\s-]+/g, "_")
   const breakdown = request.adjustment_breakdown && typeof request.adjustment_breakdown === "object" && !Array.isArray(request.adjustment_breakdown)
     ? request.adjustment_breakdown
@@ -28,32 +28,37 @@ function getLeaveMemoGrantedDays(request: any, profile: any): number {
     && Number(savedTable?.source_granted_days ?? tableGrantedDays) === tableGrantedDays
     && currentAdjustedDays === tableGrantedDays
 
-  if (savedManualOverrideIsCurrent) return tableGrantedDays
+  if (savedManualOverrideIsCurrent) return { grantedDays: tableGrantedDays, endDate: tableEnd }
   if (!['annual', 'annual_leave'].includes(leaveType)) {
-    if (Number.isInteger(currentAdjustedDays) && currentAdjustedDays > 0) return currentAdjustedDays
+    if (Number.isInteger(currentAdjustedDays) && currentAdjustedDays > 0) return { grantedDays: currentAdjustedDays, endDate: currentEnd }
     const start = new Date(`${currentStart}T00:00:00`)
     const end = new Date(`${currentEnd}T00:00:00`)
     const dateSpan = Math.floor((end.getTime() - start.getTime()) / 86400000) + 1
-    return Number.isFinite(dateSpan) && dateSpan > 0 ? dateSpan : 0
+    return { grantedDays: Number.isFinite(dateSpan) && dateSpan > 0 ? dateSpan : 0, endDate: currentEnd }
   }
 
-  const publicHolidayDays = Math.max(0, Number(request.holiday_days_deducted ?? breakdown.public_holiday_days ?? 0))
   const priorLeaveDays = Math.max(0, Number(request.prior_leave_days_deducted ?? breakdown.prior_leave_days ?? 0))
-  const hasStoredDeductions = request.holiday_days_deducted != null || request.prior_leave_days_deducted != null
-    || breakdown.public_holiday_days != null || breakdown.prior_leave_days != null
-  const daysAlreadyEnjoyed = hasStoredDeductions
-    ? publicHolidayDays + priorLeaveDays
+  const hasStoredPriorDays = request.prior_leave_days_deducted != null || breakdown.prior_leave_days != null
+  const daysAlreadyEnjoyed = hasStoredPriorDays
+    ? priorLeaveDays
     : Math.max(0, Number(extractAlreadyEnjoyedDays(request.adjustment_reason || request.reason) || 0))
   const outstandingDays = Math.max(0, Number(request.outstanding_leave_days_added ?? breakdown.outstanding_days ?? 0))
   const travellingDays = Math.max(0, Number(request.travelling_days_added ?? breakdown.travelling_days ?? 2))
   const profileEntitlement = profile ? resolveEntitlementFromProfile(profile).annualLeaveDays : 0
   const baseEntitlementDays = Math.max(0, Number(profileEntitlement || request.entitlement_days || request.requested_days || 0))
-  return calculateAnnualLeaveMemoBreakdown({
-    baseEntitlementDays,
-    daysAlreadyEnjoyed,
-    outstandingDays,
-    travellingDays,
-  }).grantedDays
+  const annualBreakdown = calculateAnnualLeaveMemoBreakdown({ baseEntitlementDays, daysAlreadyEnjoyed, outstandingDays, travellingDays })
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(currentStart)) {
+    return { grantedDays: annualBreakdown.grantedDays, endDate: currentEnd }
+  }
+  const calculatedEnd = calculateAnnualLeaveMemoDates({
+    startDate: currentStart,
+    entitlementDays: annualBreakdown.baseEntitlementDays + annualBreakdown.outstandingDays,
+    grantedDays: annualBreakdown.grantedDays,
+    travellingDays: annualBreakdown.travellingDays,
+    holidayDates,
+  }).endDate.toISOString().slice(0, 10)
+  const savedDateIsNotShorter = currentAdjustedDays === annualBreakdown.grantedDays && currentEnd >= calculatedEnd
+  return { grantedDays: annualBreakdown.grantedDays, endDate: savedDateIsNotShorter ? currentEnd : calculatedEnd }
 }
 
 export default async function SecretaryMemosPage() {
@@ -297,9 +302,14 @@ export default async function SecretaryMemosPage() {
   if (profileError) console.error("[secretary-memos] Some leave memo locations could not be loaded:", profileError.message)
   const leaveProfiles = leaveProfileResults.flatMap((result) => result.data || [])
   const leaveProfileMap = new Map(leaveProfiles.map((p: any) => [p.id, p]))
+  const { data: holidayRows, error: holidayQueryError } = await admin.from("ghana_public_holidays").select("holiday_date")
+  if (holidayQueryError) console.error("[secretary-memos] Public holidays could not be loaded:", holidayQueryError.message)
+  const holidayDates = (holidayRows || []).map((row: any) => String(row.holiday_date).slice(0, 10))
 
   // Normalise to the shape the client expects
-  const leaveMemos = visibleRawLeaveMemos.map((leave: any) => ({
+  const leaveMemos = visibleRawLeaveMemos.map((leave: any) => {
+    const leaveSummary = getLeaveMemoSummary(leave, leaveProfileMap.get(leave.user_id) || null, holidayDates)
+    return {
     id: leave.id,
     leave_type: leave.leave_type_key,
     status: leave.status,
@@ -307,8 +317,8 @@ export default async function SecretaryMemosPage() {
     workflow_stage: leave.workflow_stage || null,
     staff_category: leave.staff_category || null,
     start_date: leave.adjusted_start_date || leave.preferred_start_date,
-    end_date: leave.adjusted_end_date || leave.preferred_end_date,
-    granted_days: getLeaveMemoGrantedDays(leave, leaveProfileMap.get(leave.user_id) || null),
+    end_date: leaveSummary.endDate,
+    granted_days: leaveSummary.grantedDays,
     reason: leave.reason,
     created_at: leave.created_at,
     hr_approved_at: leave.hr_approved_at,
@@ -318,7 +328,7 @@ export default async function SecretaryMemosPage() {
     memo_reference_locked: leave.memo_reference_locked,
     user_id: leave.user_id,
     user_profiles: leaveProfileMap.get(leave.user_id) || null,
-  }))
+  }})
 
   // Fetch every loan memo the MD has approved, including requests that have
   // already moved through HR Records and later disbursement/recovery stages.

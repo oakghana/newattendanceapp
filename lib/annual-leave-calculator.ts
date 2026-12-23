@@ -78,7 +78,7 @@ export function calculateAnnualLeaveBreakdown(
   }
 }
 
-/** Build human-readable display strings for annual leave. */
+/** Convert ISO date-only input to a stable UTC date key. */
 function dateKey(date: Date): string {
   return date.toISOString().slice(0, 10)
 }
@@ -97,7 +97,7 @@ export function countPublicHolidayDaysInRange(startDate: string | Date, endDate:
   if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end < start) return 0
   const holidays = new Set(holidayDates.map((value) => String(value).slice(0, 10)))
   let count = 0
-  for (const day of new Date(start); day <= end; day.setUTCDate(day.getUTCDate() + 1)) {
+  for (let day = new Date(start); day <= end; day.setUTCDate(day.getUTCDate() + 1)) {
     if (day.getUTCDay() !== 0 && day.getUTCDay() !== 6 && holidays.has(dateKey(day))) count += 1
   }
   return count

@@ -110,13 +110,17 @@ export async function POST(request: Request) {
     if (!isValidIsoDate(sourceStartDate) || !isValidIsoDate(sourceEndDate) || sourceEndDate < sourceStartDate) {
       return NextResponse.json({ error: "The saved leave period is invalid. Ask Regional HR to correct the dates before editing the memo." }, { status: 409 })
     }
+    const { data: holidayRows } = await admin.from("ghana_public_holidays").select("holiday_date")
+    const holidayDates = (holidayRows || []).map((row: any) => String(row.holiday_date).slice(0, 10))
     const memoTableEndDate = calculateAnnualLeaveMemoDates({
       startDate: sourceStartDate,
       entitlementDays: memoTableEntitledDays,
       grantedDays: memoTableGrantedDays,
       daysAlreadyEnjoyed: 0,
       travellingDays: 0,
+      holidayDates,
     }).endDate.toISOString().slice(0, 10)
+    const publicHolidayDaysAdded = countPublicHolidayDaysInRange(sourceStartDate, memoTableEndDate, holidayDates)
     const managerMemoTable = {
       entitled_days: memoTableEntitledDays,
       granted_days: memoTableGrantedDays,
@@ -140,12 +144,10 @@ export async function POST(request: Request) {
     const existingBreakdown = leaveRequest.adjustment_breakdown && typeof leaveRequest.adjustment_breakdown === "object" && !Array.isArray(leaveRequest.adjustment_breakdown)
       ? leaveRequest.adjustment_breakdown as Record<string, unknown>
       : {}
-    const holidayDays = Math.max(0, Number(leaveRequest.holiday_days_deducted ?? existingBreakdown.public_holiday_days ?? 0))
     const priorDays = Math.max(0, Number(leaveRequest.prior_leave_days_deducted ?? existingBreakdown.prior_leave_days ?? 0))
-    const hasStoredDeductions = leaveRequest.holiday_days_deducted != null || leaveRequest.prior_leave_days_deducted != null
-      || existingBreakdown.public_holiday_days != null || existingBreakdown.prior_leave_days != null
-    const daysAlreadyEnjoyed = hasStoredDeductions
-      ? holidayDays + priorDays
+    const hasStoredPriorDays = leaveRequest.prior_leave_days_deducted != null || existingBreakdown.prior_leave_days != null
+    const daysAlreadyEnjoyed = hasStoredPriorDays
+      ? priorDays
       : Math.max(0, Number(extractAlreadyEnjoyedDays(leaveRequest.adjustment_reason || leaveRequest.memo_draft_body) || 0))
     const outstandingDays = Math.max(0, Number(leaveRequest.outstanding_leave_days_added ?? existingBreakdown.outstanding_days ?? 0))
     const travellingDays = Math.max(0, Number(leaveRequest.travelling_days_added ?? existingBreakdown.travelling_days ?? 2))
@@ -200,6 +202,8 @@ export async function POST(request: Request) {
       : currentBreakdown.memo_through || null
     const nextBreakdown = {
       ...currentBreakdown,
+      public_holiday_days: 0,
+      public_holiday_days_added: publicHolidayDaysAdded,
       regional_manager_memo_table: managerMemoTable,
       ...(memoThroughRecord ? { memo_through: memoThroughRecord } : {}),
     }
@@ -207,6 +211,7 @@ export async function POST(request: Request) {
       .from("leave_plan_requests")
       .update({
         adjustment_breakdown: nextBreakdown,
+        holiday_days_deducted: 0,
         memo_draft_subject: memoSubject,
         memo_draft_body: memoBody,
         memo_draft_cc: memoCc || null,

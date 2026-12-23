@@ -8,7 +8,7 @@ import { isHrApproverRole, isHrLeaveOfficeRole, isManagerRole, isStaffRole, calc
 import { resolveEntitlementFromProfile } from "@/lib/annual-leave-entitlement"
 import { isHrRecordsRole } from "@/lib/hr-workflow"
 import { isHrExecutiveRole } from "@/lib/role-capabilities"
-import { calculateAnnualLeaveMemoBreakdown, calculateAnnualLeaveMemoDates, extractAlreadyEnjoyedDays, getNextWorkingDay } from "@/lib/annual-leave-calculator"
+import { calculateAnnualLeaveMemoBreakdown, calculateAnnualLeaveMemoDates, countPublicHolidayDaysInRange, extractAlreadyEnjoyedDays, getNextWorkingDay } from "@/lib/annual-leave-calculator"
 import { ensureMemoSecurity, type MemoType } from "@/lib/memo-security"
 import { getLeaveMemoAccess } from "@/lib/leave-memo-access"
 import { formatDateDDMMYYYY } from "@/lib/date-utils"
@@ -846,6 +846,7 @@ export async function GET(
           endDate: finalTableEnd,
           resumptionDate: getNextWorkingDay(rawTableEnd, holidayDatesForMemo),
           grantedDays: rawTableGrantedDays,
+          publicHolidayDays: countPublicHolidayDaysInRange(effectiveStart, rawTableEnd, holidayDatesForMemo),
         }
         adjustedEffectiveEnd = rawTableEnd
         effectiveDays = rawTableGrantedDays
@@ -856,6 +857,7 @@ export async function GET(
           endDate: finalTableEnd,
           resumptionDate: getNextWorkingDay(officeTableEnd, holidayDatesForMemo),
           grantedDays: officeTableGrantedDays,
+          publicHolidayDays: countPublicHolidayDaysInRange(effectiveStart, officeTableEnd, holidayDatesForMemo),
         }
         adjustedEffectiveEnd = officeTableEnd
         effectiveDays = officeTableGrantedDays
@@ -871,6 +873,7 @@ export async function GET(
             endDate: savedEndDate,
             resumptionDate: getNextWorkingDay(savedAnnualEnd, holidayDatesForMemo),
             grantedDays: annualBreakdown.grantedDays,
+            publicHolidayDays: countPublicHolidayDaysInRange(effectiveStart, savedAnnualEnd, holidayDatesForMemo),
           }
           adjustedEffectiveEnd = savedAnnualEnd
           effectiveDays = annualBreakdown.grantedDays
@@ -1151,9 +1154,11 @@ export async function GET(
         : Math.max(0, Number(annualBreakdown?.grantedDays ?? effectiveDays))
 
       const remarksParts: string[] = []
-      // Remarks confirm the dedicated-field calculation. Free-text reasons
-      // are displayed only and never parsed or used to change the total.
-      if (annualPublicHolidayDaysDeducted > 0) remarksParts.push(`${annualPublicHolidayDaysDeducted} public holiday day(s) deducted`)
+  // Public holidays extend the calendar period and do not reduce annual entitlement.
+  // Free-text reasons are displayed only and never parsed to change the total.
+  if ((annualMemoDates?.publicHolidayDays || 0) > 0) {
+    remarksParts.push(`${annualMemoDates!.publicHolidayDays} public holiday day(s) added to the leave period`)
+  }
       if (annualPriorLeaveDaysDeducted > 0) remarksParts.push(`${annualPriorLeaveDaysDeducted} day(s) given/already enjoyed deducted`)
       if (travelDays > 0) remarksParts.push(`${travelDays} travelling day(s) added`)
       if (outstandingDays > 0) remarksParts.push(`${outstandingDays} outstanding day(s) added to entitlement`)

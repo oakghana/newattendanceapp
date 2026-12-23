@@ -10,6 +10,7 @@ export interface MemoData {
   date: string
   refNo: string
   body: string
+  publicHolidayDates?: string[]
   staffList?: Array<{
     no: number
     name: string
@@ -441,7 +442,6 @@ async function generateMainMemo(
     // Get days from staffList if available (preferred), otherwise parse from body
     const firstStaff = memoData.staffList?.[0]
     const approvedDays = Number(firstStaff?.approved_days ?? 0)
-    const publicHolidayDays = Number(firstStaff?.holiday_days_deducted ?? 0)
     const enjoyedDays = Number(firstStaff?.prior_leave_days_deducted ?? 0)
     const travellingDays = Number(firstStaff?.travelling_days_added ?? 0)
     const adjustmentBreakdown = (memoData as any).adjustment_breakdown
@@ -488,13 +488,16 @@ async function generateMainMemo(
     const entitlementDays = isAnnualLeave
       ? breakdown!.baseEntitlementDays + breakdown!.outstandingDays
       : storedEntitlementDays
+    const holidayDates = (memoData.publicHolidayDates || []).map((value) => String(value).slice(0, 10))
     const annualMemoDates = calculateAnnualLeaveMemoDates({
       startDate: firstStaff?.leave_period_start || new Date(),
       entitlementDays,
       grantedDays: breakdown?.grantedDays ?? approvedDays,
       daysAlreadyEnjoyed: 0,
       travellingDays,
+      holidayDates,
     })
+    const publicHolidayDays = annualMemoDates.publicHolidayDays
     const annualDaysRemaining = Math.max(0, annualMemoDates.entitlementDays - annualMemoDates.daysAlreadyEnjoyed)
     const totalGrantedDays = annualMemoDates.grantedDays
 
@@ -539,6 +542,7 @@ async function generateMainMemo(
 
     const calculatedRemarks = [
       outstandingLeaveDays > 0 ? `${outstandingLeaveDays} outstanding leave day${outstandingLeaveDays !== 1 ? "s" : ""} added to entitlement` : "",
+      publicHolidayDays > 0 ? `${publicHolidayDays} public holiday day(s) added to the leave period` : "",
       enjoyedDays > 0 ? `${enjoyedDays} day(s) given/already enjoyed deducted` : "",
       travellingDays > 0 ? `${travellingDays} travelling day${travellingDays !== 1 ? "s" : ""} added` : "",
     ].filter(Boolean)

@@ -130,8 +130,10 @@ describe("annual leave calculation", () => {
     })
 
     expect(dates.grantedDays).toBe(38)
+    expect(dates.publicHolidayDays).toBe(1)
     expect(dates.endDate.toISOString().slice(0, 10)).toBe("2027-02-26")
     expect(dates.resumptionDate.toISOString().slice(0, 10)).toBe("2027-03-01")
+    expect(getNextWorkingDay("2027-01-06", ["2027-01-07"]).toISOString().slice(0, 10)).toBe("2027-01-08")
   })
 
   it("uses the agreed 36 minus 1 plus 4 plus 2 annual breakdown", () => {
@@ -159,13 +161,13 @@ describe("annual leave calculation", () => {
 
   it("reproduces the manually-verified 36/4/0/2 memo end-to-end (download-memo route logic)", () => {
     // Mirrors the exact field precedence used in app/api/leave/download-memo/route.ts
-    // for a staff member with no outstanding days — matches the signed paper memo
-    // (36 base, 4 already enjoyed, 2 travel days => 34 granted, 3 Aug -> 17 Sep, resume 18 Sep).
+    // A legacy holiday deduction value is ignored; this matches the signed paper memo
+    // (36 base, 4 prior days, 2 travel days => 34 granted, 3 Aug -> 17 Sep, resume 18 Sep).
     const req = {
       preferred_start_date: "2026-08-03",
       leave_type_key: "annual",
       prior_leave_days_deducted: 4,
-      holiday_days_deducted: null,
+      holiday_days_deducted: 2,
       outstanding_leave_days_added: 0,
       travelling_days_added: 2,
     } as any
@@ -174,7 +176,7 @@ describe("annual leave calculation", () => {
     const travelDays = resolvedEntitlement.travelDays ?? Number(req.travelling_days_added || 2)
     const breakdown = calculateAnnualLeaveMemoBreakdown({
       baseEntitlementDays: resolvedEntitlement.annualLeaveDays,
-      daysAlreadyEnjoyed: Number(req.prior_leave_days_deducted || 0) + Number(req.holiday_days_deducted || 0),
+      daysAlreadyEnjoyed: Number(req.prior_leave_days_deducted || 0),
       outstandingDays,
       travellingDays: travelDays || 2,
     })

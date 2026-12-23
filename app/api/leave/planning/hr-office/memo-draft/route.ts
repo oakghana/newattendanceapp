@@ -7,6 +7,7 @@ import { getAdditionalLeaveMemoCc, getPermanentLeaveMemoCc } from "@/lib/leave-m
 import { validateMemoThrough } from "@/lib/leave-memo-through"
 import { resolveAnnualLeaveAdviceYear } from "@/lib/leave-planning"
 import { normalizeAnnualLeaveMemoContent } from "@/lib/annual-leave-memo-content"
+import { countPublicHolidayDaysInRange } from "@/lib/annual-leave-calculator"
 
 function isIsoDate(value: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
@@ -79,6 +80,13 @@ export async function POST(request: NextRequest) {
     if (!isIsoDate(startDate) || !isIsoDate(endDate) || endDate < startDate) {
       return NextResponse.json({ error: "Adjusted leave dates must be valid and the end date cannot precede the start date." }, { status: 400 })
     }
+    const isAnnualMemo = ["annual", "annual_leave"].includes(String(leaveRequest.leave_type_key || "").toLowerCase())
+    let holidayDates: string[] = []
+    if (isAnnualMemo) {
+      const { data: holidayRows } = await admin.from("ghana_public_holidays").select("holiday_date")
+      holidayDates = (holidayRows || []).map((row: any) => String(row.holiday_date).slice(0, 10))
+    }
+    const publicHolidayDaysAdded = isAnnualMemo ? countPublicHolidayDaysInRange(startDate, endDate, holidayDates) : 0
 
     const tableEntitledLabel = String(memoTableInput?.entitled_label || "").trim()
     const tableRemarks = String(memoTableInput?.remarks || "").trim()
@@ -87,7 +95,7 @@ export async function POST(request: NextRequest) {
     }
     const adjustedDays = asNonNegativeInteger(memoTableInput?.granted_days ?? body.adjusted_days, Number(leaveRequest.adjusted_days ?? leaveRequest.requested_days ?? 0))
     const outstandingDays = asNonNegativeInteger(body.outstanding_leave_days_added, Number(leaveRequest.outstanding_leave_days_added || 0))
-    const holidayDays = asNonNegativeInteger(body.holiday_days_deducted, Number(leaveRequest.holiday_days_deducted || 0))
+    const holidayDays = isAnnualMemo ? 0 : asNonNegativeInteger(body.holiday_days_deducted, Number(leaveRequest.holiday_days_deducted || 0))
     const travellingDays = asNonNegativeInteger(body.travelling_days_added, Number(leaveRequest.travelling_days_added || 0))
     const priorDays = asNonNegativeInteger(body.prior_leave_days_deducted, Number(leaveRequest.prior_leave_days_deducted || 0))
     if (
@@ -108,7 +116,6 @@ export async function POST(request: NextRequest) {
     if (!subject || subject.length > 200 || !memoBody || memoBody.length > 20000) {
       return NextResponse.json({ error: "Memo subject is required (max 200 characters) and memo content must be 1–20,000 characters." }, { status: 400 })
     }
-    const isAnnualMemo = ["annual", "annual_leave"].includes(String(leaveRequest.leave_type_key || "").toLowerCase())
     const annualMemo = isAnnualMemo
       ? normalizeAnnualLeaveMemoContent(resolveAnnualLeaveAdviceYear(startDate, leaveRequest.leave_year_period), subject, memoBody)
       : null
@@ -170,6 +177,7 @@ export async function POST(request: NextRequest) {
       ...currentBreakdown,
       outstanding_days: outstandingDays,
       public_holiday_days: holidayDays,
+      public_holiday_days_added: publicHolidayDaysAdded,
       prior_leave_days: priorDays,
       travelling_days: travellingDays,
       ...(officeMemoTable ? { office_memo_table: officeMemoTable } : {}),

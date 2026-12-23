@@ -244,23 +244,24 @@ export async function GET(request: NextRequest) {
 
     const startRaw = req.adjusted_start_date || req.preferred_start_date
     const leaveTypeKey = String(req.leave_type_key || 'annual').toLowerCase()
+    const isAnnualLeave = ['annual', 'annual_leave'].includes(leaveTypeKey)
     const isCalendarLeave = leaveTypeKey === 'maternity' || leaveTypeKey === 'paternity'
     let annualHolidayDates: string[] = []
-    if (leaveTypeKey === 'annual' || leaveTypeKey === 'annual_leave') {
+    if (isAnnualLeave) {
       const { data: holidayRows } = await admin.from('ghana_public_holidays').select('holiday_date')
       annualHolidayDates = (holidayRows || []).map((holiday: any) => String(holiday.holiday_date).slice(0, 10))
     }
     const storedGrantedDays = Number(req.adjusted_days ?? req.requested_days ?? 0)
     // The current staff profile is the source of truth for annual entitlement.
     const entitlementProfile = staff
-    const resolvedEntitlement = leaveTypeKey === 'annual' && entitlementProfile
+    const resolvedEntitlement = isAnnualLeave && entitlementProfile
       ? resolveEntitlementFromProfile(entitlementProfile)
       : null
     const storedEntitledDays = Number(req.entitlement_days ?? 0)
-    const adjustedEntitlementDays = leaveTypeKey === 'annual'
+    const adjustedEntitlementDays = isAnnualLeave
       ? Number(outstandingBalance?.entitlement_days ?? 0)
       : 0
-    const outstandingDays = leaveTypeKey === 'annual'
+    const outstandingDays = isAnnualLeave
       ? Math.max(0, Number(
           (req as any).outstanding_leave_days_added
           ?? (req as any).outstanding_leave_days
@@ -269,10 +270,10 @@ export async function GET(request: NextRequest) {
           ?? 0,
         ))
       : 0
-    const travelDays = leaveTypeKey === 'annual'
+    const travelDays = isAnnualLeave
       ? (resolvedEntitlement?.travelDays ?? Number(req.travelling_days_added || 2))
       : Number(req.travelling_days_added || 0)
-    const breakdown = leaveTypeKey === 'annual'
+    const breakdown = isAnnualLeave
       ? calculateAnnualLeaveMemoBreakdown({
           baseEntitlementDays: resolvedEntitlement?.annualLeaveDays ?? 36,
           daysAlreadyEnjoyed: req.prior_leave_days_deducted != null
@@ -282,10 +283,10 @@ export async function GET(request: NextRequest) {
           travellingDays: travelDays || 2,
         })
       : null
-    const entitlementDays = leaveTypeKey === 'annual'
+    const entitlementDays = isAnnualLeave
       ? (breakdown!.baseEntitlementDays + breakdown!.outstandingDays)
       : (storedEntitledDays || storedGrantedDays)
-    const annualDates = leaveTypeKey === 'annual'
+    const annualDates = isAnnualLeave
       ? calculateAnnualLeaveMemoDates({
           startDate: startRaw,
           entitlementDays,
@@ -305,7 +306,7 @@ export async function GET(request: NextRequest) {
           end.setDate(end.getDate() + (storedEntitledDays || storedGrantedDays) - 1)
           return end.toISOString().slice(0, 10)
         })()
-      : leaveTypeKey === 'annual'
+      : isAnnualLeave
 ? (annualDates?.endDate.toISOString().slice(0, 10) || req.adjusted_end_date || req.preferred_end_date)
   : (req.adjusted_end_date || req.preferred_end_date)
     const grantedDays = isCalendarLeave
@@ -328,7 +329,7 @@ export async function GET(request: NextRequest) {
     
     // Generate subject line: Annual leave uses "ADVICE FOR YYYY/YYYY", non-annual uses "RE: APPLICATION FOR..."
     let subjectLine: string
-    if (leaveTypeKey === 'annual') {
+    if (isAnnualLeave) {
       subjectLine = `${leaveTypeName.toUpperCase()} LEAVE ADVICE FOR ${yearLabel}`
     } else {
       // Every non-annual leave memo starts with RE: followed by the leave name.
@@ -472,7 +473,7 @@ export async function GET(request: NextRequest) {
 
     // Different opening for annual vs non-annual leave
     let openingText: string
-    if (leaveTypeKey === 'annual') {
+    if (isAnnualLeave) {
       openingText = `In accordance with COCOBOD's vacation leave policy, we wish to inform you that approval has been granted for you to proceed on your ${leaveTypeName.toLowerCase()} leave in respect of the year January to December ${yearLabel}.`
     } else {
       // Non-annual: standard format like the sample memos

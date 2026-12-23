@@ -3043,7 +3043,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       if ((leaveType === "maternity" || leaveType === "paternity") && !reportUrl) {
         throw new Error(leaveType === "paternity" ? "Proof of child delivery is required before paternity leave can be saved." : "A medical report is required before maternity leave can be saved.")
       }
-      const autoResumptionDate = computeReturnToWorkDate(endDate, [], leaveType)
+      const autoResumptionDate = computeReturnToWorkDate(endDate, holidays.map((holiday) => holiday.holiday_date), leaveType)
       const res = await fetch("/api/leave/planning", {
         method: editingId ? "PUT" : "POST",
         headers: { "Content-Type": "application/json" },
@@ -3083,7 +3083,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       }
       toast({
         title: editingId ? "Leave request updated" : "Leave request submitted",
-        description: leaveType === "annual" ? `Return-to-work: ${computeReturnToWorkDate(endDate)}` : "Request submitted for HR approval",
+        description: leaveType === "annual" ? `Return-to-work: ${computeReturnToWorkDate(endDate, holidays.map((holiday) => holiday.holiday_date), leaveType)}` : "Request submitted for HR approval",
       })
   setStartDate(""); setEndDate(""); setReason(""); setEditingId(null)
   setMaternityDeliveryType("normal"); setMaternityDeliveryDate(""); setMaternityMedicalReport(null); setMaternityMedicalReportUrl(null)
@@ -6277,7 +6277,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                       </div>
                       <div>
                         <CardTitle>Public Holidays Management</CardTitle>
-                        <p className="text-sm text-slate-500 mt-1">Add, edit, or delete holidays that are deducted from leave calculations.</p>
+                        <p className="text-sm text-slate-500 mt-1">Add official holidays; annual leave extends over these dates without using entitlement.</p>
                       </div>
                     </div>
                   </CardHeader>
@@ -6475,7 +6475,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                         />
 
                         {/* Annual Leave Entitlement Summary — shown only for annual leave requests */}
-                        {String(req.leave_type_key || "").toLowerCase() === "annual" && (
+                        {isAnnualRow && (
                           req.annual_leave_days != null || req.staff_category != null
                         ) && (
                           <div className="mb-3 rounded-lg border border-slate-200 bg-slate-50 overflow-hidden">
@@ -6535,7 +6535,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                           <Badge className="border border-slate-200 bg-white text-slate-700">Requested: {req.requested_days} day(s)</Badge>
                           <Badge className="border border-slate-200 bg-white text-slate-700">Entitlement: {req.entitlement_days || "—"} day(s)</Badge>
                           {/* Show outstanding/carryover leave for annual leave type */}
-                          {String(req.leave_type_key || "").toLowerCase() === "annual" && (
+                          {isAnnualRow && (
                             (() => {
                               const outstandingFromState = Number(officeOutstandingDays[req.id] || 0)
                               const outstandingFromReq = req.outstanding_leave_days ? Number(req.outstanding_leave_days) : 0
@@ -6563,7 +6563,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                               // breakdown fields below), so it's left unset here �� only a manual edit to
                               // the field should populate an override. Non-annual leave types have no
                               // auto-calculation, so they start from the request's own end date.
-                              if (String(req.leave_type_key || "").toLowerCase() !== "annual") {
+                              if (!isAnnualRow) {
                                 setOfficeAdjEnd((p) => ({ ...p, [req.id]: req.adjusted_end_date || req.preferred_end_date || "" }))
                               } else {
                                 setOfficeAdjEnd((p) => ({ ...p, [req.id]: req.adjusted_end_date || "" }))
@@ -6610,7 +6610,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                               setOfficeMemoThrough((p) => ({ ...p, [req.id]: resolveOfficeMemoThrough(req, req.adjustment_breakdown?.memo_through) }))
                               
                               // Auto-populate travel days and fetch outstanding leave for annual leave
-                              if (String(req.leave_type_key || "").toLowerCase() === "annual") {
+                              if (isAnnualRow) {
                                 // Auto-populate travel days from entitlement snapshot (always 2 per QCC policy)
                                 // Only set if not already set by the user
                                 const existingTravel = Number(officeTravelDays[req.id] || 0)
@@ -6764,7 +6764,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                               <p className="text-xs font-semibold text-slate-700 uppercase tracking-wide">Day Adjustment Breakdown</p>
                               <div className={`grid ${isAnnualRow ? "grid-cols-1 sm:grid-cols-4" : "grid-cols-1 sm:grid-cols-3"} gap-3`}>
                                 {/* Outstanding Leave — only for Annual Leave */}
-                                {String(req.leave_type_key || "").toLowerCase() === "annual" && (
+                                {isAnnualRow && (
                                   <div className="space-y-1">
                                     <Label className="text-xs flex items-center gap-1 text-green-700">
                                       <Plus className="w-3 h-3" /> Add — Outstanding Days
@@ -6824,7 +6824,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                             </div>
 
                             {/* Annual Leave Entitlement Quick Reference — for annual leave only */}
-                            {String(req.leave_type_key || "").toLowerCase() === "annual" && (
+                            {isAnnualRow && (
                               <div className="rounded-lg border border-amber-200 bg-amber-50/60 px-3 py-2">
                                 <p className="text-[10px] font-semibold text-amber-900 uppercase tracking-wide mb-1">Entitlement Reference <span className="font-normal normal-case text-amber-700">(for guidance only — use HR-saved values below)</span></p>
                                 <p className="text-xs text-amber-900">
@@ -6836,9 +6836,9 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
 
                             <div className="space-y-1">
                               <Label className="text-xs font-semibold text-slate-700">
-                                Reason for Adjustment{String(req.leave_type_key || "").toLowerCase() === "annual" && <span className="text-red-500">*</span>}
+                                Reason for Adjustment{isAnnualRow && <span className="text-red-500">*</span>}
                                 <span className="text-slate-400 font-normal ml-1">
-                                  {String(req.leave_type_key || "").toLowerCase() === "annual" 
+                                  {isAnnualRow
                                     ? "(required — will appear in leave memo)" 
                                     : "(optional — will appear in leave memo)"}
                                 </span>
