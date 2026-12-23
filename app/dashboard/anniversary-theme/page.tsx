@@ -17,11 +17,13 @@ export default async function AnniversaryThemePage({
   const admin = await createAdminClient()
   const { data: profile } = await admin
     .from("user_profiles")
-    .select("role, is_active")
+    .select("role, is_active, departments(name)")
     .eq("id", user.id)
     .maybeSingle()
 
-  if (!profile || profile.is_active === false || !getAnniversaryCapabilities(profile.role).authorised) {
+  const department = Array.isArray(profile?.departments) ? profile.departments[0] : profile?.departments
+  const departmentName = String((department as { name?: string } | null)?.name || "")
+  if (!profile || profile.is_active === false || !getAnniversaryCapabilities(profile.role, departmentName).authorised) {
     redirect("/dashboard/attendance")
   }
 

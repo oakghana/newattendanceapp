@@ -7,6 +7,7 @@ import {
 } from "@/lib/anniversary"
 import {
   THEME_COLUMNS,
+  districtOfficerIdsForScope,
   getAnniversaryContext,
   jsonError,
   loadPeriod,
@@ -33,7 +34,11 @@ export async function GET() {
         .eq("category", "department")
         .eq("department_id", profile.departmentId)
       if (error) throw error
-      myRows = data || []
+      const officialTheme = (data || []).find((row) => row.status === "forwarded")
+      // Every HOD sees all submitted candidates, one official selection, and only their own draft.
+      myRows = officialTheme
+        ? [officialTheme]
+        : (data || []).filter((row) => row.status !== "draft" || row.author_id === userId)
     } else if (kind) {
       const { data, error } = await themeQuery()
         .eq("author_id", userId)
@@ -44,19 +49,80 @@ export async function GET() {
     }
 
     let regional: AnniversaryDashboard["regional"] = null
-    if ((capabilities.canShortlist || capabilities.canApproveRegion) && region) {
-      const { data, error } = await themeQuery()
-        .eq("region_location_id", region.id)
-        .neq("category", "department")
-        .neq("status", "draft")
-        .order("submitted_at", { ascending: true })
-      if (error) throw error
-      const rows = data || []
+    if ((capabilities.canShortlist || capabilities.canApproveRegion || kind === "district") && region) {
+      const loadRegionalRows = async () => {
+        const { data, error } = await themeQuery()
+          .eq("region_scope_id", region.scopeId)
+          .neq("category", "department")
+          .neq("status", "draft")
+          .order("submitted_at", { ascending: true })
+        if (error) throw error
+        return data || []
+      }
+      let rows = await loadRegionalRows()
+      const shortlistRows = () => rows.filter((row) => row.status === "shortlisted")
+      const approvedRows = () => rows.filter((row) => ["shortlisted", "forwarded"].includes(row.status))
+      const managerApproved = () => approvedRows().length === 3 && approvedRows().every((row) => Boolean(row.approved_at))
+      let forwarded = () => rows.some((row) => ["forwarded", "recommended", "final"].includes(row.status))
+      let districtVote: NonNullable<NonNullable<AnniversaryDashboard["regional"]>["districtVote"]> | null = null
+
+      if (kind === "district" || capabilities.canShortlist || capabilities.canApproveRegion) {
+        const eligibleVoters = await districtOfficerIdsForScope(admin, resolveRegion, region.scopeId)
+        let votes: Array<{ voter_id: string; theme_id: string }> = []
+        if (managerApproved()) {
+          const { data: voteRows, error } = await admin
+            .from("anniversary_region_votes")
+            .select("voter_id, theme_id")
+            .eq("region_scope_id", region.scopeId)
+          if (error) throw error
+          votes = (voteRows || []) as typeof votes
+
+          if (
+            !forwarded() &&
+            votes.length > 0 &&
+            isPast(period.regional_deadline)
+          ) {
+            const { error: finalizeError } = await admin.rpc("anniversary_finalize_region_vote", {
+              p_region_scope: region.scopeId,
+              p_required_voters: eligibleVoters.length,
+              p_deadline_passed: true,
+              p_actor: userId,
+            })
+            if (finalizeError && !finalizeError.message.includes("ANNIVERSARY_NO_VOTES")) throw finalizeError
+            if (!finalizeError) {
+              rows = await loadRegionalRows()
+              const { data: updatedVotes, error: updatedVotesError } = await admin
+                .from("anniversary_region_votes")
+                .select("voter_id, theme_id")
+                .eq("region_scope_id", region.scopeId)
+              if (updatedVotesError) throw updatedVotesError
+              votes = (updatedVotes || []) as typeof votes
+            }
+          }
+        }
+
+        const approvedCandidates = managerApproved() ? approvedRows() : []
+        districtVote = {
+          candidates: await toThemes(admin, approvedCandidates),
+          eligibleCount: eligibleVoters.length,
+          votedCount: votes.length,
+          myVote: votes.find((vote) => vote.voter_id === userId)?.theme_id || null,
+          open: managerApproved() && !forwarded() && !isPast(period.regional_deadline),
+        }
+      }
+
+      const visibleRows = kind === "district"
+        ? managerApproved()
+          ? rows.filter((row) => row.status === "shortlisted" || ["forwarded", "recommended", "final"].includes(row.status))
+          : []
+        : rows
       regional = {
         regionName: region.name,
-        themes: await toThemes(admin, rows),
-        forwarded: rows.some((row) => ["forwarded", "recommended", "final"].includes(row.status)),
+        themes: await toThemes(admin, visibleRows),
+        forwarded: forwarded(),
+        managerApproved: managerApproved(),
         decisionsOpen: !isPast(period.regional_deadline),
+        districtVote,
       }
     }
 

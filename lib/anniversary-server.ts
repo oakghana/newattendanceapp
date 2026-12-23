@@ -11,7 +11,7 @@ import {
 type Admin = Awaited<ReturnType<typeof createAdminClient>>
 
 export const THEME_COLUMNS =
-  "id, author_id, category, region_location_id, department_id, title, description, status, submitted_at, updated_at"
+  "id, author_id, category, region_location_id, region_scope_id, department_id, title, description, status, submitted_at, updated_at, approved_by, approved_at"
 
 export function jsonError(message: string, status: number) {
   return NextResponse.json({ error: message }, { status })
@@ -34,12 +34,12 @@ export async function getAnniversaryContext() {
     .maybeSingle()
   if (error) return { error: jsonError("Your staff profile could not be checked.", 500) }
 
-  const capabilities = getAnniversaryCapabilities(profile?.role)
+  const department = Array.isArray(profile?.departments) ? profile.departments[0] : profile?.departments
+  const departmentName = String((department as { name?: string } | null)?.name || "")
+  const capabilities = getAnniversaryCapabilities(profile?.role, departmentName)
   if (!profile || profile.is_active === false || !capabilities.authorised) {
     return { error: jsonError("You do not have access to the anniversary theme section.", 403) }
   }
-
-  const department = Array.isArray(profile.departments) ? profile.departments[0] : profile.departments
 
   return {
     admin,
@@ -62,12 +62,16 @@ export type AnniversaryContext = Exclude<
 >
 
 export async function loadRegionResolver(admin: Admin) {
-  const [locationResult, mappingResult] = await Promise.all([
-    admin.from("geofence_locations").select("id, name, location_type, parent_location_id"),
+  const [locationResult, mappingResult, districtResult, regionResult] = await Promise.all([
+    admin.from("geofence_locations").select("id, name, location_type, parent_location_id, district_id"),
     admin.from("region_location_mappings").select("district_location_id, regional_location_id"),
+    admin.from("districts").select("id, region_id"),
+    admin.from("regions").select("id, name"),
   ])
   if (locationResult.error) throw locationResult.error
   if (mappingResult.error) throw mappingResult.error
+  if (districtResult.error) throw districtResult.error
+  if (regionResult.error) throw regionResult.error
 
   const locations = new Map((locationResult.data || []).map((row) => [String(row.id), row]))
   const mappings = new Map(
@@ -76,6 +80,8 @@ export async function loadRegionResolver(admin: Admin) {
       String(row.regional_location_id),
     ]),
   )
+  const districtRegions = new Map((districtResult.data || []).map((row) => [String(row.id), String(row.region_id || "")]))
+  const regionNames = new Map((regionResult.data || []).map((row) => [String(row.id), String(row.name).trim()]))
 
   return (locationId: string | null | undefined) => {
     if (!locationId) return null
@@ -83,12 +89,33 @@ export async function loadRegionResolver(admin: Admin) {
     for (let depth = 0; current && depth < 5; depth += 1) {
       if (current.location_type === "regional_office") {
         if (isNonRegionalLocation(current.name)) return null
-        return { id: String(current.id), name: String(current.name).trim() }
+        const canonicalRegionId = current.district_id ? districtRegions.get(String(current.district_id)) : null
+        return {
+          id: String(current.id),
+          scopeId: canonicalRegionId ? `region:${canonicalRegionId}` : `office:${current.id}`,
+          name: (canonicalRegionId && regionNames.get(canonicalRegionId)) || String(current.name).trim(),
+        }
       }
       current = locations.get(String(current.parent_location_id))
     }
     return null
   }
+}
+
+export async function districtOfficerIdsForScope(
+  admin: Admin,
+  resolveRegion: (locationId: string | null | undefined) => { scopeId: string } | null,
+  scopeId: string,
+): Promise<string[]> {
+  const { data, error } = await admin
+    .from("user_profiles")
+    .select("id, assigned_location_id")
+    .eq("role", "district_officer")
+    .eq("is_active", true)
+  if (error) throw error
+  return (data || [])
+    .filter((profile) => resolveRegion(profile.assigned_location_id)?.scopeId === scopeId)
+    .map((profile) => String(profile.id))
 }
 
 export async function loadPeriod(admin: Admin): Promise<PeriodSettings> {
@@ -132,6 +159,7 @@ export async function toThemes(admin: Admin, rows: any[]): Promise<AnniversaryTh
 
   return rows.map((row) => ({
     id: row.id,
+    authorId: row.author_id,
     title: row.title,
     description: row.description,
     status: row.status,

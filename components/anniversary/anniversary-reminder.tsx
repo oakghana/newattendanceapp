@@ -48,13 +48,15 @@ function writeFlag(key: string) {
 export function AnniversaryReminder({
   userId,
   role,
+  departmentName,
   suppressed,
 }: {
   userId: string
   role?: string | null
+  departmentName?: string | null
   suppressed: boolean
 }) {
-  const eligible = getAnniversaryCapabilities(role).kind !== null
+  const eligible = getAnniversaryCapabilities(role, departmentName).kind !== null
   const pathname = usePathname()
   const router = useRouter()
   const [dismissKey, setDismissKey] = useState<string | null>(null)

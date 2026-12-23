@@ -278,7 +278,7 @@ function DashboardLayout({ children }: DashboardLayoutProps) {
 
       <PWAUpdateNotification />
       <LeaveReminderModal />
-      <AnniversaryReminder userId={user.id} role={profile.role} suppressed={Boolean(priorityCircular)} />
+      <AnniversaryReminder userId={user.id} role={profile.role} departmentName={profile.departments?.name} suppressed={Boolean(priorityCircular)} />
       <OfflineIndicator />
 
       {priorityCircular && (

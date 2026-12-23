@@ -552,7 +552,7 @@ function Sidebar({ user, profile, isAssignedHod = false, isCollapsed, setIsColla
 
   const filteredNavItems = allNavigationItems.filter((item) => {
   // Decided by role alone, so none of the broader "main" menu fallbacks below can expose it.
-  if (item.href === ANNIVERSARY_PATH) return getAnniversaryCapabilities(profile?.role).authorised
+  if (item.href === ANNIVERSARY_PATH) return getAnniversaryCapabilities(profile?.role, profile?.departments?.name).authorised
   if (isLeaveLoanIneligible && ["/dashboard/leave-management", "/dashboard/leave-planning", "/dashboard/loan-app"].includes(item.href)) return false
   if (item.operationalOnly && !isOperationalDepartment && !isAdministratorRole) return false
   if (isChiefDriver && ROLE_RESTRICTED_MAIN_HREFS.has(item.href)) return false

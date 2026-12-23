@@ -14,6 +14,9 @@ const reviewSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("shortlist"), themeIds: threeThemes }),
   z.object({ action: z.literal("approve_region"), themeIds: threeThemes }),
   z.object({ action: z.literal("return_region"), themeIds: threeThemes }),
+  z.object({ action: z.literal("select_department"), themeId: z.string().uuid() }),
+  z.object({ action: z.literal("district_vote"), themeId: z.string().uuid() }),
+  z.object({ action: z.literal("finalize_vote") }),
   z.object({ action: z.literal("recommend"), themeId: z.string().uuid() }),
   z.object({ action: z.literal("unrecommend"), themeId: z.string().uuid() }),
   z.object({ action: z.literal("final"), themeId: z.string().uuid() }),
@@ -37,6 +40,110 @@ export async function POST(request: NextRequest) {
     const input = parsed.data
     const period = await loadPeriod(admin)
 
+    if (input.action === "select_department") {
+      if (capabilities.kind !== "department" || !profile.departmentId) {
+        return jsonError("Only an HOD for this department can select its official theme.", 403)
+      }
+      if (isPast(period.department_deadline ?? period.closes_at)) {
+        return jsonError("The departmental selection deadline has passed.", 409)
+      }
+      const now = new Date().toISOString()
+      const { data, error } = await admin
+        .from("anniversary_themes")
+        .update({ status: "forwarded", approved_by: userId, approved_at: now, updated_at: now })
+        .eq("id", input.themeId)
+        .eq("department_id", profile.departmentId)
+        .eq("category", "department")
+        .eq("status", "submitted")
+        .select("id, title, status")
+        .maybeSingle()
+      if (error?.code === "23505") {
+        return jsonError("Your department has already selected its one theme for the Secretariat.", 409)
+      }
+      if (error) throw error
+      if (!data) return jsonError("This theme is no longer an available department candidate.", 409)
+      await auditAnniversary(admin, userId, "DEPARTMENT_THEME_SELECTED", data.id, data)
+      return NextResponse.json({ ok: true, status: "forwarded" })
+    }
+
+    if (input.action === "district_vote" || input.action === "finalize_vote") {
+      if (!(capabilities.kind === "district" || capabilities.canShortlist || capabilities.canApproveRegion)) {
+        return jsonError("Regional selection access is required.", 403)
+      }
+      const resolveRegion = await loadRegionResolver(admin)
+      const region = resolveRegion(profile.locationId)
+      if (!region) return jsonError("Your work location is not linked to a regional office.", 409)
+      const eligibleVoters = await districtOfficerIdsForScope(admin, resolveRegion, region.scopeId)
+      if (!eligibleVoters.length) return jsonError("No active District Officers are linked to this region yet.", 409)
+
+      if (input.action === "district_vote") {
+        if (capabilities.kind !== "district" || !eligibleVoters.includes(userId)) {
+          return jsonError("Only a linked District Officer can vote for this region.", 403)
+        }
+        if (isPast(period.regional_deadline)) return jsonError("The regional voting deadline has passed.", 409)
+        const { data: candidate, error: candidateError } = await admin
+          .from("anniversary_themes")
+          .select("id, title, status, approved_at")
+          .eq("id", input.themeId)
+          .eq("region_scope_id", region.scopeId)
+          .eq("status", "shortlisted")
+          .not("approved_at", "is", null)
+          .maybeSingle()
+        if (candidateError) throw candidateError
+        if (!candidate) return jsonError("Choose one of the three Regional Manager-approved themes.", 409)
+
+        const { error } = await admin.from("anniversary_region_votes").upsert(
+          { region_scope_id: region.scopeId, voter_id: userId, theme_id: input.themeId, updated_at: new Date().toISOString() },
+          { onConflict: "region_scope_id,voter_id" },
+        )
+        if (error) throw error
+        await auditAnniversary(admin, userId, "DISTRICT_VOTE_CAST", input.themeId, {
+          region: region.name,
+          title: candidate.title,
+        })
+
+        const { data: votes, error: voteError } = await admin
+          .from("anniversary_region_votes")
+          .select("voter_id")
+          .eq("region_scope_id", region.scopeId)
+        if (voteError) throw voteError
+        let winnerId: string | null = null
+        if ((votes || []).length >= eligibleVoters.length) {
+          const { data: winner, error: finalizeError } = await admin.rpc("anniversary_finalize_region_vote", {
+            p_region_scope: region.scopeId,
+            p_required_voters: eligibleVoters.length,
+            p_deadline_passed: false,
+            p_actor: userId,
+          })
+          if (finalizeError && !finalizeError.message.includes("ANNIVERSARY_ALREADY_FORWARDED")) throw finalizeError
+          winnerId = typeof winner === "string" ? winner : null
+          if (winnerId) await auditAnniversary(admin, userId, "REGION_VOTE_FORWARDED", winnerId, { region: region.name, votes: votes?.length })
+        }
+        return NextResponse.json({ ok: true, winnerId })
+      }
+
+      if (!isPast(period.regional_deadline)) {
+        return jsonError("The region may finalize its vote after all District Officers vote or the regional deadline passes.", 409)
+      }
+      const { data: votes, error: voteError } = await admin
+        .from("anniversary_region_votes")
+        .select("voter_id")
+        .eq("region_scope_id", region.scopeId)
+      if (voteError) throw voteError
+      if (!(votes || []).length) return jsonError("No District Officer votes were recorded for this region.", 409)
+      const { data: winner, error: finalizeError } = await admin.rpc("anniversary_finalize_region_vote", {
+        p_region_scope: region.scopeId,
+        p_required_voters: eligibleVoters.length,
+        p_deadline_passed: true,
+        p_actor: userId,
+      })
+      if (finalizeError) throw finalizeError
+      if (typeof winner === "string") {
+        await auditAnniversary(admin, userId, "REGION_VOTE_FORWARDED", winner, { region: region.name, votes: votes.length })
+      }
+      return NextResponse.json({ ok: true, winnerId: typeof winner === "string" ? winner : null })
+    }
+
     if (input.action === "shortlist" || input.action === "approve_region" || input.action === "return_region") {
       const allowed = input.action === "shortlist" ? capabilities.canShortlist : capabilities.canApproveRegion
       if (!allowed) return jsonError("Your role cannot perform this regional action.", 403)
@@ -47,12 +154,12 @@ export async function POST(request: NextRequest) {
       const { error } =
         input.action === "shortlist"
           ? await admin.rpc("anniversary_shortlist_region", {
-              p_region: region.id,
+              p_region: region.scopeId,
               p_ids: input.themeIds,
               p_actor: userId,
             })
           : await admin.rpc("anniversary_decide_region", {
-              p_region: region.id,
+              p_region: region.scopeId,
               p_ids: input.themeIds,
               p_actor: userId,
               p_approve: input.action === "approve_region",

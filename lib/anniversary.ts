@@ -8,6 +8,12 @@ export const ANNIVERSARY_ROUTE_ROLES = [
   "regional_hr",
   "regional_manager",
   "department_head",
+  "accounts_executive",
+  "transport_manager",
+  "research_manager",
+  "deputy_research_manager",
+  "research_deputy_manager",
+  "deputy_manager_research",
   "hr",
   "hr_executive",
   "hr_executive_officer",
@@ -49,8 +55,20 @@ export interface AnniversaryCapabilities {
   canFinalApprove: boolean
 }
 
-export function getAnniversaryCapabilities(role?: string | null): AnniversaryCapabilities {
+export function getAnniversaryCapabilities(
+  role?: string | null,
+  departmentName?: string | null,
+): AnniversaryCapabilities {
   const normalized = normalizeAppRole(role)
+  const department = String(departmentName || "").toLowerCase()
+  const isDepartmentHead =
+    normalized === "department_head" ||
+    (normalized === "accounts_executive" && department.includes("account")) ||
+    (["hr_executive", "hr_executive_officer", "manager_hr", "director_hr"].includes(normalized) &&
+      (department === "hr" || department.includes("human resource"))) ||
+    (normalized === "transport_manager" && department.includes("transport")) ||
+    (["research_manager", "deputy_research_manager", "research_deputy_manager", "deputy_manager_research"].includes(normalized) &&
+      department.includes("research"))
   const kind: AnniversaryKind | null =
     normalized === "district_officer"
       ? "district"
@@ -58,7 +76,7 @@ export function getAnniversaryCapabilities(role?: string | null): AnniversaryCap
         ? "regional_hr"
         : normalized === "regional_manager"
           ? "regional_manager"
-          : normalized === "department_head"
+          : isDepartmentHead
             ? "department"
             : null
   const isSecretariat =
@@ -119,6 +137,7 @@ export function formatAccra(value: string | null) {
 
 export interface AnniversaryTheme {
   id: string
+  authorId?: string
   title: string
   description: string
   status: ThemeStatus
@@ -157,7 +176,15 @@ export interface AnniversaryDashboard {
     regionName: string
     themes: AnniversaryTheme[]
     forwarded: boolean
+    managerApproved: boolean
     decisionsOpen: boolean
+    districtVote: {
+      candidates: AnniversaryTheme[]
+      eligibleCount: number
+      votedCount: number
+      myVote: string | null
+      open: boolean
+    } | null
   } | null
   secretariat: {
     themes: AnniversaryTheme[]

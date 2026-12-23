@@ -17,6 +17,7 @@ create table if not exists public.anniversary_themes (
   author_id uuid not null references public.user_profiles(id) on delete restrict,
   category text not null check (category in ('district','regional_hr','regional_manager','department')),
   region_location_id uuid references public.geofence_locations(id) on delete restrict,
+  region_scope_id text,
   department_id uuid references public.departments(id) on delete restrict,
   title text not null check (char_length(title) between 5 and 150),
   description text not null default '' check (char_length(description) <= 1500),
@@ -34,12 +35,15 @@ create table if not exists public.anniversary_themes (
   updated_at timestamptz not null default now(),
   constraint anniversary_theme_owner_scope check (
     (category = 'department' and department_id is not null) or
-    (category <> 'department' and region_location_id is not null)
+    (category <> 'department' and region_location_id is not null and region_scope_id is not null)
   )
 );
-create unique index if not exists anniversary_one_department_theme on public.anniversary_themes (department_id) where category = 'department';
+create unique index if not exists anniversary_one_department_submission on public.anniversary_themes (department_id) where category = 'department' and status <> 'draft';
+create unique index if not exists anniversary_department_draft_per_author on public.anniversary_themes (department_id, author_id) where category = 'department' and status = 'draft';
+create unique index if not exists anniversary_one_rm_submission_per_region on public.anniversary_themes (region_scope_id) where category = 'regional_manager' and status <> 'draft';
+create unique index if not exists anniversary_rm_draft_per_region_and_author on public.anniversary_themes (region_scope_id, author_id) where category = 'regional_manager' and status = 'draft';
 create unique index if not exists anniversary_one_final_theme on public.anniversary_themes ((true)) where status = 'final';
-create index if not exists anniversary_themes_region_idx on public.anniversary_themes (region_location_id, status);
+create index if not exists anniversary_themes_region_idx on public.anniversary_themes (region_scope_id, status);
 create index if not exists anniversary_themes_author_idx on public.anniversary_themes (author_id);
 
 alter table public.anniversary_theme_settings enable row level security;
@@ -49,31 +53,31 @@ revoke all on public.anniversary_themes from anon, authenticated;
 grant select, insert, update, delete on public.anniversary_theme_settings to service_role;
 grant select, insert, update, delete on public.anniversary_themes to service_role;
 
-create or replace function public.anniversary_shortlist_region(p_region uuid, p_ids uuid[], p_actor uuid)
+create or replace function public.anniversary_shortlist_region(p_region text, p_ids uuid[], p_actor uuid)
 returns void language plpgsql security invoker set search_path = '' as $$
 begin
   perform pg_advisory_xact_lock(hashtextextended('anniversary:' || p_region::text, 0));
   if coalesce(array_length(p_ids, 1), 0) <> 3 or (select count(distinct x) from unnest(p_ids) as x) <> 3 then
     raise exception 'ANNIVERSARY_EXACTLY_THREE';
   end if;
-  if exists (select 1 from public.anniversary_themes where region_location_id = p_region and category <> 'department' and status in ('forwarded','recommended','final')) then
+  if exists (select 1 from public.anniversary_themes where region_scope_id = p_region and category <> 'department' and status in ('forwarded','recommended','final')) then
     raise exception 'ANNIVERSARY_REGION_FORWARDED';
   end if;
-  if (select count(*) from public.anniversary_themes where id = any(p_ids) and region_location_id = p_region and category <> 'department' and status in ('submitted','shortlisted')) <> 3 then
+  if (select count(*) from public.anniversary_themes where id = any(p_ids) and region_scope_id = p_region and category <> 'department' and status in ('submitted','shortlisted')) <> 3 then
     raise exception 'ANNIVERSARY_INVALID_SELECTION';
   end if;
   update public.anniversary_themes set status = 'submitted', shortlisted_by = null, shortlisted_at = null, updated_at = now()
-    where region_location_id = p_region and category <> 'department' and status = 'shortlisted';
+    where region_scope_id = p_region and category <> 'department' and status = 'shortlisted';
   update public.anniversary_themes set status = 'shortlisted', shortlisted_by = p_actor, shortlisted_at = now(), updated_at = now()
     where id = any(p_ids);
 end $$;
 
-create or replace function public.anniversary_decide_region(p_region uuid, p_ids uuid[], p_actor uuid, p_approve boolean)
+create or replace function public.anniversary_decide_region(p_region text, p_ids uuid[], p_actor uuid, p_approve boolean)
 returns void language plpgsql security invoker set search_path = '' as $$
 begin
   perform pg_advisory_xact_lock(hashtextextended('anniversary:' || p_region::text, 0));
-  if (select count(*) from public.anniversary_themes where region_location_id = p_region and category <> 'department' and status = 'shortlisted') <> 3
-     or (select count(*) from public.anniversary_themes where id = any(p_ids) and region_location_id = p_region and status = 'shortlisted') <> 3 then
+  if (select count(*) from public.anniversary_themes where region_scope_id = p_region and category <> 'department' and status = 'shortlisted') <> 3
+     or (select count(*) from public.anniversary_themes where id = any(p_ids) and region_scope_id = p_region and status = 'shortlisted') <> 3 then
     raise exception 'ANNIVERSARY_SHORTLIST_CHANGED';
   end if;
   if p_approve then
@@ -85,7 +89,7 @@ begin
   end if;
 end $$;
 
-revoke all on function public.anniversary_shortlist_region(uuid, uuid[], uuid) from public, anon, authenticated;
-revoke all on function public.anniversary_decide_region(uuid, uuid[], uuid, boolean) from public, anon, authenticated;
-grant execute on function public.anniversary_shortlist_region(uuid, uuid[], uuid) to service_role;
-grant execute on function public.anniversary_decide_region(uuid, uuid[], uuid, boolean) to service_role;
+revoke all on function public.anniversary_shortlist_region(text, uuid[], uuid) from public, anon, authenticated;
+revoke all on function public.anniversary_decide_region(text, uuid[], uuid, boolean) from public, anon, authenticated;
+grant execute on function public.anniversary_shortlist_region(text, uuid[], uuid) to service_role;
+grant execute on function public.anniversary_decide_region(text, uuid[], uuid, boolean) to service_role;

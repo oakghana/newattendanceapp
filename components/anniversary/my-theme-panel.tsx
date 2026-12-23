@@ -24,20 +24,24 @@ const INSPIRATION = ["🏆 Our achievements", "🤝 Farmers and stakeholders", "
 
 export function MyThemePanel({
   dashboard,
+  userId,
   autoFocus,
   onSaved,
 }: {
   dashboard: AnniversaryDashboard
+  userId: string
   autoFocus: boolean
   onSaved: () => Promise<unknown>
 }) {
   const { mutate } = useSWRConfig()
   const { capabilities, submission, myThemes, me } = dashboard
   const isDepartment = capabilities.kind === "department"
-  const departmentTheme = isDepartment ? myThemes[0] : undefined
-  const departmentLocked = Boolean(departmentTheme && departmentTheme.status !== "draft")
+  const departmentTheme = isDepartment ? myThemes.find((theme) => theme.status === "forwarded") : undefined
+  const departmentDraft = isDepartment ? myThemes.find((theme) => theme.status === "draft") : undefined
+  const departmentLocked = Boolean(departmentTheme)
+  const submissionLockedByAnotherUser = departmentLocked
 
-  const [editing, setEditing] = useState<AnniversaryTheme | null>(departmentLocked ? null : departmentTheme ?? null)
+  const [editing, setEditing] = useState<AnniversaryTheme | null>(departmentLocked ? null : departmentDraft ?? null)
   const [title, setTitle] = useState(editing?.title ?? "")
   const [description, setDescription] = useState(editing?.description ?? "")
   const [busy, setBusy] = useState(false)
@@ -64,14 +68,14 @@ export function MyThemePanel({
     if (
       intent === "submit" &&
       isDepartment &&
-      !window.confirm("Forward this as your department's official theme? It will be locked afterwards.")
+      !window.confirm("Submit this as a theme candidate for your department? An HOD will select one candidate to forward to the Secretariat.")
     ) {
       return
     }
     setBusy(true)
     try {
       const result = await anniversaryRequest("/api/anniversary/themes", "POST", {
-        id: isDepartment ? undefined : editing?.id,
+        id: editing?.id,
         title,
         description,
         intent,
@@ -112,6 +116,24 @@ export function MyThemePanel({
     titleRef.current?.focus()
   }
 
+  const selectDepartmentTheme = async (theme: AnniversaryTheme) => {
+    if (!window.confirm(`Select “${theme.title}” as your department's one official theme for the Secretariat?`)) return
+    setBusy(true)
+    try {
+      await anniversaryRequest("/api/anniversary/review", "POST", {
+        action: "select_department",
+        themeId: theme.id,
+      })
+      await refresh()
+      toast({ title: "🏛️ Department theme selected", description: "This is now your department's official theme for the Secretariat." })
+    } catch (error) {
+      toast({ title: "Theme not selected", description: (error as Error).message, variant: "destructive" })
+      await refresh()
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const submitForm = (event: React.FormEvent) => {
     event.preventDefault()
     void save("submit")
@@ -129,7 +151,7 @@ export function MyThemePanel({
     <div className="flex flex-col gap-6">
       {submission.blockedReason && <EmptyNote emoji="🛠️">{submission.blockedReason}</EmptyNote>}
 
-      {submission.canWrite && !departmentLocked && (
+      {submission.canWrite && !submissionLockedByAnotherUser && (
         <form onSubmit={submitForm} className="flex flex-col gap-5 rounded-3xl border-2 border-gold bg-card p-5 shadow-lg sm:p-7">
           <div className="flex flex-col gap-2">
             <h2 className="font-festive text-2xl font-extrabold">
@@ -195,7 +217,7 @@ export function MyThemePanel({
               {busy
                 ? "Saving..."
                 : isDepartment
-                  ? "🚀 Forward to Secretariat"
+                  ? "📨 Submit department theme"
                   : editing?.status === "submitted"
                     ? "💚 Update my theme"
                     : "🚀 Submit my theme"}
@@ -223,7 +245,12 @@ export function MyThemePanel({
           <div className="grid gap-4 lg:grid-cols-2">
             {myThemes.map((theme) => (
               <ThemeCard key={theme.id} theme={theme}>
-                {submission.canWrite && ["draft", "submitted"].includes(theme.status) && (
+                {isDepartment && !departmentLocked && theme.status === "submitted" && submission.canWrite && (
+                  <Button size="sm" onClick={() => void selectDepartmentTheme(theme)} disabled={busy} className="bg-leaf text-cream hover:bg-leaf/90">
+                    🏆 Select for Secretariat
+                  </Button>
+                )}
+                {submission.canWrite && theme.authorId === userId && ["draft", "submitted"].includes(theme.status) && (
                   <div className="flex gap-2">
                     {!isDepartment && (
                       <Button size="sm" variant="outline" onClick={() => startEditing(theme)} disabled={busy}>

@@ -80,7 +80,7 @@ export function AnniversaryPortal({ userId, compose }: { userId: string; compose
         </TabsList>
         {capabilities.kind && (
           <TabsContent value="mine">
-            <MyThemePanel dashboard={data} autoFocus={compose} onSaved={onSaved} />
+            <MyThemePanel dashboard={data} userId={userId} autoFocus={compose} onSaved={onSaved} />
           </TabsContent>
         )}
         {(capabilities.canShortlist || capabilities.canApproveRegion) && (

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server"
 import { isPast, submissionDeadline, windowState, type AnniversaryStatus } from "@/lib/anniversary"
 import {
+  districtOfficerIdsForScope,
   getAnniversaryContext,
   jsonError,
   loadPeriod,
@@ -26,11 +27,10 @@ export async function GET() {
       const base = admin
         .from("anniversary_themes")
         .select("id", { count: "exact", head: true })
-        .neq("status", "draft")
       const { count, error } =
         kind === "department"
-          ? await base.eq("category", "department").eq("department_id", profile.departmentId!)
-          : await base.neq("category", "department").eq("author_id", userId)
+          ? await base.eq("category", "department").eq("department_id", profile.departmentId!).eq("status", "forwarded")
+          : await base.neq("category", "department").eq("author_id", userId).neq("status", "draft")
       if (error) throw error
       shouldRemind = !count
     }
@@ -40,7 +40,7 @@ export async function GET() {
       const { data, error } = await admin
         .from("anniversary_themes")
         .select("status")
-        .eq("region_location_id", region.id)
+        .eq("region_scope_id", region.scopeId)
         .neq("category", "department")
         .neq("status", "draft")
       if (error) throw error

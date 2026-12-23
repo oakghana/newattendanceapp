@@ -50,17 +50,19 @@ export async function POST(request: NextRequest) {
 
     if (kind === "department") {
       if (!profile.departmentId) return jsonError("Your profile has no department.", 409)
-      const { data: existing, error } = await themes()
-        .select("id, status")
+      const { data: departmentRows, error } = await themes()
+        .select("id, status, author_id")
         .eq("category", "department")
         .eq("department_id", profile.departmentId)
-        .maybeSingle()
       if (error) throw error
-      if (existing && existing.status !== "draft") {
-        return jsonError("Your department's theme has already been forwarded and is locked.", 409)
+      const alreadyForwarded = (departmentRows || []).find((row) => row.status !== "draft")
+      if (alreadyForwarded) {
+        return jsonError("This department has already forwarded its single official theme. It is locked.", 409)
       }
+      const ownDraft = (departmentRows || []).find((row) => row.status === "draft" && row.author_id === userId)
+      if (id && (!ownDraft || ownDraft.id !== id)) return jsonError("Only your own draft can be edited.", 403)
 
-      status = intent === "submit" ? "forwarded" : "draft"
+      status = intent === "submit" ? "submitted" : "draft"
       const values = {
         title,
         description,
@@ -68,47 +70,16 @@ export async function POST(request: NextRequest) {
         author_id: userId,
         updated_at: now,
         submitted_at: intent === "submit" ? now : null,
-        approved_by: intent === "submit" ? userId : null,
-        approved_at: intent === "submit" ? now : null,
       }
-      const result = existing
-        ? await themes().update(values).eq("id", existing.id).eq("status", "draft").select("id").maybeSingle()
+      const result = ownDraft
+        ? await themes().update(values).eq("id", ownDraft.id).eq("author_id", userId).eq("status", "draft").select("id").maybeSingle()
         : await themes()
             .insert({ ...values, category: kind, department_id: profile.departmentId })
             .select("id")
             .maybeSingle()
       if (result.error?.code === "23505") {
-        return jsonError("Another department head saved a theme just now. Please refresh.", 409)
+        return jsonError("Another department head forwarded your department's official theme first.", 409)
       }
-      if (result.error) throw result.error
-      if (!result.data) return jsonError("This theme changed while you were editing. Please refresh.", 409)
-      savedId = result.data.id
-    } else if (id) {
-      const { data: current, error } = await themes()
-        .select("id, status")
-        .eq("id", id)
-        .eq("author_id", userId)
-        .neq("category", "department")
-        .maybeSingle()
-      if (error) throw error
-      if (!current) return jsonError("Theme not found.", 404)
-      if (!["draft", "submitted"].includes(current.status)) {
-        return jsonError("This theme has been shortlisted and can no longer be edited.", 409)
-      }
-
-      status = intent === "submit" || current.status === "submitted" ? "submitted" : "draft"
-      const result = await themes()
-        .update({
-          title,
-          description,
-          status,
-          updated_at: now,
-          ...(current.status === "draft" && status === "submitted" ? { submitted_at: now } : {}),
-        })
-        .eq("id", id)
-        .eq("status", current.status)
-        .select("id")
-        .maybeSingle()
       if (result.error) throw result.error
       if (!result.data) return jsonError("This theme changed while you were editing. Please refresh.", 409)
       savedId = result.data.id
@@ -116,30 +87,68 @@ export async function POST(request: NextRequest) {
       const region = (await loadRegionResolver(admin))(profile.locationId)
       if (!region) return jsonError("Your work location is not linked to a regional office.", 409)
 
-      const { count, error: countError } = await themes()
-        .select("id", { count: "exact", head: true })
-        .eq("author_id", userId)
-      if (countError) throw countError
-      if ((count || 0) >= MAX_THEMES_PER_OFFICER) {
-        return jsonError(`You can keep up to ${MAX_THEMES_PER_OFFICER} themes. Edit or delete one first.`, 409)
-      }
+      if (id) {
+        const { data: current, error } = await themes()
+          .select("id, status, region_location_id, category")
+          .eq("id", id)
+          .eq("author_id", userId)
+          .neq("category", "department")
+          .maybeSingle()
+        if (error) throw error
+        if (!current) return jsonError("Theme not found.", 404)
+        if (current.category !== kind || current.region_location_id !== region.id) {
+          return jsonError("This theme is outside your role or region.", 403)
+        }
+        if (!["draft", "submitted"].includes(current.status)) {
+          return jsonError("This theme has been shortlisted and can no longer be edited.", 409)
+        }
 
-      status = intent === "submit" ? "submitted" : "draft"
-      const result = await themes()
-        .insert({
-          author_id: userId,
-          category: kind,
-          region_location_id: region.id,
-          department_id: profile.departmentId,
-          title,
-          description,
-          status,
-          submitted_at: intent === "submit" ? now : null,
-        })
-        .select("id")
-        .single()
-      if (result.error) throw result.error
-      savedId = result.data.id
+        status = intent === "submit" || current.status === "submitted" ? "submitted" : "draft"
+        const result = await themes()
+          .update({
+            title,
+            description,
+            status,
+            updated_at: now,
+            ...(current.status === "draft" && status === "submitted" ? { submitted_at: now } : {}),
+          })
+          .eq("id", id)
+          .eq("status", current.status)
+          .select("id")
+          .maybeSingle()
+        if (result.error?.code === "23505") {
+          return jsonError("Another Regional Manager has already submitted your region's single theme.", 409)
+        }
+        if (result.error) throw result.error
+        if (!result.data) return jsonError("This theme changed while you were editing. Please refresh.", 409)
+        savedId = result.data.id
+      } else {
+        const { count, error: countError } = await themes()
+          .select("id", { count: "exact", head: true })
+          .eq("author_id", userId)
+        if (countError) throw countError
+        if ((count || 0) >= MAX_THEMES_PER_OFFICER) {
+          return jsonError(`You can keep up to ${MAX_THEMES_PER_OFFICER} themes. Edit or delete one first.`, 409)
+        }
+
+        status = intent === "submit" ? "submitted" : "draft"
+        const result = await themes()
+          .insert({
+            author_id: userId,
+            category: kind,
+            region_location_id: region.id,
+            region_scope_id: region.scopeId,
+            department_id: profile.departmentId,
+            title,
+            description,
+            status,
+            submitted_at: intent === "submit" ? now : null,
+          })
+          .select("id")
+          .single()
+        if (result.error) throw result.error
+        savedId = result.data.id
+      }
     }
 
     await auditAnniversary(
@@ -170,7 +179,7 @@ export async function DELETE(request: NextRequest) {
     let query = admin.from("anniversary_themes").delete().eq("id", id.data).eq("status", "draft")
     query =
       capabilities.kind === "department"
-        ? query.eq("category", "department").eq("department_id", profile.departmentId!)
+        ? query.eq("category", "department").eq("department_id", profile.departmentId!).eq("author_id", userId)
         : query.eq("author_id", userId).neq("category", "department")
     const { data, error } = await query.select("id, title")
     if (error) throw error

@@ -13,6 +13,16 @@ const PARTICIPANT_ROLES = [
   "regional_leave_office",
   "regional_manager",
   "department_head",
+  "accounts_executive",
+  "hr_executive",
+  "hr_executive_officer",
+  "manager_hr",
+  "director_hr",
+  "transport_manager",
+  "research_manager",
+  "deputy_research_manager",
+  "research_deputy_manager",
+  "deputy_manager_research",
 ]
 
 export async function GET() {
@@ -25,7 +35,7 @@ export async function GET() {
     const [profiles, departments, themes, resolveRegion] = await Promise.all([
       admin
         .from("user_profiles")
-        .select("id, role, first_name, last_name, assigned_location_id, department_id")
+        .select("id, role, first_name, last_name, assigned_location_id, department_id, departments(name)")
         .in("role", PARTICIPANT_ROLES)
         .eq("is_active", true),
       admin.from("departments").select("id, name").eq("is_active", true).order("name"),
@@ -49,17 +59,20 @@ export async function GET() {
     const officers: AnniversaryParticipation["officers"] = []
 
     for (const person of profiles.data || []) {
-      const kind = getAnniversaryCapabilities(person.role).kind
+      const joinedDepartment = Array.isArray(person.departments) ? person.departments[0] : person.departments
+      const departmentName = departmentNames.get(person.department_id) || String(joinedDepartment?.name || "")
+      const kind = getAnniversaryCapabilities(person.role, departmentName).kind
       if (!kind) continue
       if (kind === "department") {
         if (person.department_id) headedDepartments.add(person.department_id)
         continue
       }
+      const resolvedRegion = resolveRegion(person.assigned_location_id)
       officers.push({
         id: person.id,
         name: `${person.first_name || ""} ${person.last_name || ""}`.trim(),
         kind,
-        region: resolveRegion(person.assigned_location_id)?.name || "No regional office",
+        region: resolvedRegion?.name || "No regional office",
         department: departmentNames.get(person.department_id) || "No department",
         submitted: submittedAuthors.has(person.id),
       })
