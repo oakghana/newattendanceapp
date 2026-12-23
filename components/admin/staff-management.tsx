@@ -146,6 +146,8 @@ const ROLE_OPTIONS = [
   ["nsp", "NSP"],
   ["regional_hr", "Regional HR Officer"],
   ["regional_manager", "Regional Manager"],
+  ["research_manager", "Research Manager"],
+  ["deputy_research_manager", "Deputy Research Manager"],
   ["secretary", "Secretary"],
   ["staff", "Staff"],
   ["transport_manager", "Transport Manager"],
@@ -1482,6 +1484,8 @@ export function StaffManagement() {
                             <SelectItem value="nsp">NSP</SelectItem>
                             {isAdministrator && <SelectItem value="regional_hr">Regional HR Officer</SelectItem>}
                             {isAdministrator && <SelectItem value="regional_manager">Regional Manager</SelectItem>}
+                            {isAdministrator && <SelectItem value="research_manager">Research Manager</SelectItem>}
+                            {isAdministrator && <SelectItem value="deputy_research_manager">Deputy Research Manager</SelectItem>}
                             {isAdministrator && <SelectItem value="secretary">Secretary</SelectItem>}
                             <SelectItem value="staff">Staff</SelectItem>
                           </>

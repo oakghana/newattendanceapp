@@ -159,7 +159,7 @@ export async function POST(request: NextRequest) {
     await auditAnniversary(
       admin,
       userId,
-      status === "draft" ? "THEME_DRAFT_SAVED" : status === "forwarded" ? "THEME_FORWARDED" : "THEME_SUBMITTED",
+      status === "draft" ? "THEME_DRAFT_SAVED" : "THEME_SUBMITTED",
       savedId,
       { title, description, status },
     )

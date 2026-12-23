@@ -22,6 +22,11 @@ export function SecretariatPanel({
   const themes = recommendedOnly
     ? secretariat.themes.filter((theme) => theme.status !== "forwarded")
     : secretariat.themes
+  const selectedRegionalScopes = new Set(
+    secretariat.themes
+      .filter((theme) => theme.category !== "department" && ["recommended", "final"].includes(theme.status) && theme.regionScopeId)
+      .map((theme) => theme.regionScopeId as string),
+  )
 
   const act = async (action: "recommend" | "unrecommend" | "final", themeId: string) => {
     setBusy(true)
@@ -44,10 +49,10 @@ export function SecretariatPanel({
           <h2 className="font-festive text-2xl font-extrabold">
             {dashboard.capabilities.isCommittee
               ? `🏆 COCOBOD Committee decision (${secretariat.themes.length})`
-              : `🏛️ Themes received (${secretariat.themes.length})`}
+              : `🏛️ Themes for QCC Management (${secretariat.themes.length})`}
           </h2>
           <p className="text-sm text-muted-foreground">
-            Secretariat review deadline: {formatAccra(dashboard.period.review_deadline)}
+            QCC Management review deadline: {formatAccra(dashboard.period.review_deadline)}
           </p>
         </div>
         {dashboard.capabilities.isSecretariat && (
@@ -65,22 +70,26 @@ export function SecretariatPanel({
 
       {themes.length === 0 ? (
         <EmptyNote emoji="📬">
-          Approved regional shortlists and forwarded departmental themes will arrive here.
+          Regional top-three selections and each department&apos;s official theme will arrive here.
         </EmptyNote>
       ) : (
         <div className="grid gap-4 lg:grid-cols-2">
           {themes.map((theme) => (
             <ThemeCard key={theme.id} theme={theme} highlighted={theme.status === "final"}>
+              {dashboard.capabilities.isSecretariat && theme.category !== "department" && theme.status === "forwarded" && selectedRegionalScopes.has(theme.regionScopeId || "") && (
+                <p className="text-sm font-semibold text-muted-foreground">✅ QCC Management has already picked this region&apos;s theme for COCOBOD.</p>
+              )}
               {theme.status !== "final" && !dashboard.finalTheme && (
                 <div className="flex flex-wrap gap-2">
-                  {dashboard.capabilities.isSecretariat && secretariat.reviewOpen && ["forwarded", "recommended"].includes(theme.status) && (
+                  {dashboard.capabilities.isSecretariat && secretariat.reviewOpen && ["forwarded", "recommended"].includes(theme.status) &&
+                    (theme.status === "recommended" || theme.category === "department" || !selectedRegionalScopes.has(theme.regionScopeId || "")) && (
                     <Button
                       size="sm"
                       variant="outline"
                       disabled={busy}
                       onClick={() => void act(theme.status === "recommended" ? "unrecommend" : "recommend", theme.id)}
                     >
-                      {theme.status === "recommended" ? "↩️ Remove recommendation" : "🏅 Recommend to the COCOBOD Committee"}
+                      {theme.status === "recommended" ? "↩️ Remove QCC selection" : "🏅 Select for COCOBOD Committee"}
                     </Button>
                   )}
                   {dashboard.capabilities.canFinalApprove && theme.status === "recommended" && (

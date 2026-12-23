@@ -347,6 +347,8 @@ export default function UserManagementClient({
                     <SelectItem value="staff">Staff</SelectItem>
                     <SelectItem value="department_head">Department Head</SelectItem>
                     <SelectItem value="regional_manager">Regional Manager</SelectItem>
+                    <SelectItem value="research_manager">Research Manager</SelectItem>
+                    <SelectItem value="deputy_research_manager">Deputy Research Manager</SelectItem>
                     <SelectItem value="regional_hr">Regional HR Officer</SelectItem>
                     <SelectItem value="admin">Admin</SelectItem>
                     <SelectItem value="nsp">NSP</SelectItem>

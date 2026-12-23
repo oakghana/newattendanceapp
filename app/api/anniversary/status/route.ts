@@ -43,7 +43,7 @@ export async function GET() {
         .select("id", { count: "exact", head: true })
         .eq("category", "department")
         .eq("department_id", profile.departmentId)
-        .eq("status", "forwarded")
+        .in("status", ["forwarded", "recommended", "final"])
       if (error) throw error
       departmentOutstanding = !count
       shouldRemind = shouldRemind || departmentOutstanding
@@ -73,9 +73,9 @@ export async function GET() {
       const forwarded = statuses.some((status) => ["forwarded", "recommended", "final"].includes(status))
 
       if (!forwarded && capabilities.canShortlist && shortlistedRows.length === 0 && statuses.filter((status) => status === "submitted").length >= 3) {
-        regionalNotice = "At least three themes are in. Please shortlist exactly three for your Regional Manager."
+        regionalNotice = "New theme ideas are in. Pick your region's top three for the Regional Manager."
       } else if (!forwarded && capabilities.canApproveRegion && shortlistedRows.length === 3 && !approvedShortlist) {
-        regionalNotice = "Three themes are waiting for your Regional Manager approval."
+        regionalNotice = "Regional HR picked three. Approve the shortlist to send it to QCC Management."
       }
     }
 

@@ -40,11 +40,12 @@ export function AnniversaryPortal({ userId, compose }: { userId: string; compose
 
   const { capabilities } = data
   const onSaved = () => mutate()
+  const departmentReminderFocus = compose && capabilities.departmentHod && !data.departmentThemes.some((theme) => ["forwarded", "recommended", "final"].includes(theme.status))
   const tabs = [
     capabilities.kind && { value: "mine", label: "✍️ My theme" },
     capabilities.departmentHod && { value: "department", label: "🏢 Department theme" },
-    (capabilities.canShortlist || capabilities.canApproveRegion || capabilities.kind === "district") && { value: "regional", label: "🗳️ Choose the regional finalist" },
-    capabilities.isSecretariat && { value: "secretariat", label: "🏛️ Secretariat review" },
+    (capabilities.canShortlist || capabilities.canApproveRegion) && { value: "regional", label: "🌟 Regional selection" },
+    capabilities.isSecretariat && { value: "secretariat", label: "🏛️ QCC Management" },
     capabilities.isCommittee && { value: "committee", label: "🏆 COCOBOD committee decision" },
     capabilities.isSecretariat && { value: "participation", label: "📊 Participation" },
     capabilities.isSecretariat && { value: "period", label: "⏰ Submission period" },
@@ -68,7 +69,7 @@ export function AnniversaryPortal({ userId, compose }: { userId: string; compose
         </section>
       )}
 
-      <Tabs defaultValue={tabs[0]?.value} className="min-w-0 gap-5">
+      <Tabs defaultValue={departmentReminderFocus ? "department" : tabs[0]?.value} className="min-w-0 gap-5">
         <TabsList className="h-auto w-full flex-wrap justify-start gap-2 bg-transparent p-0">
           {tabs.map((tab) => (
             <TabsTrigger
@@ -82,15 +83,15 @@ export function AnniversaryPortal({ userId, compose }: { userId: string; compose
         </TabsList>
         {capabilities.kind && (
           <TabsContent value="mine">
-            <MyThemePanel dashboard={data} userId={userId} mode="personal" autoFocus={compose} onSaved={onSaved} />
+            <MyThemePanel dashboard={data} userId={userId} mode="personal" autoFocus={compose && !departmentReminderFocus} onSaved={onSaved} />
           </TabsContent>
         )}
         {capabilities.departmentHod && (
           <TabsContent value="department">
-            <MyThemePanel dashboard={data} userId={userId} mode="department" autoFocus={compose && !capabilities.kind} onSaved={onSaved} />
+            <MyThemePanel dashboard={data} userId={userId} mode="department" autoFocus={departmentReminderFocus || (compose && !capabilities.kind)} onSaved={onSaved} />
           </TabsContent>
         )}
-        {(capabilities.canShortlist || capabilities.canApproveRegion || capabilities.kind === "district") && (
+        {(capabilities.canShortlist || capabilities.canApproveRegion) && (
           <TabsContent value="regional">
             <RegionalPanel dashboard={data} onSaved={onSaved} />
           </TabsContent>

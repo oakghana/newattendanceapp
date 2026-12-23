@@ -189,6 +189,7 @@ export async function toThemes(admin: Admin, rows: any[]): Promise<AnniversaryTh
     description: row.description,
     status: row.status,
     category: row.category,
+    regionScopeId: row.region_scope_id ?? null,
     submittedAt: row.submitted_at,
     updatedAt: row.updated_at,
     authorName: authorNames.get(row.author_id) || "Staff member",
