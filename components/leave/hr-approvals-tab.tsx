@@ -60,7 +60,7 @@ interface LeaveRequest {
   memo_body?: string | null
   memo_reference?: string | null
   reference_number?: string | null
-  adjustment_breakdown?: { memo_through?: Partial<MemoThroughFields> | null } | null
+  adjustment_breakdown?: { memo_through?: Partial<MemoThroughFields> | null; outstanding_days?: number | null } | null
   memo_office_subject?: string | null
   memo_office_body?: string | null
   memo_office_cc?: string | null
@@ -1286,7 +1286,7 @@ export function HrApprovalsTab() {
   // ── Reject ────────────────────────────────────────────────────────────────
   const handleReject = async (reqId: string, note: string) => {
     if (!note.trim()) {
-      toast({ title: 'Note required', description: 'Please enter a reason before rejecting.', variant: 'destructive' })
+      toast({ title: 'Correction note required', description: 'Explain what the HR Leave Office must correct before resubmitting.', variant: 'destructive' })
       return
     }
     try {
@@ -1306,7 +1306,7 @@ export function HrApprovalsTab() {
             variant: 'destructive',
           })
         } else {
-          throw new Error(data.error || 'Rejection failed')
+          throw new Error(data.error || 'Could not return this memo for correction')
         }
       } else {
         toast({ title: 'Memo returned to HR Office', description: data.message || 'The memo is back in the HR Leave Office queue for corrections.' })

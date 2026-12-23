@@ -102,9 +102,8 @@ export async function PATCH(request: Request) {
       .eq("id", 1)
       .maybeSingle()
     if (readError) return NextResponse.json({ error: "Unable to save the permanent CC list." }, { status: 500 })
-    if (!current) return NextResponse.json({ error: "System settings are not initialized." }, { status: 503 })
 
-    const existingSettings = toSettingsRecord(current.settings)
+    const existingSettings = toSettingsRecord(current?.settings)
     const updatedAt = new Date().toISOString()
     const updatedByName = [auth.profile.first_name, auth.profile.last_name].filter(Boolean).join(" ").trim() || "HR Office"
     const settings = {
@@ -117,16 +116,24 @@ export async function PATCH(request: Request) {
       },
     }
 
-    let updateQuery = auth.admin
-      .from("system_settings")
-      .update({ settings, updated_at: updatedAt })
-      .eq("id", 1)
-    updateQuery = current.updated_at == null
-      ? updateQuery.is("updated_at", null)
-      : updateQuery.eq("updated_at", current.updated_at)
-    const { data: updated, error: updateError } = await updateQuery.select("id").maybeSingle()
-    if (updateError) return NextResponse.json({ error: "Unable to save the permanent CC list." }, { status: 500 })
-    if (!updated) return NextResponse.json({ error: "Settings changed while you were editing. Reload and try again." }, { status: 409 })
+    if (current) {
+      let updateQuery = auth.admin
+        .from("system_settings")
+        .update({ settings, updated_at: updatedAt })
+        .eq("id", 1)
+      updateQuery = current.updated_at == null
+        ? updateQuery.is("updated_at", null)
+        : updateQuery.eq("updated_at", current.updated_at)
+      const { data: updated, error: updateError } = await updateQuery.select("id").maybeSingle()
+      if (updateError) return NextResponse.json({ error: "Unable to save the permanent CC list." }, { status: 500 })
+      if (!updated) return NextResponse.json({ error: "Settings changed while you were editing. Reload and try again." }, { status: 409 })
+    } else {
+      const { error: insertError } = await auth.admin.from("system_settings").insert({ id: 1, settings, updated_at: updatedAt })
+      if (insertError?.code === "23505") {
+        return NextResponse.json({ error: "Settings changed while you were editing. Reload and try again." }, { status: 409 })
+      }
+      if (insertError) return NextResponse.json({ error: "Unable to initialize the permanent CC settings." }, { status: 500 })
+    }
 
     return NextResponse.json({ success: true, permanentCc, updatedAt, updatedByName }, { headers: cacheHeaders() })
   } catch (error) {
