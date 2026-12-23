@@ -323,6 +323,7 @@ export function SecretaryMemosClient({ profile, loanMemos, leaveMemos, approvedM
     subject: string
     body: string
     changeReason?: string
+    through?: { title: string; organization: string; office: string }
     table?: { entitled_label: string; granted_days: number; start_date: string; end_date: string; remarks: string }
   }): Promise<boolean> => {
     if (!isAdministrator || !leaveMemoEditor) return false
@@ -339,6 +340,7 @@ export function SecretaryMemosClient({ profile, loanMemos, leaveMemos, approvedM
           memoSubject: draft.subject,
           memoBody: draft.body,
           changeReason: draft.changeReason,
+          ...(draft.through ? { memoThrough: draft.through } : {}),
           ...(draft.table ? { table: draft.table } : {}),
         }),
       })
@@ -1206,6 +1208,7 @@ export function SecretaryMemosClient({ profile, loanMemos, leaveMemos, approvedM
             previewDescription="Administrator correction: saving updates the approved memo for future views and downloads. Previously downloaded copies remain unchanged, and every change is audited."
             permanentCcRecipients={[...DEFAULT_PERMANENT_LEAVE_MEMO_CC]}
             canEditDraft
+            canEditThrough
             editReasonRequired
             editButtonLabel="Edit approved memo"
             saveButtonLabel="Save correction"

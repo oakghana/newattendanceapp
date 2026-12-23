@@ -5,6 +5,7 @@ import { calculateAnnualLeaveMemoBreakdown, extractAlreadyEnjoyedDays, getNextWo
 import { resolveEntitlementFromProfile } from "@/lib/annual-leave-entitlement"
 import { normalizeAnnualLeaveMemoContent, stripAnnualLeavePeriodSentence, syncAnnualLeaveMemoDates } from "@/lib/annual-leave-memo-content"
 import { formatDateDDMMYYYY } from "@/lib/date-utils"
+import { validateMemoThrough } from "@/lib/leave-memo-through"
 
 const APPROVED_STATUSES = new Set(["approved", "hr_approved", "regional_manager_approved"])
 
@@ -181,6 +182,15 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ error: "Approved memo editing is only available after final approval." }, { status: 409 })
     }
 
+    const hasThrough = Object.prototype.hasOwnProperty.call(body, "memoThrough") && body.memoThrough !== undefined
+    const memoThroughInput = hasThrough ? validateMemoThrough(body.memoThrough) : null
+    if (hasThrough && !memoThroughInput) {
+      return NextResponse.json({ error: "Complete all THRO fields and keep each value within the allowed length." }, { status: 400 })
+    }
+    if (hasThrough && !approved) {
+      return NextResponse.json({ error: "THRO can be corrected here only after final approval." }, { status: 409 })
+    }
+
     const changeReason = String(body.changeReason || "").trim()
     if ((hasMemoContent || approved) && (changeReason.length < 5 || changeReason.length > 1000)) {
       return NextResponse.json({ error: "Enter a change reason between 5 and 1,000 characters." }, { status: 400 })
@@ -318,6 +328,21 @@ export async function PATCH(request: NextRequest) {
     const editedAt = new Date().toISOString()
     const nextBreakdown: Record<string, unknown> = { ...currentBreakdown }
     if (officeMemoTable) nextBreakdown.office_memo_table = officeMemoTable
+    const previousMemoThrough = isRecord(currentBreakdown.memo_through) ? currentBreakdown.memo_through : null
+    const throughChanged = Boolean(memoThroughInput) && (
+      !previousMemoThrough
+      || previousMemoThrough.title !== memoThroughInput!.title
+      || previousMemoThrough.organization !== memoThroughInput!.organization
+      || previousMemoThrough.office !== memoThroughInput!.office
+    )
+    if (memoThroughInput && throughChanged) {
+      nextBreakdown.memo_through = {
+        ...memoThroughInput,
+        updated_at: editedAt,
+        updated_by: context.user.id,
+        updated_role: "admin",
+      }
+    }
     const updatePayload: Record<string, unknown> = {
       preferred_start_date: startDate,
       preferred_end_date: endDate,
@@ -326,7 +351,7 @@ export async function PATCH(request: NextRequest) {
       auto_calculated_end_date: endDate,
       adjusted_days: grantedDays,
       ...(!approved ? { requested_days: dateSpanDays, original_requested_days: existing.original_requested_days ?? existing.requested_days ?? dateSpanDays } : {}),
-      ...(officeMemoTable ? { adjustment_breakdown: nextBreakdown } : {}),
+      ...(officeMemoTable || throughChanged ? { adjustment_breakdown: nextBreakdown } : {}),
       ...(hasMemoContent || approved ? {
         memo_draft_subject: memoSubject || null,
         memo_draft_body: memoBody || null,
@@ -407,6 +432,7 @@ export async function PATCH(request: NextRequest) {
         memo_subject: existing.memo_draft_subject || existing.memo_subject,
         memo_body: existing.memo_draft_body || existing.memo_body,
         office_memo_table: currentBreakdown.office_memo_table || currentBreakdown.regional_manager_memo_table || null,
+        memo_through: previousMemoThrough,
       },
       new_values: {
         preferred_start_date: startDate,
@@ -418,6 +444,7 @@ export async function PATCH(request: NextRequest) {
         memo_subject: memoSubject,
         memo_body: memoBody,
         office_memo_table: officeMemoTable,
+        memo_through: throughChanged ? nextBreakdown.memo_through : previousMemoThrough,
       },
       details: {
         reason: changeReason,

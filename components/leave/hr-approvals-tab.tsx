@@ -415,6 +415,7 @@ export function QccMemoPreviewModal({
   previewDescription,
   permanentCcRecipients,
   canEditDraft = false,
+  canEditThrough = false,
   onSaveDraft,
   draftSaving = false,
   editReasonRequired = false,
@@ -436,7 +437,8 @@ export function QccMemoPreviewModal({
   previewDescription?: string
   permanentCcRecipients: string[]
   canEditDraft?: boolean
-  onSaveDraft?: (draft: { subject: string; body: string; table?: MemoTableSavePayload; changeReason?: string }) => Promise<boolean>
+  canEditThrough?: boolean
+  onSaveDraft?: (draft: { subject: string; body: string; table?: MemoTableSavePayload; changeReason?: string; through?: MemoThroughFields }) => Promise<boolean>
   draftSaving?: boolean
   editReasonRequired?: boolean
   editButtonLabel?: string
@@ -447,6 +449,7 @@ export function QccMemoPreviewModal({
   const [draftBody, setDraftBody] = useState("")
   const [draftMemoTable, setDraftMemoTable] = useState<MemoTableDraft | null>(null)
   const [draftChangeReason, setDraftChangeReason] = useState("")
+  const [draftThrough, setDraftThrough] = useState<MemoThroughFields | null>(null)
   const [savingDraft, setSavingDraft] = useState(false)
 
   // Resolve the best available signature: inline drawn > stored profile
@@ -487,7 +490,13 @@ export function QccMemoPreviewModal({
     organization: 'QUALITY CONTROL COMPANY LIMITED',
     office: dept || 'HEAD OFFICE',
   }
-  const resolvedThrough = normalizeMemoThrough(memoThrough || req.adjustment_breakdown?.memo_through, throughDefaults)
+  const savedThrough = normalizeMemoThrough(memoThrough || req.adjustment_breakdown?.memo_through, throughDefaults)
+  const resolvedThrough = editingDraft && canEditThrough && draftThrough ? draftThrough : savedThrough
+  const isThroughValid = !(editingDraft && canEditThrough && draftThrough) || (
+    draftThrough.title.trim().length > 0 && draftThrough.title.length <= 120
+    && draftThrough.organization.trim().length > 0 && draftThrough.organization.length <= 160
+    && draftThrough.office.trim().length > 0 && draftThrough.office.length <= 120
+  )
   const computedEndDate = annualMemoDates?.endDate.toISOString().slice(0, 10) || ''
   const savedEndDate = String(req.hr_approved_end_date || req.adjusted_end_date || '')
   const endDate = isAnnualMemo ? (savedEndDate || computedEndDate) : (savedEndDate || req.preferred_end_date || '')
@@ -615,18 +624,26 @@ export function QccMemoPreviewModal({
     setDraftSubject(previewSubject)
     setDraftBody(previewBodyForSave)
     setDraftMemoTable({ ...memoTableDefaults })
+    setDraftThrough({ ...savedThrough })
     setDraftChangeReason("")
     setEditingDraft(true)
   }
 
   const saveEditedDraft = async () => {
-    if (!onSaveDraft || !isMemoTableValid || (editReasonRequired && draftChangeReason.trim().length < requiredReasonLength)) return
+    if (!onSaveDraft || !isMemoTableValid || !isThroughValid || (editReasonRequired && draftChangeReason.trim().length < requiredReasonLength)) return
     setSavingDraft(true)
     try {
       const saved = await onSaveDraft({
         subject: previewSubject,
         body: previewBodyForSave,
         ...(editReasonRequired ? { changeReason: draftChangeReason.trim() } : {}),
+        ...(canEditThrough && draftThrough ? {
+          through: {
+            title: draftThrough.title.trim(),
+            organization: draftThrough.organization.trim(),
+            office: draftThrough.office.trim(),
+          },
+        } : {}),
         ...(isAnnualMemo ? {
           table: {
             entitled_label: tableEntitledLabel.trim(),
@@ -682,6 +699,41 @@ export function QccMemoPreviewModal({
                 className="resize-y bg-white"
               />
             </div>
+            {canEditThrough && draftThrough && (
+              <fieldset className="grid gap-3 rounded-lg border border-slate-200 bg-white p-3 sm:grid-cols-3">
+                <legend className="px-1 text-xs font-semibold text-slate-700">THRO (through) section</legend>
+                <div className="space-y-1">
+                  <label htmlFor={`memo-through-title-${req.id}`} className="text-xs font-medium text-slate-600">Title</label>
+                  <Input
+                    id={`memo-through-title-${req.id}`}
+                    value={draftThrough.title}
+                    maxLength={120}
+                    aria-invalid={draftThrough.title.trim().length === 0}
+                    onChange={(event) => setDraftThrough((current) => ({ ...(current || savedThrough), title: event.target.value }))}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor={`memo-through-organization-${req.id}`} className="text-xs font-medium text-slate-600">Organization</label>
+                  <Input
+                    id={`memo-through-organization-${req.id}`}
+                    value={draftThrough.organization}
+                    maxLength={160}
+                    aria-invalid={draftThrough.organization.trim().length === 0}
+                    onChange={(event) => setDraftThrough((current) => ({ ...(current || savedThrough), organization: event.target.value }))}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor={`memo-through-office-${req.id}`} className="text-xs font-medium text-slate-600">Office / region</label>
+                  <Input
+                    id={`memo-through-office-${req.id}`}
+                    value={draftThrough.office}
+                    maxLength={120}
+                    aria-invalid={draftThrough.office.trim().length === 0}
+                    onChange={(event) => setDraftThrough((current) => ({ ...(current || savedThrough), office: event.target.value }))}
+                  />
+                </div>
+              </fieldset>
+            )}
             {isAnnualMemo && (
               <fieldset className="grid gap-3 rounded-lg border border-slate-200 bg-white p-3 sm:grid-cols-2">
                 <legend className="px-1 text-xs font-semibold text-slate-700">Annual leave table fields</legend>
@@ -914,7 +966,7 @@ export function QccMemoPreviewModal({
               <Button type="button" size="sm" variant="outline" onClick={() => setEditingDraft(false)} disabled={savingDraft || draftSaving}>
                 Cancel edit
               </Button>
-              <Button type="button" size="sm" onClick={() => void saveEditedDraft()} disabled={savingDraft || draftSaving || !draftSubject.trim() || !draftBody.trim() || !isMemoTableValid || (editReasonRequired && draftChangeReason.trim().length < requiredReasonLength)}>
+              <Button type="button" size="sm" onClick={() => void saveEditedDraft()} disabled={savingDraft || draftSaving || !draftSubject.trim() || !draftBody.trim() || !isMemoTableValid || !isThroughValid || (editReasonRequired && draftChangeReason.trim().length < requiredReasonLength)}>
                 {savingDraft || draftSaving ? "Saving…" : saveButtonLabel}
               </Button>
             </>
