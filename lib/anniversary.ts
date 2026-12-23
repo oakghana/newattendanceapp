@@ -1,0 +1,198 @@
+import { isAdminRole, isHrExecutiveRole, normalizeAppRole } from "@/lib/role-capabilities"
+
+export const ANNIVERSARY_PATH = "/dashboard/anniversary-theme"
+export const ANNIVERSARY_STATUS_KEY = "/api/anniversary/status"
+
+export const ANNIVERSARY_ROUTE_ROLES = [
+  "district_officer",
+  "regional_hr",
+  "regional_manager",
+  "department_head",
+  "hr",
+  "hr_executive",
+  "hr_executive_officer",
+  "manager_hr",
+  "director_hr",
+  "hr_manager",
+  "hr_director",
+  "managing_director",
+  "admin",
+  "super_admin",
+  "god",
+]
+
+export const SUCCESS_MESSAGE = "✅ YOUR ANNIVERSARY THEME HAS BEEN SUBMITTED SUCCESSFULLY!"
+export const SUCCESS_DETAIL = "Thank you for contributing to COCOBOD's 80th Anniversary celebration. 🎉"
+export const CLOSED_TITLE = "THE ANNIVERSARY THEME SUBMISSION PERIOD HAS CLOSED."
+export const CLOSED_DETAIL =
+  "Thank you for participating in the COCOBOD 80th Anniversary Theme Submission exercise."
+
+export type AnniversaryKind = "district" | "regional_hr" | "regional_manager" | "department"
+export type ThemeStatus = "draft" | "submitted" | "shortlisted" | "forwarded" | "recommended" | "final"
+export type WindowState = "unscheduled" | "scheduled" | "open" | "closed"
+
+export const STATUS_LABELS: Record<ThemeStatus, string> = {
+  draft: "✏️ Draft",
+  submitted: "📨 Submitted",
+  shortlisted: "⭐ Regional shortlist",
+  forwarded: "🚀 With Secretariat",
+  recommended: "🏅 Recommended",
+  final: "🏆 Official theme",
+}
+
+export interface AnniversaryCapabilities {
+  authorised: boolean
+  kind: AnniversaryKind | null
+  canShortlist: boolean
+  canApproveRegion: boolean
+  isSecretariat: boolean
+  canFinalApprove: boolean
+}
+
+export function getAnniversaryCapabilities(role?: string | null): AnniversaryCapabilities {
+  const normalized = normalizeAppRole(role)
+  const kind: AnniversaryKind | null =
+    normalized === "district_officer"
+      ? "district"
+      : normalized === "regional_hr"
+        ? "regional_hr"
+        : normalized === "regional_manager"
+          ? "regional_manager"
+          : normalized === "department_head"
+            ? "department"
+            : null
+  const isSecretariat =
+    isAdminRole(normalized) || isHrExecutiveRole(normalized) || normalized === "managing_director"
+
+  return {
+    authorised: kind !== null || isSecretariat,
+    kind,
+    canShortlist: normalized === "regional_hr",
+    canApproveRegion: normalized === "regional_manager",
+    isSecretariat,
+    canFinalApprove: normalized === "managing_director",
+  }
+}
+
+export interface PeriodSettings {
+  opens_at: string | null
+  closes_at: string | null
+  regional_deadline: string | null
+  department_deadline: string | null
+  review_deadline: string | null
+  manually_closed: boolean
+}
+
+export function submissionDeadline(settings: PeriodSettings, kind: AnniversaryKind | null) {
+  if (kind === "department") return settings.department_deadline ?? settings.closes_at
+  return settings.closes_at
+}
+
+export function windowState(
+  settings: PeriodSettings,
+  kind: AnniversaryKind | null,
+  now = new Date(),
+): WindowState {
+  const closes = submissionDeadline(settings, kind)
+  if (!settings.opens_at || !closes) return "unscheduled"
+  if (settings.manually_closed) return "closed"
+  if (now < new Date(settings.opens_at)) return "scheduled"
+  return now <= new Date(closes) ? "open" : "closed"
+}
+
+export function isPast(value: string | null, now = new Date()) {
+  return Boolean(value) && now > new Date(value as string)
+}
+
+export function formatAccra(value: string | null) {
+  if (!value) return "Not yet set"
+  return `${new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Africa/Accra",
+    weekday: "short",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(new Date(value))} GMT`
+}
+
+export interface AnniversaryTheme {
+  id: string
+  title: string
+  description: string
+  status: ThemeStatus
+  category: AnniversaryKind
+  submittedAt: string | null
+  updatedAt: string
+  authorName: string
+  origin: string
+}
+
+export interface AnniversaryStatus {
+  shouldRemind: boolean
+  state: WindowState
+  deadline: string | null
+  regionalNotice: string | null
+}
+
+export interface AnniversaryDashboard {
+  me: {
+    name: string
+    employeeId: string
+    position: string
+    department: string
+    region: string | null
+  }
+  capabilities: AnniversaryCapabilities
+  period: PeriodSettings
+  submission: {
+    state: WindowState
+    deadline: string | null
+    canWrite: boolean
+    blockedReason: string | null
+  }
+  myThemes: AnniversaryTheme[]
+  regional: {
+    regionName: string
+    themes: AnniversaryTheme[]
+    forwarded: boolean
+    decisionsOpen: boolean
+  } | null
+  secretariat: {
+    themes: AnniversaryTheme[]
+    reviewOpen: boolean
+  } | null
+  finalTheme: AnniversaryTheme | null
+}
+
+export interface AnniversaryParticipation {
+  officers: Array<{
+    id: string
+    name: string
+    kind: Exclude<AnniversaryKind, "department">
+    region: string
+    department: string
+    submitted: boolean
+  }>
+  departments: Array<{ id: string; name: string; hasHead: boolean; forwarded: boolean }>
+  awaitingApproval: string[]
+}
+
+export async function anniversaryFetcher<T>(url: string): Promise<T> {
+  const response = await fetch(url, { cache: "no-store" })
+  const json = await response.json().catch(() => ({}))
+  if (!response.ok) throw new Error(json.error || "Something went wrong. Please try again.")
+  return json as T
+}
+
+export async function anniversaryRequest(url: string, method: "POST" | "DELETE", body?: unknown) {
+  const response = await fetch(url, {
+    method,
+    headers: body ? { "Content-Type": "application/json" } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  })
+  const json = await response.json().catch(() => ({}))
+  if (!response.ok) throw new Error(json.error || "Something went wrong. Please try again.")
+  return json
+}

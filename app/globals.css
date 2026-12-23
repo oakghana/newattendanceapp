@@ -3,6 +3,37 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* 80th Anniversary celebration palette */
+@theme inline {
+  --color-cocoa: #3a1d0f;
+  --color-gold: #f4b41a;
+  --color-leaf: #1d6b42;
+  --color-cream: #fff7e6;
+  --color-pod: #c8481a;
+  --font-festive: var(--font-anniversary), ui-rounded, system-ui, sans-serif;
+}
+
+@keyframes anniversary-confetti {
+  from {
+    opacity: 1;
+    transform: translate3d(0, -10vh, 0) rotate(0deg);
+  }
+  to {
+    opacity: 0.9;
+    transform: translate3d(var(--drift), 110vh, 0) rotate(720deg);
+  }
+}
+
+@keyframes anniversary-bob {
+  0%,
+  100% {
+    transform: translateY(0) rotate(-4deg);
+  }
+  50% {
+    transform: translateY(-6px) rotate(4deg);
+  }
+}
+
 :root {
   /* Updated to match the reference image - pure white background with subtle shadows */
   --background: oklch(1 0 0); /* Pure white background like reference */

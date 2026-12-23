@@ -1,0 +1,107 @@
+"use client"
+
+import useSWR from "swr"
+import { Button } from "@/components/ui/button"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { anniversaryFetcher, type AnniversaryDashboard } from "@/lib/anniversary"
+import { EmptyNote, festiveFont } from "./festive"
+import { AnniversaryHero } from "./hero"
+import { MyThemePanel } from "./my-theme-panel"
+import { ParticipationPanel } from "./participation-panel"
+import { PeriodManager } from "./period-manager"
+import { RegionalPanel } from "./regional-panel"
+import { SecretariatPanel } from "./secretariat-panel"
+
+export function AnniversaryPortal({ userId, compose }: { userId: string; compose: boolean }) {
+  const { data, error, mutate } = useSWR<AnniversaryDashboard>(
+    `/api/anniversary?u=${userId}`,
+    anniversaryFetcher,
+    { refreshInterval: 60_000 },
+  )
+
+  if (!data) {
+    return (
+      <div className={`${festiveFont.variable} flex flex-col gap-4 py-10`}>
+        {error ? (
+          <>
+            <EmptyNote emoji="⚠️">{error.message}</EmptyNote>
+            <Button onClick={() => void mutate()} className="self-center">
+              Try again
+            </Button>
+          </>
+        ) : (
+          <p role="status" className="text-center text-muted-foreground">
+            Setting up the celebration... 🎉
+          </p>
+        )}
+      </div>
+    )
+  }
+
+  const { capabilities } = data
+  const onSaved = () => mutate()
+  const tabs = [
+    capabilities.kind && { value: "mine", label: "✍️ My theme" },
+    (capabilities.canShortlist || capabilities.canApproveRegion) && { value: "regional", label: "🗳️ Regional selection" },
+    capabilities.isSecretariat && { value: "secretariat", label: "🏛️ Secretariat review" },
+    capabilities.isSecretariat && { value: "participation", label: "📊 Participation" },
+    capabilities.isSecretariat && { value: "period", label: "⏰ Submission period" },
+  ].filter(Boolean) as Array<{ value: string; label: string }>
+
+  return (
+    <div className={`${festiveFont.variable} flex min-w-0 flex-col gap-6`}>
+      <AnniversaryHero dashboard={data} />
+
+      {data.finalTheme && (
+        <section aria-labelledby="official-theme" className="flex flex-col items-center gap-2 rounded-3xl bg-gold px-6 py-8 text-center text-cocoa">
+          <h2 id="official-theme" className="text-sm font-bold">
+            🏆 THE OFFICIAL 80th ANNIVERSARY THEME 🏆
+          </h2>
+          <p className="text-balance font-festive text-3xl font-extrabold leading-tight sm:text-4xl">
+            &ldquo;{data.finalTheme.title}&rdquo;
+          </p>
+          <p className="text-sm">
+            Proposed by {data.finalTheme.authorName} · {data.finalTheme.origin} 👏
+          </p>
+        </section>
+      )}
+
+      <Tabs defaultValue={tabs[0]?.value} className="min-w-0 gap-5">
+        <TabsList className="h-auto w-full flex-wrap justify-start gap-2 bg-transparent p-0">
+          {tabs.map((tab) => (
+            <TabsTrigger
+              key={tab.value}
+              value={tab.value}
+              className="h-10 flex-none rounded-full border border-border px-4 font-festive text-base font-bold data-[state=active]:border-cocoa data-[state=active]:bg-cocoa data-[state=active]:text-gold"
+            >
+              {tab.label}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+        {capabilities.kind && (
+          <TabsContent value="mine">
+            <MyThemePanel dashboard={data} autoFocus={compose} onSaved={onSaved} />
+          </TabsContent>
+        )}
+        {(capabilities.canShortlist || capabilities.canApproveRegion) && (
+          <TabsContent value="regional">
+            <RegionalPanel dashboard={data} onSaved={onSaved} />
+          </TabsContent>
+        )}
+        {capabilities.isSecretariat && (
+          <>
+            <TabsContent value="secretariat">
+              <SecretariatPanel dashboard={data} onSaved={onSaved} />
+            </TabsContent>
+            <TabsContent value="participation">
+              <ParticipationPanel />
+            </TabsContent>
+            <TabsContent value="period">
+              <PeriodManager key={JSON.stringify(data.period)} dashboard={data} onSaved={onSaved} />
+            </TabsContent>
+          </>
+        )}
+      </Tabs>
+    </div>
+  )
+}
