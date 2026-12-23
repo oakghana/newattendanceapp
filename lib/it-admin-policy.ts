@@ -79,6 +79,42 @@ type AdminClient = {
   from: (table: string) => any
 }
 
+export async function isDistrictOfficerLocation(
+  adminDb: AdminClient,
+  locationId?: string | null,
+): Promise<boolean> {
+  const id = String(locationId || "").trim()
+  if (!id || id === "none") return false
+
+  const [locationResult, mappingResult] = await Promise.all([
+    adminDb
+      .from("geofence_locations")
+      .select("name, location_type, district_id")
+      .eq("id", id)
+      .maybeSingle(),
+    adminDb
+      .from("region_location_mappings")
+      .select("id")
+      .eq("district_location_id", id)
+      .limit(1),
+  ])
+
+  if (locationResult.error) throw locationResult.error
+  if (mappingResult.error) throw mappingResult.error
+
+  const location = locationResult.data
+  if (!location) return false
+  const locationName = String(location.name || "").toLowerCase()
+  const locationType = String(location.location_type || "").toLowerCase().replace(/[\s-]+/g, "_")
+  return Boolean(
+    location.district_id ||
+    locationType === "district" ||
+    locationType.includes("district") ||
+    locationName.includes("district") ||
+    (mappingResult.data || []).length > 0,
+  )
+}
+
 export async function canUpdateStaffByITAdmin(
   adminDb: AdminClient,
   admin: AdminProfile,

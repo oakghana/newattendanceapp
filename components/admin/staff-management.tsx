@@ -1250,8 +1250,9 @@ export function StaffManagement() {
                         </SelectContent>
                       </Select>
                       <p className="text-xs text-muted-foreground mt-2 leading-relaxed">
-                        Each staff member must be assigned to their actual work location for accurate attendance
-                        tracking
+                        {newStaff.role === "district_officer"
+                          ? "District Officers require a district office or mapped district location. Regional IT Admins may assign only within their assigned region."
+                          : "Each staff member must be assigned to their actual work location for accurate attendance tracking."}
                       </p>
                     </div>
                     <div>
@@ -1543,7 +1544,9 @@ export function StaffManagement() {
                       </SelectContent>
                     </Select>
                     <p className="text-xs text-muted-foreground mt-1">
-                      Staff must be assigned to their actual work location
+                      {editingStaff.role === "district_officer"
+                        ? "District Officers require a district office or mapped district location. Regional IT Admins may assign only within their assigned region."
+                        : "Staff must be assigned to their actual work location."}
                     </p>
                   </div>
                   <div>

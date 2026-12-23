@@ -4,7 +4,7 @@ import { type NextRequest, NextResponse } from "next/server"
 import { isNonRegionalLocation } from "@/lib/location-mappings"
 import { isHodExemptRole } from "@/lib/hr-workflow"
 import { resolveOwnedLocationIdsForRegionalOffice } from "@/lib/regional-manager-scope"
-import { canItAdminCreateRole, canUpdateStaffByITAdmin, canViewStaffByITAdmin, getEffectiveItAdminScope, IT_ADMIN_CREATABLE_ROLES, normalizeItAdminScope, resolveItAdminRegionId } from "@/lib/it-admin-policy"
+import { canItAdminCreateRole, canUpdateStaffByITAdmin, canViewStaffByITAdmin, getEffectiveItAdminScope, IT_ADMIN_CREATABLE_ROLES, isDistrictOfficerLocation, normalizeItAdminScope, resolveItAdminRegionId } from "@/lib/it-admin-policy"
 
 export async function GET(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
@@ -295,17 +295,13 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
 
     const normalizedMergedRole = String(mergedRole || "").trim().toLowerCase().replace(/[\s-]+/g, "_")
     if (normalizedMergedRole === "district_officer") {
-      if (!mergedAssignedLocationId || mergedAssignedLocationId === "none") return NextResponse.json({ error: "District Officers must be assigned to a district location" }, { status: 400 })
-      const { data: districtLocation } = await adminSupabase.from("geofence_locations").select("name, location_type, district_id").eq("id", mergedAssignedLocationId).maybeSingle()
-      const locationName = String(districtLocation?.name || "").toLowerCase()
-      const locationType = String(districtLocation?.location_type || "").toLowerCase().replace(/[\s-]+/g, "_")
-      const isDistrictLocation = Boolean(
-        districtLocation?.district_id ||
-        locationType === "district" ||
-        locationType.includes("district") ||
-        locationName.includes("district"),
-      )
-      if (!districtLocation || !isDistrictLocation) return NextResponse.json({ error: "District Officers can only be assigned to district locations" }, { status: 400 })
+      if (!mergedAssignedLocationId || mergedAssignedLocationId === "none") {
+        return NextResponse.json({ error: "District Officers must be assigned to a district location." }, { status: 400 })
+      }
+      const isDistrictLocation = await isDistrictOfficerLocation(adminSupabase, mergedAssignedLocationId)
+      if (!isDistrictLocation) {
+        return NextResponse.json({ error: "District Officers can only be assigned to district offices or locations mapped as district offices." }, { status: 400 })
+      }
     }
 
     if (isItAdmin && normalizedIncomingRole === "department_head" && mergedAssignedLocationId && mergedAssignedLocationId !== "none") {
