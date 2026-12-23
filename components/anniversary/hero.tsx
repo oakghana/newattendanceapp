@@ -41,7 +41,7 @@ const JOURNEY = [
   { emoji: "✍️", title: "Share your theme" },
   { emoji: "🏢", title: "Departments choose one" },
   { emoji: "🌟", title: "Regions pick their top three" },
-  { emoji: "🏛️", title: "QCC Management picks COCOBOD nominees" },
+  { emoji: "🏛️", title: "QCC Management picks their best theme to COCOBOD" },
   { emoji: "🏆", title: "COCOBOD committee chooses the winner" },
 ]
 

@@ -102,7 +102,7 @@ export function RegionalPanel({
           </p>
           <Button
             disabled={busy || selected.length !== 3}
-            onClick={() => void act("shortlist", selected, "⭐ Your top three are with the Regional Manager")
+            onClick={() => void act("shortlist", selected, "⭐ Your top three are with the Regional Manager")}
             className="bg-leaf font-festive font-bold text-cream hover:bg-leaf/90"
           >
             ⭐ Send shortlist

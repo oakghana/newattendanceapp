@@ -121,7 +121,11 @@ export async function POST(request: NextRequest) {
       .in("status", change.from)
       .select("id, title, status")
       .maybeSingle()
-    if (error?.code === "23505") return jsonError("An official theme has already been approved.", 409)
+    if (error?.code === "23505") {
+      return input.action === "recommend"
+        ? jsonError("QCC Management has already selected this region's nominee for COCOBOD.", 409)
+        : jsonError("The COCOBOD Committee has already selected the official theme.", 409)
+    }
     if (error) throw error
     if (!data) return jsonError("This theme changed. Please refresh.", 409)
 
