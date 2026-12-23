@@ -136,6 +136,31 @@ export function isRegionalAnnualMissingReferenceReview(row: any): boolean {
     && !getSavedRegionalReference(request)
 }
 
+export function isRegionalAnnualAwaitingHrReference(row: any): boolean {
+  const request = requestFromReview(row)
+  const status = normalizeStatus(request?.status)
+  const stage = normalizeStatus(request?.workflow_stage)
+  const leaveType = String(request?.leave_type_key || "").toLowerCase()
+  const regionalHrStage = new Set([
+    "pending_regional_hr_review",
+    "pending_regional_hr_office_review",
+    "regional_hr_office_review",
+  ])
+  const regionalHrWorkflowStage = new Set([
+    "regional_hr_review",
+    "pending_regional_hr_review",
+    "pending_regional_hr_office_review",
+    "regional_hr_office_review",
+  ])
+
+  return String(request?.workflow_route || "").toLowerCase() === "regional"
+    && ANNUAL_LEAVE_TYPES.has(leaveType)
+    && request?.is_archived !== true
+    && !isRegionalManagerApprovalFinalized(request)
+    && !getSavedRegionalReference(request)
+    && (regionalHrStage.has(status) || regionalHrWorkflowStage.has(stage))
+}
+
 export function isRegionalAnnualReadyForApproval(row: any): boolean {
   const reviewerDecision = normalizeStatus(row?.decision)
 

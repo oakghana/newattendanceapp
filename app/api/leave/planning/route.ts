@@ -19,7 +19,7 @@ import {
 } from "@/lib/annual-leave-entitlement"
 import { getNonRegionalAccountsDepartmentStaff, isAccountsExecutiveDepartmentHead, isHodExemptRole, resolveRegionalHrOffice, resolveSelfLeaveRoute, routeLeave } from "@/lib/hr-workflow"
 import { resolveOwnedLocationIdsForRegionalManager, resolveOwnedLocationIdsForRegionalOffice } from "@/lib/regional-manager-scope"
-import { isRegionalAnnualReadyForApproval, isRegionalManagerApprovalStageOpen, isRegionalManagerForwardedRequest } from "@/lib/regional-leave-queue"
+import { isRegionalAnnualAwaitingHrReference, isRegionalManagerApprovalStageOpen, isRegionalManagerForwardedRequest } from "@/lib/regional-leave-queue"
 import { hasAssignedReviewer, REVIEWER_LINKAGE_REQUIRED_MESSAGE } from "@/lib/reviewer-linkage"
 import { isManagerLeaveCategory } from "@/lib/leave-memo-access"
 import { isAnnualLeaveDeadlinePassed, isAnnualLeaveSubmissionAllowed, isTargetAnnualLeaveSubmission, readAnnualLeaveWindowSettings } from "@/lib/annual-leave-window"
@@ -1568,7 +1568,7 @@ export async function GET(request: NextRequest) {
               )
             `)
             .eq("workflow_route", "regional")
-            .or("status.eq.pending_regional_manager_approval,workflow_stage.eq.pending_regional_manager_approval,status.eq.approved,status.eq.regional_manager_approved,status.eq.regional_rejected,status.eq.manager_rejected,status.eq.hod_changes_requested,status.eq.hod_rejected,regional_manager_approved_at.not.is.null")
+            .or("status.eq.pending_regional_manager_approval,workflow_stage.eq.pending_regional_manager_approval,status.eq.pending_regional_hr_review,status.eq.pending_regional_hr_office_review,status.eq.regional_hr_office_review,workflow_stage.eq.regional_hr_review,workflow_stage.eq.pending_regional_hr_office_review,status.eq.approved,status.eq.regional_manager_approved,status.eq.regional_rejected,status.eq.manager_rejected,status.eq.hod_changes_requested,status.eq.hod_rejected,regional_manager_approved_at.not.is.null")
             .eq("is_archived", false)
 
           const ownedLocationIds = regionalManagerOwnedLocationIds
@@ -1598,7 +1598,9 @@ export async function GET(request: NextRequest) {
           if (regionalPendingError) throw regionalPendingError
           const existingIds = new Set(nonArchivedReviews.map((row: any) => String(row?.leave_plan_request?.id || "")))
           const recoveredReviews = (regionalPending || [])
-            .filter((request: any) => isRegionalManagerForwardedRequest(request) && !existingIds.has(String(request.id)))
+            .filter((request: any) => (
+              isRegionalManagerForwardedRequest(request) || isRegionalAnnualAwaitingHrReference(request)
+            ) && !existingIds.has(String(request.id)))
             .map((request: any) => {
               const status = String(request.status || "").toLowerCase().replace(/[-\s]+/g, "_")
               const storedDecision = String(request.hod_decision || "").toLowerCase()

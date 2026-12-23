@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Input } from "@/components/ui/input"
+import { Checkbox } from "@/components/ui/checkbox"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
@@ -58,7 +59,7 @@ import {
   resolveAnnualLeaveAdviceYear,
 } from "@/lib/leave-planning"
 import { getLeaveWorkflowView } from "@/lib/hr-workflow"
-import { getSavedRegionalReference, isRegionalAnnualApprovedReview, isRegionalAnnualManagerStageReview, isRegionalAnnualMissingReferenceReview, isRegionalAnnualReadyForApproval, isRegionalManagerApprovalFinalized, isRegionalManagerApprovalStageOpen, isRegionalManagerApprovalWindowOpen, getRegionalManagerApprovalOpensOn, isRegionalManagerMemoTableSourceCurrent, isRegionalManagerForwardedRequest } from "@/lib/regional-leave-queue"
+import { getSavedRegionalReference, isRegionalAnnualApprovedReview, isRegionalAnnualAwaitingHrReference, isRegionalAnnualManagerStageReview, isRegionalAnnualMissingReferenceReview, isRegionalAnnualReadyForApproval, isRegionalManagerApprovalFinalized, isRegionalManagerApprovalStageOpen, isRegionalManagerApprovalWindowOpen, getRegionalManagerApprovalOpensOn, isRegionalManagerMemoTableSourceCurrent, isRegionalManagerForwardedRequest } from "@/lib/regional-leave-queue"
 import { computeLeaveDays, computeReturnToWorkDate, getMaternityEntitlementDays, getMaternityEntitlementWeeks } from "@/lib/leave-policy"
 import { calculateAnnualLeaveMemoBreakdown, calculateAnnualLeaveMemoDates, extractAlreadyEnjoyedDays, addAnnualLeaveWorkingDays } from "@/lib/annual-leave-calculator"
 import { resolveEntitlementFromProfile } from "@/lib/annual-leave-entitlement"
@@ -2428,7 +2429,9 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
   )
 
   const regionalManagerMissingReferenceReviews: any[] = useMemo(() => isRegionalManager
-    ? hodAssignedReviews.filter(isRegionalAnnualMissingReferenceReview)
+    ? hodAssignedReviews.filter((review: any) =>
+        isRegionalAnnualMissingReferenceReview(review) || isRegionalAnnualAwaitingHrReference(review),
+      )
     : [],
     [hodAssignedReviews, isRegionalManager],
   )
@@ -4941,11 +4944,59 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                   : "Staff leave requests assigned to you require your timely review. Please action each request promptly — delays in approval affect staff planning and payroll processing. Ensure all pending requests are reviewed before the close of each working day."}
               </p>
             </div>
+            {hodReviewView === "missing-reference" && (
+              <Card className="mb-4 border-amber-200 bg-amber-50/50 shadow-none">
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-sm text-amber-950">Reference required before approval</CardTitle>
+                  <p className="max-w-3xl text-xs leading-relaxed text-amber-900">
+                    Requests still with Regional HR are shown here for location visibility but cannot be approved. Regional HR must enter the official memo reference and forward them. Select a forwarded request below to return it to Regional HR for reference correction.
+                  </p>
+                </CardHeader>
+                <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-end sm:justify-between">
+                  {missingReferenceReturnIds.length > 0 && (
+                    <div className="flex min-w-0 flex-1 flex-col gap-1">
+                      <Label htmlFor="regional-reference-return-reason" className="text-xs font-medium text-amber-950">Return note (at least 10 characters)</Label>
+                      <Textarea
+                        id="regional-reference-return-reason"
+                        value={missingReferenceReturnReason}
+                        onChange={(event) => setMissingReferenceReturnReason(event.target.value)}
+                        rows={2}
+                        maxLength={1000}
+                        placeholder="Explain what Regional HR needs to correct."
+                        className="max-w-2xl bg-white"
+                      />
+                    </div>
+                  )}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={missingReferenceReturnSubmitting || missingReferenceReturnIds.length === 0 || missingReferenceReturnReason.trim().length < 10}
+                    onClick={() => void returnMissingReferencesToRegionalHr()}
+                    className="shrink-0 border-amber-300 text-amber-950 hover:bg-amber-100"
+                  >
+                    {missingReferenceReturnSubmitting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <ArrowUpDown className="mr-2 h-4 w-4" />}
+                    Return selected to Regional HR ({missingReferenceReturnIds.length})
+                  </Button>
+                </CardContent>
+              </Card>
+            )}
             {activeHodReviewRows.length === 0 ? (
               <div className="text-center py-16 text-slate-500 bg-white rounded-xl border border-slate-200">
                 <UserCheck className="w-10 h-10 mx-auto mb-3 text-slate-300" />
-                <p className="font-medium">{hodReviewView === "ready" ? "No annual leave is ready for approval" : "No assigned reviews"}</p>
-                <p className="text-sm mt-1">{hodReviewView === "ready" ? "Forwarded annual leave requests will appear here when Regional HR has completed its review." : "No other leave requests are currently assigned to you."}</p>
+                <p className="font-medium">
+                  {hodReviewView === "ready"
+                    ? "No annual leave is ready for approval"
+                    : hodReviewView === "missing-reference"
+                      ? "No regional annual leave is waiting for an HR reference"
+                      : "No assigned reviews"}
+                </p>
+                <p className="text-sm mt-1">
+                  {hodReviewView === "ready"
+                    ? "Forwarded annual leave requests will appear here when Regional HR has completed its review and recorded the reference."
+                    : hodReviewView === "missing-reference"
+                      ? "Requests awaiting Regional HR review or a missing official reference will appear here for your location."
+                      : "No other leave requests are currently assigned to you."}
+                </p>
               </div>
             ) : (
               <div className="space-y-4">
@@ -5013,14 +5064,33 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                   const regionalApprovalOpensOn = isRegionalAnnualManagerRequest ? getRegionalManagerApprovalOpensOn(req) : null
                   const hasSavedManagerMemoTable = Boolean(req.adjustment_breakdown?.regional_manager_memo_table)
                   const staleManagerMemoTable = isRegionalAnnualManagerRequest && hasSavedManagerMemoTable && !isRegionalManagerMemoTableSourceCurrent(req)
+                  const awaitingRegionalHrReference = isRegionalManager && isRegionalAnnualAwaitingHrReference(req)
+                  const forwardedMissingRegionalReference = isRegionalManager && isRegionalAnnualMissingReferenceReview(review)
+                  const hasOfficialRegionalReference = Boolean(getSavedRegionalReference(req))
                   const managerActionOptions = isRegionalAnnualManagerRequest
                     ? ["approve", "approve_adjusted", "recommend_change", "reject"] as const
                     : ["approve", "recommend_change", "reject"] as const
                   const displayStatus = isManagerStage ? "pending_regional_manager_approval" : req.status
-                  const canAct = (!isRegionalRoute || ["regional_manager", "regional_manager_officer"].includes(normalizedRole)) && regionalApprovalWindowOpen && !staleManagerMemoTable
+                  const canAct = !awaitingRegionalHrReference
+                    && (!isRegionalAnnualManagerRequest || hasOfficialRegionalReference)
+                    && (!isRegionalRoute || ["regional_manager", "regional_manager_officer"].includes(normalizedRole))
+                    && regionalApprovalWindowOpen
+                    && !staleManagerMemoTable
                   return (
                     <Card key={rId} className="border shadow-sm">
                       <CardContent className="p-5">
+                        {hodReviewView === "missing-reference" && forwardedMissingRegionalReference && (
+                          <label className="mb-3 flex w-fit cursor-pointer items-center gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-950">
+                            <Checkbox
+                              checked={missingReferenceReturnIds.includes(String(req.id))}
+                              onCheckedChange={(checked) => setMissingReferenceReturnIds((current) => checked === true
+                                ? Array.from(new Set([...current, String(req.id)]))
+                                : current.filter((id) => id !== String(req.id)))}
+                              aria-label={`Select ${fmtName(req.user)} to return to Regional HR for a reference`}
+                            />
+                            Select to return to Regional HR
+                          </label>
+                        )}
                         <div className="flex items-start justify-between mb-4">
                           <div>
                             <p className="font-semibold text-slate-800">{fmtName(req.user)}</p>
@@ -5131,11 +5201,15 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                         </div>
                         ) : (
                           <p className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
-                            {staleManagerMemoTable
-                              ? "Regional HR changed the dates after this memo was saved. Reopen Preview / Edit Memo and save the refreshed table before taking approval action."
-                              : isRegionalAnnualManagerRequest && !regionalApprovalWindowOpen
-                                ? `This annual leave remains visible, but Regional Manager actions unlock ${regionalApprovalOpensOn ? `on ${fmtDate(regionalApprovalOpensOn)}` : "within two months of its start date"}. The official reference is already on file.`
-                                : "Read-only view: only the assigned Regional Manager may approve, reject, return, or modify this regional request."}
+                            {awaitingRegionalHrReference
+                              ? "Regional HR has not entered the official reference or forwarded this request yet. It is visible here for tracking, but cannot be approved until HR completes that step."
+                              : isRegionalAnnualManagerRequest && !hasOfficialRegionalReference
+                                ? "The official Regional HR reference is missing. Approval is blocked until Regional HR records it and forwards the request."
+                                : staleManagerMemoTable
+                                  ? "Regional HR changed the dates after this memo was saved. Reopen Preview / Edit Memo and save the refreshed table before taking approval action."
+                                  : isRegionalAnnualManagerRequest && !regionalApprovalWindowOpen
+                                    ? `This annual leave remains visible, but Regional Manager actions unlock ${regionalApprovalOpensOn ? `on ${fmtDate(regionalApprovalOpensOn)}` : "within two months of its start date"}. The official reference is already on file.`
+                                    : "Read-only view: only the assigned Regional Manager may approve, reject, return, or modify this regional request."}
                           </p>
                         )}
                       </CardContent>
