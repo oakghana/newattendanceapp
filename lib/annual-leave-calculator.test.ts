@@ -114,12 +114,15 @@ describe("annual leave calculation", () => {
     expect(breakdown.grantedDays).toBe(38)
   })
 
-  it("extends the calendar period over public holidays without deducting entitlement", () => {
+  it("keeps Senior entitlement at 36 plus travel and adds a holiday to reach 39", () => {
+    const seniorEntitlement = resolveEntitlementFromProfile({ staff_category: "senior" })
+    expect(seniorEntitlement.annualLeaveDays).toBe(36)
+    expect(seniorEntitlement.travelDays).toBe(2)
     const breakdown = calculateAnnualLeaveMemoBreakdown({
-      baseEntitlementDays: 36,
+      baseEntitlementDays: seniorEntitlement.annualLeaveDays,
       daysAlreadyEnjoyed: 0,
       outstandingDays: 0,
-      travellingDays: 2,
+      travellingDays: seniorEntitlement.travelDays,
     })
     const dates = calculateAnnualLeaveMemoDates({
       startDate: "2027-01-04",

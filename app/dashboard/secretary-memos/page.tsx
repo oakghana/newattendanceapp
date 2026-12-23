@@ -316,7 +316,7 @@ export default async function SecretaryMemosPage() {
     status: leave.status,
     workflow_route: leave.workflow_route || null,
     workflow_stage: leave.workflow_stage || null,
-    staff_category: leave.staff_category || null,
+    staff_category: leaveProfileMap.get(leave.user_id)?.staff_category || leave.staff_category || null,
     start_date: leave.adjusted_start_date || leave.preferred_start_date,
     end_date: leaveSummary.endDate,
     granted_days: leaveSummary.grantedDays,

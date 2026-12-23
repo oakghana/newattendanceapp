@@ -6482,9 +6482,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                         />
 
                         {/* Annual Leave Entitlement Summary — shown only for annual leave requests */}
-                        {isAnnualRow && (
-                          req.annual_leave_days != null || req.staff_category != null
-                        ) && (
+                        {isAnnualRow && (annualEntitlementDays > 0 || req.user?.staff_category || req.staff_category) && (
                           <div className="mb-3 rounded-lg border border-slate-200 bg-slate-50 overflow-hidden">
                             <div className="flex items-center justify-between px-3 py-2 bg-slate-100 border-b border-slate-200">
                               <span className="text-xs font-semibold text-slate-700 tracking-wide uppercase">Annual Leave Entitlement</span>
@@ -6500,14 +6498,14 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                             </div>
                             <div className="grid grid-cols-2 sm:grid-cols-4 gap-0 divide-x divide-y divide-slate-200">
                               {[
-                                { label: "Staff Category", value: req.staff_category
-                                    ? String(req.staff_category).charAt(0).toUpperCase() + String(req.staff_category).slice(1)
+                                { label: "Staff Category", value: req.user?.staff_category || req.staff_category
+                                    ? String(req.user?.staff_category || req.staff_category).charAt(0).toUpperCase() + String(req.user?.staff_category || req.staff_category).slice(1)
                                     : "—" },
-                                { label: "Years of Service", value: req.years_of_service_at_submission != null
-                                    ? `${req.years_of_service_at_submission} yr${req.years_of_service_at_submission !== 1 ? "s" : ""}`
+                                { label: "Years of Service", value: (req.user?.years_of_service ?? req.years_of_service_at_submission) != null
+                                    ? `${Number(req.user?.years_of_service ?? req.years_of_service_at_submission)} yr${Number(req.user?.years_of_service ?? req.years_of_service_at_submission) !== 1 ? "s" : ""}`
                                     : "—" },
-                                { label: "Leave Days", value: req.annual_leave_days != null ? `${req.annual_leave_days} days` : "—" },
-                                { label: "Travel Days", value: req.travel_days != null ? `${req.travel_days} days` : "2 days" },
+                                { label: "Leave Days", value: `${annualEntitlementDays} days` },
+                                { label: "Travel Days", value: `${travelD} days` },
                               ].map(({ label, value }) => (
                                 <div key={label} className="px-3 py-2">
                                   <p className="text-[10px] text-slate-500 uppercase tracking-wide mb-0.5">{label}</p>
@@ -6516,9 +6514,9 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                               ))}
                             </div>
                             <div className="px-3 py-2 border-t border-slate-200 bg-white flex items-center justify-between">
-                              <span className="text-xs text-slate-500">Total entitlement (leave + travel)</span>
+                              <span className="text-xs text-slate-500">Total entitlement (leave + travel + holiday)</span>
                               <span className="text-sm font-bold text-slate-800">
-                                {req.entitlement_days != null ? `${req.entitlement_days} days` : "—"}
+                                {annualEntitlementDays + outstandingD + travelD + holidayDaysAdded} days
                               </span>
                             </div>
                           </div>
