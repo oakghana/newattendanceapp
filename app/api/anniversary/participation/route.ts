@@ -35,7 +35,7 @@ export async function GET() {
     const [profiles, departments, themes, resolveRegion] = await Promise.all([
       admin
         .from("user_profiles")
-        .select("id, role, first_name, last_name, assigned_location_id, department_id, departments(name)")
+        .select("id, role, first_name, last_name, assigned_location_id, department_id, departments(name), geofence_locations!user_profiles_assigned_location_id_fkey(name)")
         .in("role", PARTICIPANT_ROLES)
         .eq("is_active", true),
       admin.from("departments").select("id, name").eq("is_active", true).order("name"),
@@ -53,20 +53,24 @@ export async function GET() {
     const rows = themes.data || []
     const submittedAuthors = new Set(rows.filter((row) => row.category !== "department").map((row) => row.author_id))
     const forwardedDepartments = new Set(
-      rows.filter((row) => row.category === "department" && row.status === "forwarded").map((row) => row.department_id),
+      rows.filter((row) => row.category === "department" && ["forwarded", "recommended", "final"].includes(row.status)).map((row) => row.department_id),
     )
+    const trainingSchoolId = (departments.data || []).find((row) => String(row.name).toLowerCase() === "training school")?.id
     const headedDepartments = new Set<string>()
     const officers: AnniversaryParticipation["officers"] = []
 
     for (const person of profiles.data || []) {
       const joinedDepartment = Array.isArray(person.departments) ? person.departments[0] : person.departments
       const departmentName = departmentNames.get(person.department_id) || String(joinedDepartment?.name || "")
-      const kind = getAnniversaryCapabilities(person.role, departmentName).kind
+      const joinedLocation = Array.isArray(person.geofence_locations) ? person.geofence_locations[0] : person.geofence_locations
+      const locationName = String(joinedLocation?.name || "")
+      const isTrainingSchoolManager = String(person.role).toLowerCase() === "regional_manager"
+        && locationName.toLowerCase().includes("training school")
+      const capabilities = getAnniversaryCapabilities(person.role, departmentName, locationName)
+      const departmentId = isTrainingSchoolManager ? trainingSchoolId : person.department_id
+      if (capabilities.departmentHod && departmentId) headedDepartments.add(departmentId)
+      const kind = capabilities.kind
       if (!kind) continue
-      if (kind === "department") {
-        if (person.department_id) headedDepartments.add(person.department_id)
-        continue
-      }
       const resolvedRegion = resolveRegion(person.assigned_location_id)
       officers.push({
         id: person.id,

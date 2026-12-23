@@ -2,6 +2,7 @@ import "server-only"
 import { NextResponse } from "next/server"
 import { createAdminClient, createClient } from "@/lib/supabase/server"
 import { isNonRegionalLocation } from "@/lib/location-mappings"
+import { normalizeAppRole } from "@/lib/role-capabilities"
 import {
   getAnniversaryCapabilities,
   type AnniversaryTheme,
@@ -35,8 +36,31 @@ export async function getAnniversaryContext() {
   if (error) return { error: jsonError("Your staff profile could not be checked.", 500) }
 
   const department = Array.isArray(profile?.departments) ? profile.departments[0] : profile?.departments
-  const departmentName = String((department as { name?: string } | null)?.name || "")
-  const capabilities = getAnniversaryCapabilities(profile?.role, departmentName)
+  let departmentName = String((department as { name?: string } | null)?.name || "")
+  let departmentId = (profile?.department_id as string | null) ?? null
+  let locationName = ""
+  if (profile?.assigned_location_id) {
+    const { data: location, error: locationError } = await admin
+      .from("geofence_locations")
+      .select("name")
+      .eq("id", profile.assigned_location_id)
+      .maybeSingle()
+    if (locationError) return { error: jsonError("Your assigned work location could not be checked.", 500) }
+    locationName = String(location?.name || "")
+  }
+  const isTrainingSchoolManager = normalizeAppRole(profile?.role) === "regional_manager"
+    && locationName.toLowerCase().includes("training school")
+  if (isTrainingSchoolManager) {
+    const { data: trainingSchool, error: trainingSchoolError } = await admin
+      .from("departments")
+      .select("id, name")
+      .ilike("name", "Training School")
+      .maybeSingle()
+    if (trainingSchoolError) return { error: jsonError("The Training School department could not be checked.", 500) }
+    departmentId = (trainingSchool?.id as string | null) ?? null
+    departmentName = String(trainingSchool?.name || "Training School")
+  }
+  const capabilities = getAnniversaryCapabilities(profile?.role, departmentName, locationName)
   if (!profile || profile.is_active === false || !capabilities.authorised) {
     return { error: jsonError("You do not have access to the anniversary theme section.", 403) }
   }
@@ -49,9 +73,10 @@ export async function getAnniversaryContext() {
       name: `${profile.first_name || ""} ${profile.last_name || ""}`.trim(),
       employeeId: String(profile.employee_id || ""),
       position: String(profile.position || ""),
-      departmentId: (profile.department_id as string | null) ?? null,
-      departmentName: String((department as { name?: string } | null)?.name || ""),
+      departmentId,
+      departmentName,
       locationId: (profile.assigned_location_id as string | null) ?? null,
+      locationName,
     },
   }
 }

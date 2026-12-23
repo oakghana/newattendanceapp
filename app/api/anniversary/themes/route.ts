@@ -60,7 +60,7 @@ export async function POST(request: NextRequest) {
         .eq("category", "department")
         .eq("department_id", profile.departmentId)
       if (error) throw error
-      const alreadyForwarded = (departmentRows || []).find((row) => row.status === "forwarded")
+      const alreadyForwarded = (departmentRows || []).find((row) => ["forwarded", "recommended", "final"].includes(row.status))
       if (alreadyForwarded) {
         return jsonError("Your department has already selected its one official theme for the Secretariat.", 409)
       }

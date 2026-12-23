@@ -61,9 +61,11 @@ export interface AnniversaryCapabilities {
 export function getAnniversaryCapabilities(
   role?: string | null,
   departmentName?: string | null,
+  assignedLocationName?: string | null,
 ): AnniversaryCapabilities {
   const normalized = normalizeAppRole(role)
   const department = String(departmentName || "").toLowerCase()
+  const location = String(assignedLocationName || "").toLowerCase()
   const departmentHod =
     normalized === "department_head" ||
     (normalized === "accounts_executive" && department.includes("account")) ||
@@ -72,7 +74,9 @@ export function getAnniversaryCapabilities(
     (normalized === "transport_manager" && department.includes("transport")) ||
     (["research_manager", "deputy_research_manager", "research_deputy_manager", "deputy_manager_research"].includes(normalized) &&
       department.includes("research")) ||
-    (normalized === "regional_manager" && (department.includes("research") || department.includes("training school")))
+    (normalized === "regional_manager" && (
+      department.includes("research") || department.includes("training school") || location.includes("training school")
+    ))
   const kind: Exclude<AnniversaryKind, "department"> | null =
     normalized === "district_officer"
       ? "district"
@@ -190,13 +194,6 @@ export interface AnniversaryDashboard {
     forwarded: boolean
     managerApproved: boolean
     decisionsOpen: boolean
-    districtVote: {
-      candidates: AnniversaryTheme[]
-      eligibleCount: number
-      votedCount: number
-      myVote: string | null
-      open: boolean
-    } | null
   } | null
   secretariat: {
     themes: AnniversaryTheme[]

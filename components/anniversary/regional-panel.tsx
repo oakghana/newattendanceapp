@@ -16,7 +16,6 @@ export function RegionalPanel({
   const regional = dashboard.regional
   const shortlistedIds = regional?.themes.filter((theme) => theme.status === "shortlisted").map((theme) => theme.id) ?? []
   const [picked, setPicked] = useState<string[] | null>(null)
-  const [voteChoice, setVoteChoice] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [celebrate, setCelebrate] = useState(false)
 
@@ -25,10 +24,7 @@ export function RegionalPanel({
   }
 
   const { canShortlist, canApproveRegion } = dashboard.capabilities
-  const isDistrictOfficer = dashboard.capabilities.kind === "district"
-  const ballot = regional.districtVote
   const selected = (picked ?? shortlistedIds).filter((id) => regional.themes.some((theme) => theme.id === id))
-  const currentVote = voteChoice || ballot?.myVote || ""
   const editable = regional.decisionsOpen && !regional.forwarded && !regional.managerApproved
 
   const toggle = (id: string) =>
@@ -50,77 +46,25 @@ export function RegionalPanel({
     }
   }
 
-  const castDistrictVote = async () => {
-    if (!currentVote) return
-    setBusy(true)
-    try {
-      const result = await anniversaryRequest("/api/anniversary/review", "POST", {
-        action: "district_vote",
-        themeId: currentVote,
-      })
-      setVoteChoice(null)
-      await onSaved()
-      if (result.winnerId) {
-        setCelebrate(true)
-        toast({ title: "🏆 Regional winner selected", description: "The winning theme is with the Anniversary Secretariat." })
-      } else {
-        toast({ title: "✅ Vote recorded", description: "You can update your choice until the regional voting deadline." })
-      }
-    } catch (error) {
-      toast({ title: "Vote not recorded", description: (error as Error).message, variant: "destructive" })
-      await onSaved()
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const finalizeDistrictVote = async () => {
-    setBusy(true)
-    try {
-      const result = await anniversaryRequest("/api/anniversary/review", "POST", { action: "finalize_vote" })
-      await onSaved()
-      if (result.winnerId) {
-        setCelebrate(true)
-        toast({ title: "🏆 Regional winner selected", description: "The winning theme is with the Anniversary Secretariat." })
-      } else {
-        toast({ title: "No winner yet", description: "There were no District Officer votes to count." })
-      }
-    } catch (error) {
-      toast({ title: "Vote not finalized", description: (error as Error).message, variant: "destructive" })
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const banner = regional.forwarded
-    ? "🎊 Your region's winner has been selected by District Officers and sent to the Secretariat!"
-    : isDistrictOfficer
-      ? !regional.managerApproved
-        ? "⏳ Waiting for the Regional Manager to approve Regional HR's top three."
-        : ballot?.myVote
-          ? `✅ Your vote is recorded. ${ballot.votedCount} of ${ballot.eligibleCount} linked District Officers have voted.`
-          : "🗳️ The Regional Manager approved three themes. Choose your region's favourite."
-      : !regional.decisionsOpen
-        ? "⌛ The regional selection deadline has passed."
-        : canShortlist
-          ? regional.managerApproved
-            ? "🗳️ Regional HR's shortlist is approved. District Officers are voting for the one to send forward."
-            : shortlistedIds.length === 3
-              ? "⭐ Top three sent. The Regional Manager will approve them before District Officers vote."
-              : "🔔 Shortlisting outstanding: pick exactly three themes for your Regional Manager."
-          : regional.managerApproved
-            ? "🗳️ The top three are approved. District Officers are choosing one regional finalist."
-            : shortlistedIds.length === 3
-              ? "🔔 Approval outstanding: review the three shortlisted themes."
-              : "⏳ Waiting for Regional HR to shortlist three themes."
+  const banner = regional.managerApproved
+    ? "🎉 Your region's top three are approved and with QCC Management for the COCOBOD selection."
+    : !regional.decisionsOpen
+      ? "⌛ The regional selection deadline has passed."
+      : canShortlist
+        ? shortlistedIds.length === 3
+          ? "⭐ Top three picked! They are ready for your Regional Manager to approve."
+          : "🌟 Pick the three themes your region wants to put forward."
+        : shortlistedIds.length === 3
+          ? "🔔 Regional HR has picked three. Approve them to send the shortlist to QCC Management."
+          : "⏳ Waiting for Regional HR to pick the region's top three."
 
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-1">
-        <h2 className="font-festive text-2xl font-extrabold">🗳️ {regional.regionName}</h2>
+        <h2 className="font-festive text-2xl font-extrabold">🌟 {regional.regionName}</h2>
         {dashboard.period.regional_deadline && (
           <p className="text-sm text-muted-foreground">
-            Regional shortlist and district voting deadline: {formatAccra(dashboard.period.regional_deadline)}
+            Regional top-three selection deadline: {formatAccra(dashboard.period.regional_deadline)}
           </p>
         )}
       </div>
@@ -129,28 +73,11 @@ export function RegionalPanel({
       </p>
 
       {regional.themes.length === 0 ? (
-        <EmptyNote emoji={isDistrictOfficer && !regional.managerApproved ? "⏳" : "📭"}>
-          {isDistrictOfficer && !regional.managerApproved
-            ? "District voting opens after your Regional Manager approves the three-theme shortlist."
-            : "No themes have been submitted in your region yet. Cheer your officers on!"}
-        </EmptyNote>
+        <EmptyNote emoji="📭">No themes have been submitted in your region yet. Encourage your colleagues to share their ideas!</EmptyNote>
       ) : (
         <div className="grid gap-4 lg:grid-cols-2">
           {regional.themes.map((theme) => (
-            <ThemeCard key={theme.id} theme={theme} highlighted={isDistrictOfficer ? currentVote === theme.id : selected.includes(theme.id)}>
-              {isDistrictOfficer && ballot?.open && ballot.candidates.some((candidate) => candidate.id === theme.id) && (
-                <label className="flex w-fit cursor-pointer items-center gap-2 text-sm font-semibold">
-                  <input
-                    type="radio"
-                    name="district-theme-vote"
-                    className="size-5 accent-leaf"
-                    checked={currentVote === theme.id}
-                    disabled={busy}
-                    onChange={() => setVoteChoice(theme.id)}
-                  />
-                  🗳️ Vote for this theme
-                </label>
-              )}
+            <ThemeCard key={theme.id} theme={theme} highlighted={selected.includes(theme.id)}>
               {canShortlist && editable && (
                 <label className="flex w-fit cursor-pointer items-center gap-2 text-sm font-semibold">
                   <input
@@ -175,33 +102,12 @@ export function RegionalPanel({
           </p>
           <Button
             disabled={busy || selected.length !== 3}
-            onClick={() => void act("shortlist", selected, "⭐ Shortlist sent to your Regional Manager")}
+            onClick={() => void act("shortlist", selected, "⭐ Your top three are with the Regional Manager")
             className="bg-leaf font-festive font-bold text-cream hover:bg-leaf/90"
           >
             ⭐ Send shortlist
           </Button>
         </div>
-      )}
-
-      {isDistrictOfficer && ballot && ballot.candidates.length === 3 && !regional.forwarded && (
-        <section aria-labelledby="district-vote-heading" className="sticky bottom-24 z-10 flex flex-col gap-3 rounded-2xl border-2 border-gold bg-card p-4 shadow-lg lg:bottom-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 id="district-vote-heading" className="font-festive text-lg font-bold">🗳️ Regional District Officer ballot</h3>
-            <span className="text-sm font-semibold" aria-live="polite">{ballot.votedCount} of {ballot.eligibleCount} votes received</span>
-          </div>
-          <p className="text-sm text-muted-foreground">
-            {ballot.myVote ? "Your vote is recorded. Change your choice before the deadline if you wish." : "Choose one of the three Regional Manager-approved themes."}
-          </p>
-          <Button disabled={busy || !ballot.open || !currentVote} onClick={() => void castDistrictVote()} className="self-start bg-leaf font-festive font-bold text-cream hover:bg-leaf/90">
-            {ballot.myVote ? "🗳️ Update my vote" : "🗳️ Submit my vote"}
-          </Button>
-        </section>
-      )}
-
-      {!regional.forwarded && regional.managerApproved && !regional.decisionsOpen && ballot && ballot.votedCount > 0 && (
-        <Button variant="outline" disabled={busy} onClick={() => void finalizeDistrictVote()} className="self-start">
-          🏁 Close voting and send the leading theme
-        </Button>
       )}
 
       {canApproveRegion && editable && !regional.managerApproved && shortlistedIds.length === 3 && (
@@ -218,10 +124,10 @@ export function RegionalPanel({
             onClick={() => {
               if (
                 window.confirm(
-                  "Approve these three themes and open voting for all linked District Officers? The most-selected theme will go to the Secretariat.",
+                  "Approve these three regional themes and send the shortlist to QCC Management for review?"
                 )
               ) {
-                void act("approve_region", shortlistedIds, "🗳️ District Officer voting is now open")
+                void act("approve_region", shortlistedIds, "✅ The region's top three have been sent to QCC Management")
               }
             }}
             className="bg-leaf font-festive font-bold text-cream hover:bg-leaf/90"

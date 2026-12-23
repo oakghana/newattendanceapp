@@ -45,7 +45,7 @@ export function MyThemePanel({
     blockedReason: "Your profile is not eligible for department submissions.",
   }
   const myThemes = isDepartment ? dashboard.departmentThemes : dashboard.myThemes
-  const departmentTheme = isDepartment ? myThemes.find((theme) => theme.status === "forwarded") : undefined
+  const departmentTheme = isDepartment ? myThemes.find((theme) => ["forwarded", "recommended", "final"].includes(theme.status)) : undefined
   const departmentDraft = isDepartment ? myThemes.find((theme) => theme.authorId === userId && theme.status === "draft") : undefined
   const departmentLocked = Boolean(departmentTheme)
   const submissionLockedByAnotherUser = departmentLocked
@@ -242,7 +242,7 @@ export function MyThemePanel({
 
       {departmentLocked && (
         <p role="status" className="rounded-2xl bg-leaf px-5 py-4 font-semibold text-cream">
-          🎊 Your department&apos;s official theme has been forwarded to the Secretariat and is now locked.
+          🎊 Your department&apos;s official theme has been sent to QCC Management and is now locked.
         </p>
       )}
 

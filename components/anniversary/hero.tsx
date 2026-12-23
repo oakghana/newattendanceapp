@@ -41,8 +41,8 @@ const JOURNEY = [
   { emoji: "✍️", title: "Share your theme" },
   { emoji: "🏢", title: "Departments choose one" },
   { emoji: "🌟", title: "Regions pick their top three" },
-  { emoji: "🗳️", title: "Districts choose a finalist" },
-  { emoji: "🏛️", title: "COCOBOD committee decides" },
+  { emoji: "🏛️", title: "QCC Management picks COCOBOD nominees" },
+  { emoji: "🏆", title: "COCOBOD committee chooses the winner" },
 ]
 
 export function AnniversaryHero({ dashboard }: { dashboard: AnniversaryDashboard }) {
