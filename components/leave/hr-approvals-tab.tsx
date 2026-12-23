@@ -18,6 +18,7 @@ import {
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogTitle,
 } from '@/components/ui/dialog'
 import {
@@ -55,6 +56,8 @@ interface LeaveRequest {
   memo_draft_subject?: string | null
   memo_draft_body?: string | null
   memo_draft_cc?: string | null
+  memo_subject?: string | null
+  memo_body?: string | null
   memo_reference?: string | null
   reference_number?: string | null
   adjustment_breakdown?: { memo_through?: Partial<MemoThroughFields> | null } | null
@@ -150,7 +153,7 @@ const calcYearsOfService = (user: LeaveRequest['user']): string => {
   return m > 0 ? `${y} yr ${m} mo` : `${y} yr${y !== 1 ? 's' : ''}`
 }
 
-/** Build the "QCC/HRD/AL/2026/XXXX" ref number */
+/** Use HR Records' official reference, or show that it is still pending. */
 const buildRefNo = (req: LeaveRequest) =>
   String(req.memo_reference || req.reference_number || "").trim() || "Pending HR Records reference"
 
@@ -462,14 +465,28 @@ export function QccMemoPreviewModal({
   ].filter(Boolean)
   const remarks = isAnnualMemo ? Array.from(new Set(remarksParts)).join('; ') || 'No day adjustment applied' : req.adjustment_reason || '—'
   const annualContent = isAnnualMemo
-    ? normalizeAnnualLeaveMemoContent(yearLabel, memoSubject || req.memo_draft_subject, memoBody || req.memo_draft_body)
+    ? normalizeAnnualLeaveMemoContent(yearLabel, memoSubject || req.memo_draft_subject || req.memo_subject, memoBody || req.memo_draft_body || req.memo_body)
     : null
   const refNo = buildRefNo(req)
   const today = formatDateDDMMYYYY(new Date())
   const serial = `${staffSerial.replace(/\s/g, '')}`.toUpperCase() || 'S/N'
-  const rawPreviewSubject = String(memoSubject || req.memo_draft_subject || '').trim()
-  const previewSubject = annualContent?.subject || rawPreviewSubject || `${leaveType} LEAVE ADVICE FOR ${yearLabel}`
-  const rawPreviewParagraphs = splitMemoParagraphs(memoBody || req.memo_draft_body)
+  const rawPreviewSubject = String(memoSubject || req.memo_draft_subject || req.memo_subject || '').trim()
+  const normalizedLeaveType = String(req.leave_type_key || "").toLowerCase().replace(/[\s-]+/g, "_")
+  const defaultPreviewSubject: Record<string, string> = {
+    annual: `ANNUAL LEAVE ADVICE FOR ${yearLabel}`,
+    annual_leave: `ANNUAL LEAVE ADVICE FOR ${yearLabel}`,
+    casual: "RE: CASUAL LEAVE",
+    sick: "RE: SICK LEAVE",
+    maternity: "RE: MATERNITY LEAVE",
+    paternity: "RE: PATERNITY LEAVE",
+    study: "RE: STUDY LEAVE",
+    compassionate: "RE: COMPASSIONATE LEAVE",
+    part_leave: "RE: PART LEAVE",
+    no_pay: "RE: LEAVE WITHOUT PAY",
+    leave_of_absence: "RE: LEAVE OF ABSENCE",
+  }
+  const previewSubject = annualContent?.subject || rawPreviewSubject || defaultPreviewSubject[normalizedLeaveType] || `RE: ${leaveType} LEAVE`
+  const rawPreviewParagraphs = splitMemoParagraphs(memoBody || req.memo_draft_body || req.memo_body)
   const synchronizedAnnualBody = annualContent
     ? syncAnnualLeaveMemoDates(annualContent.body, {
         leave_start_date: formatDateDDMMYYYY(startDate),
@@ -483,7 +500,7 @@ export function QccMemoPreviewModal({
     : rawPreviewParagraphs
   const hasEditedBody = previewParagraphs.length > 0
   const previewBodyText = previewParagraphs.join("\n").toLowerCase()
-  const hasResumeLine = /resume duty|resume work/i.test(previewBodyText)
+  const hasResumeLine = /resume\s+(?:duty\s+)?on/i.test(previewBodyText)
   const hasVacationClosing = /pleasant and relaxing vacation/i.test(previewBodyText)
   const previewCc = buildLeaveMemoCc(memoCc, permanentCcRecipients)
     .split('\n')
@@ -496,9 +513,9 @@ export function QccMemoPreviewModal({
         <div className="flex items-center justify-between px-5 py-3 border-b border-slate-200 bg-slate-50 sticky top-0 z-10">
           <div>
             <DialogTitle className="text-sm font-semibold text-slate-800">Memo Preview</DialogTitle>
-            <p className="text-xs text-slate-500">{previewDescription || "Official QCC/COCOBOD leave advice — review before approving"}</p>
+            <DialogDescription className="text-xs text-slate-500">{previewDescription || "Official QCC/COCOBOD leave advice — review before approving"}</DialogDescription>
           </div>
-          <button onClick={onClose} className="text-slate-400 hover:text-slate-700 text-xl leading-none font-light">&times;</button>
+          <button type="button" aria-label="Close memo preview" onClick={onClose} className="text-slate-400 hover:text-slate-700 text-xl leading-none font-light">&times;</button>
         </div>
 
         {/* ── A4 Document ───────────────────────────────────────────────── */}
@@ -705,16 +722,16 @@ function HrApprovalCard({
   const isAnnualRequest = ['annual', 'annual_leave'].includes(String(req.leave_type_key || '').toLowerCase().replace(/[\s-]+/g, '_'))
   const annualMemoYear = isAnnualRequest ? leaveAdviceYear(req) : ''
   const normalizedAnnualDraft = isAnnualRequest
-    ? normalizeAnnualLeaveMemoContent(annualMemoYear, req.memo_draft_subject, req.memo_draft_body)
+    ? normalizeAnnualLeaveMemoContent(annualMemoYear, req.memo_draft_subject || req.memo_subject, req.memo_draft_body || req.memo_body)
     : null
   const normalizedOfficeDraft = isAnnualRequest
-    ? normalizeAnnualLeaveMemoContent(annualMemoYear, req.memo_office_subject || req.memo_draft_subject, req.memo_office_body || req.memo_draft_body)
+    ? normalizeAnnualLeaveMemoContent(annualMemoYear, req.memo_office_subject || req.memo_draft_subject || req.memo_subject, req.memo_office_body || req.memo_draft_body || req.memo_body)
     : null
-  const [memoSubject, setMemoSubject] = useState(normalizedAnnualDraft?.subject || req.memo_draft_subject || '')
-  const [memoBody, setMemoBody] = useState(normalizedAnnualDraft?.body || req.memo_draft_body || '')
+  const [memoSubject, setMemoSubject] = useState(normalizedAnnualDraft?.subject || req.memo_draft_subject || req.memo_subject || '')
+  const [memoBody, setMemoBody] = useState(normalizedAnnualDraft?.body || req.memo_draft_body || req.memo_body || '')
   const [memoCc, setMemoCc] = useState(getAdditionalLeaveMemoCc(req.memo_draft_cc || '', permanentCcRecipients))
-  const originalSubject = normalizedOfficeDraft?.subject || req.memo_office_subject || req.memo_draft_subject || ''
-  const originalBody = normalizedOfficeDraft?.body || req.memo_office_body || req.memo_draft_body || ''
+  const originalSubject = normalizedOfficeDraft?.subject || req.memo_office_subject || req.memo_draft_subject || req.memo_subject || ''
+  const originalBody = normalizedOfficeDraft?.body || req.memo_office_body || req.memo_draft_body || req.memo_body || ''
   const originalCc = getAdditionalLeaveMemoCc(req.memo_office_cc || req.memo_draft_cc || '', permanentCcRecipients)
   
   // HR executive date override state

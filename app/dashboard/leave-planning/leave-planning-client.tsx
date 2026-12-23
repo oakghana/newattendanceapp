@@ -812,8 +812,8 @@ function WorkflowStages({ status }: { status: string }) {
       : status === "pending_hr_leave_processing" || status === "pending_hr_records_reference" ? 3
       : status === "pending_regional_hr_office_review" || status === "pending_regional_hr_review" || status === "pending_regional_manager_approval" ? 2
       : 1
-    : status === "hr_approved" || hrRejected ? 4
-      : status === "hr_office_forwarded" || status === "pending_hr_leave_processing" ? 3
+    : status === "hr_approved" ? 4
+      : hrRejected || status === "hr_office_forwarded" || status === "pending_hr_leave_processing" ? 3
       : status === "hod_approved" || status === "manager_confirmed" ? 2
       : 1
 
@@ -823,7 +823,7 @@ function WorkflowStages({ status }: { status: string }) {
         const step = i + 1
         const done = step < stageIndex
         const active = step === stageIndex
-        const stepRejected = (rejected && step === 2) || (hrRejected && step === 4)
+        const stepRejected = rejected && step === 2
         return (
           <div key={label} className="flex items-center flex-1 min-w-0">
             <div className="flex flex-col items-center flex-shrink-0">
@@ -2695,7 +2695,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
     if (!request) return
 
     const requestId = String(request.id)
-    const isAnnual = String(request.leave_type_key || "").toLowerCase() === "annual"
+    const isAnnual = ["annual", "annual_leave"].includes(String(request.leave_type_key || "").toLowerCase())
     const start = String(officeAdjStart[requestId] || request.adjusted_start_date || request.preferred_start_date || "")
     const endOverride = String(officeAdjEnd[requestId] || "")
     const entitlement = Number(resolveEntitlementFromProfile(request.user || {}).annualLeaveDays || request.entitlement_days || request.annual_leave_days || request.requested_days || 0)
@@ -3822,12 +3822,12 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
     const annualContent = isAnnualLeave
       ? normalizeAnnualLeaveMemoContent(
           year,
-          officeMemoSubject[requestId] || defaultMemo.subject,
-          officeMemoBody[requestId] || defaultMemo.body,
+          officeMemoSubject[requestId] || request.memo_draft_subject || request.memo_subject || defaultMemo.subject,
+          officeMemoBody[requestId] || request.memo_draft_body || request.memo_body || defaultMemo.body,
         )
       : null
-    const memoSubject = annualContent?.subject || officeMemoSubject[requestId] || defaultMemo.subject
-    const rawMemoBody = annualContent?.body || officeMemoBody[requestId] || defaultMemo.body
+    const memoSubject = annualContent?.subject || officeMemoSubject[requestId] || request.memo_draft_subject || request.memo_subject || defaultMemo.subject
+    const rawMemoBody = annualContent?.body || officeMemoBody[requestId] || request.memo_draft_body || request.memo_body || defaultMemo.body
     const synchronizedMemoBody = syncMemoLeaveDates(rawMemoBody, previousDates, currentDates)
     const memoBody = isAnnualLeave
       ? ensureAnnualLeavePeriodSentence(synchronizedMemoBody, startDate, endDate)
@@ -3879,12 +3879,11 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
     const adjStart = officeAdjStart[requestId]
     const rsn = officeReason[requestId]
     const request = hrOfficeQueue.find(r => r.id === requestId)
-    const leaveType = String(request?.leave_type_key || "").toLowerCase()
-    const isAnnualLeave = leaveType === "annual"
-    const outstandingDays = isAnnualLeave ? Math.max(0, Number(officeOutstandingDays[requestId] || 0)) : 0
-    // ANNUAL LEAVE: End Date is always derived here — same formula as the row preview and
-    // the printed memo — never taken from a manually typed field. This is what keeps the
-    // Memo Console list, the memo PDF, and this confirmation dialog permanently in sync.
+  const leaveType = String(request?.leave_type_key || "").toLowerCase()
+  const isAnnualLeave = leaveType === "annual" || leaveType === "annual_leave"
+  const outstandingDays = isAnnualLeave ? Math.max(0, Number(officeOutstandingDays[requestId] || 0)) : 0
+    // Annual leave defaults to the shared entitlement calculation; an explicit HR Office
+    // end-date exception is persisted and used by the preview and final PDF.
     const annualHolidayDeducted = Number(officeHolidayDays[requestId] || 0)
     const annualPriorDeducted = Number(officePriorDays[requestId] || 0)
     const annualTravelAdded = Number(officeTravelDays[requestId] || 0)
@@ -6064,16 +6063,14 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                   <div className="space-y-4">
                     {hrOfficeVisibleRows.map((req: any) => {
                   const isExpanded = officeExpanded === req.id
-                  const isAnnualRow = String(req.leave_type_key || "").toLowerCase() === "annual"
+                  const isAnnualRow = ["annual", "annual_leave"].includes(String(req.leave_type_key || "").toLowerCase())
                   const adjStart = officeAdjStart[req.id] || req.adjusted_start_date || req.preferred_start_date || ""
   const holidayD = Number(officeHolidayDays[req.id] || 0)
   const travelD = Number(officeTravelDays[req.id] || 0)
   const priorD = Number(officePriorDays[req.id] || 0)
   const outstandingD = Number(officeOutstandingDays[req.id] || 0)
-                                  // ANNUAL LEAVE: End Date is always derived from Start Date + the entitlement
-                                  // breakdown below (never typed manually) so it can never disagree with the
-                                  // printed memo. Public holidays and prior leave enjoyed both reduce the
-                                  // entitlement pool, exactly as on the memo route.
+                                  // Annual leave defaults to the shared entitlement formula; a manual
+                                  // HR date exception is retained and sent to the final memo preview.
                                   const annualEntitlementDays = Number(resolveEntitlementFromProfile(req.user || {}).annualLeaveDays || req.entitlement_days || req.annual_leave_days || req.requested_days || 0)
                                   const annualCalc = isAnnualRow
                                     ? computeAnnualAdjustedEndDate(adjStart, annualEntitlementDays, priorD + holidayD, outstandingD, travelD)
@@ -6282,14 +6279,14 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                               const normalizedAnnualDraft = isAnnualMemoDraft
                                 ? normalizeAnnualLeaveMemoContent(
                                     annualMemoYear,
-                                    req.memo_draft_subject || fallbackSubject,
-                                    req.memo_draft_body || fallbackBody,
+                                    req.memo_draft_subject || req.memo_subject || fallbackSubject,
+                                    req.memo_draft_body || req.memo_body || fallbackBody,
                                   )
                                 : null
                               const initialSubject = normalizedAnnualDraft?.subject
-                                || pickFinalMemoField(req.memo_draft_subject, fallbackSubject, req.memo_draft_subject, req.memo_draft_body)
+                                || pickFinalMemoField(req.memo_draft_subject || req.memo_subject, fallbackSubject, req.memo_draft_subject || req.memo_subject, req.memo_draft_body || req.memo_body)
                               const initialBody = normalizedAnnualDraft?.body
-                                || pickFinalMemoField(req.memo_draft_body, fallbackBody, req.memo_draft_subject, req.memo_draft_body)
+                                || pickFinalMemoField(req.memo_draft_body || req.memo_body, fallbackBody, req.memo_draft_subject || req.memo_subject, req.memo_draft_body || req.memo_body)
                               const previousMemoDates = {
                                 start: String(req.adjusted_start_date || req.preferred_start_date || ""),
                                 end: String(req.adjusted_end_date || req.preferred_end_date || ""),
@@ -6342,11 +6339,14 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
 
                         {isExpanded && (
                           <div className="mt-4 space-y-4 border-t pt-4">
-                            {req.workflow_stage === "hr_leave_office_correction" && req.hr_approval_note && (
-                              <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3" role="status">
-                                <p className="text-xs font-semibold text-amber-900">Returned by HR Executive for correction</p>
-                                <p className="mt-1 text-sm text-amber-900">{req.hr_approval_note}</p>
-                              </div>
+                            {(req.workflow_stage === "hr_leave_office_correction" || String(req.status || "") === "hr_rejected") && req.hr_approval_note && (
+                              <Alert className="border-amber-300 bg-amber-50 text-amber-900">
+                                <AlertCircle className="size-4" />
+                                <AlertDescription>
+                                  <strong className="block text-xs">Returned by HR Executive for correction</strong>
+                                  <span className="mt-1 block">{req.hr_approval_note}</span>
+                                </AlertDescription>
+                              </Alert>
                             )}
                             {isAnnualRow && isHrOffice && (isRegionalHr ? REGIONAL_DATE_EDIT_STATUSES : HR_OFFICE_DATE_EDIT_STATUSES).includes(String(req.status || "")) && (
                               <OriginalDatesEditor
@@ -6681,7 +6681,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                                     onClick={() => setOfficeMemoPreviewId(req.id)}
                                     className="gap-2 border-slate-300 text-slate-700"
                                   >
-                                    <Eye className="h-4 w-4" />
+                                    <Eye data-icon="inline-start" />
                                     Preview Final Memo
                                   </Button>
                                   <Button
@@ -6691,7 +6691,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                                     onClick={() => saveHrOfficeMemoDraft(req.id)}
                                     className="gap-2 border-blue-300 text-blue-700 hover:bg-blue-50"
                                   >
-                                    {officeMemoSaving === req.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+                                    {officeMemoSaving === req.id ? <Loader2 data-icon="inline-start" className="animate-spin" /> : <Save data-icon="inline-start" />}
                                     {officeMemoSaving === req.id ? "Saving Draft…" : "Save Draft"}
                                   </Button>
                                 </>

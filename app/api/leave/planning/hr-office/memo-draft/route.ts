@@ -1,9 +1,12 @@
 import { NextRequest, NextResponse } from "next/server"
 import { createAdminClient, createClient } from "@/lib/supabase/server"
-import { HR_OFFICE_PENDING_STATUSES, isHrLeaveOfficeRole } from "@/lib/leave-planning"
+import { HR_OFFICE_PENDING_STATUSES } from "@/lib/leave-planning"
+import { isNonRegionalHrLeaveOfficeRole } from "@/lib/annual-leave-date-edit"
 import { canNonRegionalPipelineAct, canSelfLeavePipelineAct } from "@/lib/hr-workflow"
 import { getAdditionalLeaveMemoCc, getPermanentLeaveMemoCc } from "@/lib/leave-memo-cc"
 import { validateMemoThrough } from "@/lib/leave-memo-through"
+import { resolveAnnualLeaveAdviceYear } from "@/lib/leave-planning"
+import { normalizeAnnualLeaveMemoContent } from "@/lib/annual-leave-memo-content"
 
 function isIsoDate(value: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
@@ -32,7 +35,7 @@ export async function POST(request: NextRequest) {
     if (profileError || !profile) return NextResponse.json({ error: "Profile not found" }, { status: 404 })
 
     const role = String(profile.role || "").toLowerCase().trim().replace(/[-\s]+/g, "_")
-    if (role !== "admin" && !isHrLeaveOfficeRole(role)) {
+    if (role !== "admin" && !isNonRegionalHrLeaveOfficeRole(role)) {
       return NextResponse.json({ error: "Only HR Leave Office staff can save this memo draft." }, { status: 403 })
     }
 
@@ -47,7 +50,7 @@ export async function POST(request: NextRequest) {
 
     const { data: leaveRequest, error: requestError } = await admin
       .from("leave_plan_requests")
-      .select("id, user_id, status, workflow_route, workflow_stage, is_archived, updated_at, adjusted_start_date, adjusted_end_date, preferred_start_date, preferred_end_date, adjusted_days, requested_days, leave_type_key, adjustment_reason, outstanding_leave_days_added, holiday_days_deducted, travelling_days_added, prior_leave_days_deducted, adjustment_breakdown, memo_reference_locked, hr_approved_at, memo_draft_subject, memo_draft_body, memo_draft_cc, memo_office_subject, memo_office_body, memo_office_cc")
+      .select("id, user_id, status, workflow_route, workflow_stage, is_archived, updated_at, adjusted_start_date, adjusted_end_date, preferred_start_date, preferred_end_date, adjusted_days, requested_days, leave_type_key, adjustment_reason, outstanding_leave_days_added, holiday_days_deducted, travelling_days_added, prior_leave_days_deducted, adjustment_breakdown, memo_reference_locked, hr_approved_at, memo_draft_subject, memo_draft_body, memo_draft_cc, memo_subject, memo_body, leave_year_period")
       .eq("id", requestId)
       .maybeSingle()
     if (requestError || !leaveRequest) return NextResponse.json({ error: "Leave request not found." }, { status: 404 })
@@ -59,7 +62,7 @@ export async function POST(request: NextRequest) {
     if (!canNonRegionalPipelineAct(leaveRequest.workflow_route) && !canSelfLeavePipelineAct(leaveRequest.workflow_route)) {
       return NextResponse.json({ error: "Regional leave requests must be edited by their assigned Regional HR Office." }, { status: 403 })
     }
-    if (leaveRequest.memo_reference_locked || leaveRequest.hr_approved_at) {
+    if (leaveRequest.memo_reference_locked || (leaveRequest.hr_approved_at && status !== "hr_rejected")) {
       return NextResponse.json({ error: "This memo has already moved beyond HR Leave Office draft review." }, { status: 409 })
     }
 
@@ -80,13 +83,19 @@ export async function POST(request: NextRequest) {
 
     const subject = Object.prototype.hasOwnProperty.call(body, "memo_draft_subject")
       ? String(body.memo_draft_subject || "").trim()
-      : String(leaveRequest.memo_draft_subject || "").trim()
+      : String(leaveRequest.memo_draft_subject || leaveRequest.memo_subject || "").trim()
     const memoBody = Object.prototype.hasOwnProperty.call(body, "memo_draft_body")
       ? String(body.memo_draft_body || "").trim()
-      : String(leaveRequest.memo_draft_body || "").trim()
+      : String(leaveRequest.memo_draft_body || leaveRequest.memo_body || "").trim()
     if (!subject || subject.length > 200 || !memoBody || memoBody.length > 20000) {
       return NextResponse.json({ error: "Memo subject is required (max 200 characters) and memo content must be 1–20,000 characters." }, { status: 400 })
     }
+    const isAnnualMemo = ["annual", "annual_leave"].includes(String(leaveRequest.leave_type_key || "").toLowerCase())
+    const annualMemo = isAnnualMemo
+      ? normalizeAnnualLeaveMemoContent(resolveAnnualLeaveAdviceYear(startDate, leaveRequest.leave_year_period), subject, memoBody)
+      : null
+    const finalSubject = annualMemo?.subject || subject
+    const finalMemoBody = annualMemo?.body || memoBody
 
     const { data: ccSettingsRow, error: ccSettingsError } = await admin
       .from("system_settings")
@@ -123,35 +132,61 @@ export async function POST(request: NextRequest) {
       ? String(body.adjustment_reason || "").trim().slice(0, 2000)
       : String(leaveRequest.adjustment_reason || "")
 
+    const updatePayload = {
+      adjusted_start_date: startDate,
+      adjusted_end_date: endDate,
+      adjusted_days: adjustedDays,
+      adjustment_reason: adjustmentReason || null,
+      outstanding_leave_days_added: outstandingDays,
+      holiday_days_deducted: holidayDays,
+      travelling_days_added: travellingDays,
+      prior_leave_days_deducted: priorDays,
+      adjustment_breakdown: nextBreakdown,
+        memo_draft_subject: finalSubject,
+        memo_draft_body: finalMemoBody,
+        memo_draft_cc: additionalCc,
+        memo_subject: finalSubject,
+        memo_body: finalMemoBody,
+        memo_office_subject: finalSubject,
+        memo_office_body: finalMemoBody,
+        memo_office_cc: additionalCc,
+      memo_draft_last_edited_by: user.id,
+      memo_draft_last_edited_role: role,
+      memo_draft_last_edited_at: savedAt,
+      updated_at: savedAt,
+    }
     let updateQuery = admin
       .from("leave_plan_requests")
-      .update({
-        adjusted_start_date: startDate,
-        adjusted_end_date: endDate,
-        adjusted_days: adjustedDays,
-        adjustment_reason: adjustmentReason || null,
-        outstanding_leave_days_added: outstandingDays,
-        holiday_days_deducted: holidayDays,
-        travelling_days_added: travellingDays,
-        prior_leave_days_deducted: priorDays,
-        adjustment_breakdown: nextBreakdown,
-        memo_draft_subject: subject,
-        memo_draft_body: memoBody,
-        memo_draft_cc: additionalCc,
-        memo_office_subject: subject,
-        memo_office_body: memoBody,
-        memo_office_cc: additionalCc,
-        memo_draft_last_edited_by: user.id,
-        memo_draft_last_edited_role: role,
-        memo_draft_last_edited_at: savedAt,
-        updated_at: savedAt,
-      })
+      .update(updatePayload)
       .eq("id", requestId)
       .eq("status", status)
+      .eq("is_archived", false)
     if (leaveRequest.updated_at) updateQuery = updateQuery.eq("updated_at", leaveRequest.updated_at)
-    const { data: updatedRequest, error: updateError } = await updateQuery
+    let { data: updatedRequest, error: updateError } = await updateQuery
       .select("id, updated_at, memo_draft_subject, memo_draft_body, memo_draft_cc, adjustment_breakdown")
       .maybeSingle()
+
+    if (updateError && /memo_office_(subject|body|cc)/i.test(String(updateError.message || ""))) {
+      const {
+        memo_office_subject: _memoOfficeSubject,
+        memo_office_body: _memoOfficeBody,
+        memo_office_cc: _memoOfficeCc,
+        ...fallbackPayload
+      } = updatePayload
+      let fallbackQuery = admin
+        .from("leave_plan_requests")
+        .update(fallbackPayload)
+        .eq("id", requestId)
+        .eq("status", status)
+        .eq("is_archived", false)
+      if (leaveRequest.updated_at) fallbackQuery = fallbackQuery.eq("updated_at", leaveRequest.updated_at)
+      const fallbackResult = await fallbackQuery
+        .select("id, updated_at, memo_draft_subject, memo_draft_body, memo_draft_cc, adjustment_breakdown")
+        .maybeSingle()
+      updatedRequest = fallbackResult.data
+      updateError = fallbackResult.error
+    }
+
     if (updateError) throw updateError
     if (!updatedRequest) return NextResponse.json({ error: "This request changed while you were saving. Refresh and try again." }, { status: 409 })
 

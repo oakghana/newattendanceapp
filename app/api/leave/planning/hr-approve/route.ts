@@ -68,6 +68,12 @@ export async function GET(request: NextRequest) {
         requested_days,
         adjusted_days,
         original_requested_days,
+        entitlement_days,
+        outstanding_leave_days_added,
+        holiday_days_deducted,
+        prior_leave_days_deducted,
+        adjustment_breakdown,
+        memo_reference,
         reason,
         adjustment_reason,
         travelling_days_added,
@@ -75,6 +81,8 @@ export async function GET(request: NextRequest) {
         memo_draft_subject,
         memo_draft_body,
         memo_draft_cc,
+        memo_subject,
+        memo_body,
         memo_office_subject,
         memo_office_body,
         memo_office_cc,
@@ -120,7 +128,7 @@ export async function GET(request: NextRequest) {
     if (userIds.length > 0) {
       const { data: users, error: usersError } = await admin
         .from("user_profiles")
-        .select("id, first_name, last_name, employee_id, position, email, department_id, staff_category, rank, hire_date, date_of_appointment, years_of_service, departments(id, name, code)")
+        .select("id, first_name, last_name, employee_id, position, email, department_id, staff_category, hire_date, date_of_appointment, years_of_service, departments(id, name, code)")
         .in("id", userIds)
       
       if (!usersError && users) {
@@ -488,18 +496,19 @@ export async function POST(request: NextRequest) {
     const providedSubject = memo_draft_subject ? String(memo_draft_subject).trim() : ""
     const providedBody = memo_draft_body ? String(memo_draft_body).trim() : ""
     const rawResolvedSubject = providedSubject
-      || String((leaveRequest as any).memo_draft_subject || "").trim()
+      || String((leaveRequest as any).memo_draft_subject || (leaveRequest as any).memo_subject || "").trim()
       || (!isAnnualMemo ? fallbackApprovalSubject : null)
       || ""
     const rawResolvedBody = providedBody
-      || String((leaveRequest as any).memo_draft_body || "").trim()
+      || String((leaveRequest as any).memo_draft_body || (leaveRequest as any).memo_body || "").trim()
       || (!isAnnualMemo ? fallbackApprovalBody : null)
       || ""
     const normalizedAnnualMemo = isAnnualMemo
       ? normalizeAnnualLeaveMemoContent(annualMemoYear, rawResolvedSubject, rawResolvedBody)
       : null
     const resolvedSubject = normalizedAnnualMemo?.subject
-      || (isAnnualMemo ? rawResolvedSubject : `RE: ${leaveTypeLabel(leaveTypeKey).toUpperCase()} LEAVE`)
+      || rawResolvedSubject
+      || `RE: ${leaveTypeLabel(leaveTypeKey).toUpperCase()} LEAVE`
     const resolvedBody = normalizedAnnualMemo?.body || rawResolvedBody
 
     const { data: ccSettingsRow, error: ccSettingsError } = await admin
@@ -522,7 +531,7 @@ export async function POST(request: NextRequest) {
       if (!correctionNote || correctionNote.length > 2000) {
         return NextResponse.json({ error: "Enter a correction note (up to 2,000 characters) before returning this memo." }, { status: 400 })
       }
-      const { error: returnError } = await admin
+      const { data: returnedRequest, error: returnError } = await admin
         .from("leave_plan_requests")
         .update({
           status: "pending_hr_leave_processing",
@@ -535,10 +544,16 @@ export async function POST(request: NextRequest) {
           memo_draft_subject: resolvedRejectSubject,
           memo_draft_body: resolvedRejectBody,
           memo_draft_cc: resolvedRejectCc,
+          memo_subject: resolvedRejectSubject,
+          memo_body: resolvedRejectBody,
           updated_at: now,
         })
         .eq("id", leave_plan_request_id)
+        .eq("status", currentStatus)
+        .select("id")
+        .maybeSingle()
       if (returnError) throw returnError
+      if (!returnedRequest) return NextResponse.json({ error: "Another HR Executive already acted on this request. Refresh the queue." }, { status: 409 })
 
       const correctionRecipients = Array.from(new Set([
         String((leaveRequest as any).hr_office_reviewer_id || ""),
@@ -552,9 +567,6 @@ export async function POST(request: NextRequest) {
             sender_role: role,
             sender_label: "HR Executive",
             notification_type: "leave_memo_returned_for_correction",
-            title: recipientId === String((leaveRequest as any).user_id || "")
-              ? "Leave memo returned for correction"
-              : "Memo correction requested",
             message: recipientId === String((leaveRequest as any).user_id || "")
               ? `Your leave memo was returned to HR Leave Office for corrections. No final decision has been made. ${note ? `Reason: ${note}` : ""}`
               : `${staffName}'s leave memo was returned for HR Leave Office corrections. ${note ? `Reason: ${note}` : ""}`,
@@ -617,6 +629,8 @@ export async function POST(request: NextRequest) {
       memo_draft_subject: resolvedSubject,
       memo_draft_body: resolvedBody,
       memo_draft_cc: resolvedCc,
+      memo_subject: resolvedSubject,
+      memo_body: resolvedBody,
       memo_token: memoToken,
       memo_generated_at: now,
       hr_signature_mode: resolvedSigMode,
@@ -632,14 +646,20 @@ export async function POST(request: NextRequest) {
     if (hr_approved_end_date) updatePayload.adjusted_end_date = String(hr_approved_end_date).slice(0, 10)
     if (hr_approved_days !== null && hr_approved_days !== undefined) updatePayload.adjusted_days = Number(hr_approved_days)
 
-    const { error: approveError } = await admin
+    const { data: approvedRequest, error: approveError } = await admin
       .from("leave_plan_requests")
       .update(updatePayload)
       .eq("id", leave_plan_request_id)
+      .eq("status", currentStatus)
+      .select("id")
+      .maybeSingle()
 
     if (approveError) {
       console.error("[hr-approve] approve update error:", approveError)
       throw approveError
+    }
+    if (!approvedRequest) {
+      return NextResponse.json({ error: "Another HR Executive already acted on this request. Refresh the queue." }, { status: 409 })
     }
 
     if (requiresMdApproval) {

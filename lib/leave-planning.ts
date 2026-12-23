@@ -68,7 +68,8 @@ export const HOD_PENDING_STATUSES: LeavePlanStatus[] = [
 export const HR_OFFICE_PENDING_STATUSES: LeavePlanStatus[] = [
   "hod_approved",
   "hod_changes_requested", // HOD recommended date changes — HR Office can still forward with updated dates
-  "pending_hr_leave_processing", // legacy/current status awaiting HR Leave Office processing
+  "pending_hr_leave_processing", // current status awaiting HR Leave Office processing
+  "hr_rejected", // legacy HR rejections are returned to HR Leave Office for correction
   "manager_confirmed", // legacy
 ]
 
@@ -203,7 +204,7 @@ export function getStatusLabel(status: string, memoReferenceLocked?: boolean): s
     manager_confirmed: "Manager Confirmed — Awaiting HR Leave Office",
     hr_office_forwarded: "Forwarded to HR Executive — Pending Final Approval",
     hr_approved: "Approved",
-    hr_rejected: "Rejected by HR",
+    hr_rejected: "Returned to HR Leave Office for Corrections",
     approved: "Already Approved",
     regional_manager_approved: "Regional Manager Approved",
   }
@@ -213,6 +214,7 @@ export function getStatusLabel(status: string, memoReferenceLocked?: boolean): s
 /** Returns color class for a leave status badge */
 export function getStatusColor(status: string): string {
   if (status === "hr_approved" || status === "approved" || status === "regional_manager_approved") return "bg-emerald-100 text-emerald-800 border-emerald-200"
+  if (status === "hr_rejected") return "bg-amber-100 text-amber-800 border-amber-200"
   if (status.includes("rejected")) return "bg-red-100 text-red-800 border-red-200"
   if (status.includes("changes_requested")) return "bg-amber-100 text-amber-800 border-amber-200"
   if (status === "hr_office_forwarded") return "bg-blue-100 text-blue-800 border-blue-200"
@@ -225,7 +227,8 @@ export function getWorkflowStage(status: string): number {
   if (HOD_PENDING_STATUSES.includes(status as LeavePlanStatus)) return 2
   if (status === "hod_approved" || status === "manager_confirmed" || status === "pending_hr_records_reference") return 3
   if (status === "pending_hr_leave_processing" || status === "hr_office_forwarded") return 4
-  if (status === "hr_approved" || status === "hr_rejected" || status === "approved") return 4
+  if (status === "hr_rejected") return 3
+  if (status === "hr_approved" || status === "approved") return 4
   return 1
 }
 

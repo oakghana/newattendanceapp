@@ -2,11 +2,12 @@
 import { NextRequest, NextResponse } from "next/server"
 import { notifyLeaveHrOfficeForwarded } from "@/lib/workflow-emails"
 import { createAdminClient, createClient } from "@/lib/supabase/server"
-import { isHrLeaveOfficeRole, isHrApproverRole, HR_OFFICE_PENDING_STATUSES } from "@/lib/leave-planning"
+import { isHrLeaveOfficeRole, isHrApproverRole, HR_OFFICE_PENDING_STATUSES, resolveAnnualLeaveAdviceYear } from "@/lib/leave-planning"
 import { canNonRegionalPipelineAct, canSelfLeavePipelineAct } from "@/lib/hr-workflow"
 import { isAnnualLeaveType } from "@/lib/annual-leave-processing"
 import { validateMemoThrough } from "@/lib/leave-memo-through"
 import { getAdditionalLeaveMemoCc, getPermanentLeaveMemoCc } from "@/lib/leave-memo-cc"
+import { normalizeAnnualLeaveMemoContent } from "@/lib/annual-leave-memo-content"
 
 export async function PATCH(request: NextRequest) {
   try {
@@ -156,7 +157,7 @@ export async function POST(request: NextRequest) {
     // Verify the request exists and is in a state the HR office can process
     const { data: leaveRequest, error: fetchError } = await admin
       .from("leave_plan_requests")
-      .select("id, user_id, status, requested_days, preferred_start_date, preferred_end_date, leave_type_key, entitlement_days, memo_reference, memo_reference_locked, workflow_route, memo_draft_cc, adjustment_breakdown")
+      .select("id, user_id, status, requested_days, preferred_start_date, preferred_end_date, leave_type_key, entitlement_days, leave_year_period, memo_reference, memo_reference_locked, workflow_route, memo_draft_subject, memo_draft_body, memo_subject, memo_body, memo_draft_cc, adjustment_breakdown")
       .eq("id", leave_plan_request_id)
       .single()
 
@@ -183,6 +184,20 @@ export async function POST(request: NextRequest) {
     // Reason for adjustment is mandatory for annual leave, optional for all other leave types
     const leaveTypeKey = String((leaveRequest as any).leave_type_key || "").toLowerCase()
     const requestIsAnnual = isAnnualLeaveType(leaveTypeKey)
+    const rawMemoSubject = String(memo_draft_subject || (leaveRequest as any).memo_draft_subject || (leaveRequest as any).memo_subject || "").trim()
+    const rawMemoBody = String(memo_draft_body || (leaveRequest as any).memo_draft_body || (leaveRequest as any).memo_body || "").trim()
+    const annualMemoContent = requestIsAnnual
+      ? normalizeAnnualLeaveMemoContent(
+          resolveAnnualLeaveAdviceYear(adjusted_start_date, (leaveRequest as any).leave_year_period),
+          rawMemoSubject,
+          rawMemoBody,
+        )
+      : null
+    const resolvedMemoSubject = annualMemoContent?.subject || rawMemoSubject
+    const resolvedMemoBody = annualMemoContent?.body || rawMemoBody
+    if (!resolvedMemoSubject || resolvedMemoSubject.length > 200 || !resolvedMemoBody || resolvedMemoBody.length > 20000) {
+      return NextResponse.json({ error: "Memo subject and content are required (max 200 and 20,000 characters)." }, { status: 400 })
+    }
     if (requestIsAnnual && (!adjustment_reason || String(adjustment_reason).trim().length < 5)) {
       return NextResponse.json(
         { error: "A detailed adjustment reason is required for annual leave (this will appear in the memo to staff)." },
@@ -273,12 +288,14 @@ export async function POST(request: NextRequest) {
         hr_office_reviewed_at: new Date().toISOString(),
         // The official memo reference is HR Records' job alone, entered only
         // after HR Executive approves — HR Leave Office never writes it.
-        memo_draft_subject: memo_draft_subject ? String(memo_draft_subject).trim() : null,
-        memo_draft_body: memo_draft_body ? String(memo_draft_body).trim() : null,
+        memo_draft_subject: resolvedMemoSubject,
+        memo_draft_body: resolvedMemoBody,
+        memo_subject: resolvedMemoSubject,
+        memo_body: resolvedMemoBody,
         // Store additional recipients separately from the shared permanent CC configuration.
         memo_draft_cc: resolvedMemoCc,
-        memo_office_subject: memo_draft_subject ? String(memo_draft_subject).trim() : String((leaveRequest as any).memo_office_subject || "").trim() || null,
-        memo_office_body: memo_draft_body ? String(memo_draft_body).trim() : String((leaveRequest as any).memo_office_body || "").trim() || null,
+        memo_office_subject: resolvedMemoSubject,
+        memo_office_body: resolvedMemoBody,
         memo_office_cc: resolvedMemoCc,
         memo_draft_last_edited_by: user.id,
         memo_draft_last_edited_role: "hr_leave_office",
@@ -323,8 +340,10 @@ export async function POST(request: NextRequest) {
           hr_office_reviewer_id: user.id,
           hr_office_reviewer_name: reviewerName,
           hr_office_reviewed_at: new Date().toISOString(),
-          memo_draft_subject: memo_draft_subject ? String(memo_draft_subject).trim() : null,
-          memo_draft_body: memo_draft_body ? String(memo_draft_body).trim() : null,
+          memo_draft_subject: resolvedMemoSubject,
+          memo_draft_body: resolvedMemoBody,
+          memo_subject: resolvedMemoSubject,
+          memo_body: resolvedMemoBody,
           memo_draft_cc: resolvedMemoCc,
           memo_draft_last_edited_by: user.id,
           memo_draft_last_edited_role: "hr_leave_office",

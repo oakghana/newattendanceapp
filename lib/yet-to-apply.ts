@@ -11,8 +11,8 @@ export function isYetToApplyScope(value: unknown): value is YetToApplyScope {
 export const ANNUAL_LEAVE_KEYS = ["annual", "annual_leave", "annual leave"]
 
 // A staff member with a request in any of these statuses has already applied.
-// Rejected requests are intentionally absent: the staff member can (and must)
-// re-apply, so they stay on the "yet to apply" list.
+// Terminal HOD/Manager rejections remain absent; HR Executive returns stay active
+// because the same request goes back to HR Leave Office for memo correction.
 export const APPLIED_STATUSES = new Set([
   "pending",
   "pending_hod",
@@ -31,6 +31,7 @@ export const APPLIED_STATUSES = new Set([
   "pending_regional_manager_approval",
   "approved",
   "hr_approved",
+  "hr_rejected",
 ])
 
 const PROFILE_COLUMNS =

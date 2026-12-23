@@ -918,7 +918,7 @@ export async function GET(request: NextRequest) {
         .select(`
           *,
           user:user_profiles!leave_plan_requests_user_id_fkey (
-            id, first_name, last_name, employee_id, position, staff_category, rank,
+            id, first_name, last_name, employee_id, position, staff_category,
             date_of_appointment, hire_date, years_of_service, departments(name, code),
             assigned_location_id, region_id,
             geofence_locations!user_profiles_assigned_location_id_fkey(name, address)
@@ -997,6 +997,19 @@ export async function GET(request: NextRequest) {
           )
           requests = fallbackResult.data || []
           reqError = fallbackResult.error
+          if (!reqError && requests.length > 0) {
+            const fallbackUserIds = Array.from(new Set(requests.map((row: any) => String(row.user_id || "")).filter(Boolean)))
+            if (fallbackUserIds.length > 0) {
+              const { data: fallbackProfiles, error: fallbackProfilesError } = await admin
+                .from("user_profiles")
+                .select("id, first_name, last_name, employee_id, position, staff_category, date_of_appointment, hire_date, years_of_service, departments(name, code)")
+                .in("id", fallbackUserIds)
+              if (!fallbackProfilesError && fallbackProfiles) {
+                const fallbackProfilesById = Object.fromEntries(fallbackProfiles.map((profile: any) => [String(profile.id), profile]))
+                requests = requests.map((row: any) => ({ ...row, user: fallbackProfilesById[String(row.user_id || "")] || null }))
+              }
+            }
+          }
         } catch (fallbackError) {
           reqError = fallbackError
         }

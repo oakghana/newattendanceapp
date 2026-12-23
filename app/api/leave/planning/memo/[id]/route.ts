@@ -153,7 +153,7 @@ function pickBestSignature(rows: any[]): any | null {
     .sort((a, b) => score(b) - score(a))[0] || null
 }
 
-/** Returns the final subject heading, preserving the saved annual draft unless it is legacy template copy. */
+/** Returns the saved final subject when present, replacing legacy annual template copy with the official advice heading. */
 function getMemoSubject(leaveTypeKey: string, leavePeriod: string, draftSubject?: string | null, allowManagerDraft = false): string {
   const normalizedLeaveType = String(leaveTypeKey || "annual").toLowerCase().replace(/[\s-]+/g, "_")
   const isAnnual = normalizedLeaveType === "annual" || normalizedLeaveType === "annual_leave"
@@ -162,7 +162,7 @@ function getMemoSubject(leaveTypeKey: string, leavePeriod: string, draftSubject?
     : String(leavePeriod || new Date().getFullYear())
   const savedSubject = String(draftSubject || "").trim()
   if (isAnnual && savedSubject) return normalizeAnnualLeaveMemoContent(yearPart, savedSubject, "").subject
-  if (allowManagerDraft && savedSubject) return savedSubject
+  if (savedSubject && (allowManagerDraft || !isAnnual)) return savedSubject
   const map: Record<string, string> = {
     annual:           `ANNUAL LEAVE ADVICE FOR ${yearPart}`,
     annual_leave:     `ANNUAL LEAVE ADVICE FOR ${yearPart}`,
@@ -816,11 +816,11 @@ export async function GET(
       } else {
         const savedAnnualEnd = String(lr.hr_approved_end_date || lr.adjusted_end_date || "")
         if (isValidIsoDate(savedAnnualEnd)) {
-          const savedEndDate = new Date(`${savedAnnualEnd}T00:00:00.000Z`)
+          const savedEndDate = new Date(`${savedAnnualEnd}T00:00:00`)
           annualMemoDates = {
             ...annualMemoDates,
             endDate: savedEndDate,
-            resumptionDate: getNextWorkingDay(savedEndDate),
+            resumptionDate: getNextWorkingDay(savedAnnualEnd),
             grantedDays: Math.max(0, Number(lr.adjusted_days || annualBreakdown.grantedDays)),
           }
           adjustedEffectiveEnd = savedAnnualEnd
@@ -841,8 +841,8 @@ export async function GET(
 
     const leaveLabel   = leaveTypeLabel(leaveTypeKey)
 
-    const rawDraftSubject = String(lr.memo_draft_subject || "").trim()
-    const rawDraftBody = String(lr.memo_draft_body || "").trim()
+    const rawDraftSubject = String(lr.memo_draft_subject || lr.memo_subject || "").trim()
+    const rawDraftBody = String(lr.memo_draft_body || lr.memo_body || "").trim()
     const looksLikeInterimWorkflowMemo = /leave request received|workflow review|current stage\s*:/i.test(`${rawDraftSubject}\n${rawDraftBody}`)
   const safeDraftSubject = looksLikeInterimWorkflowMemo ? "" : rawDraftSubject
   const safeDraftBody = looksLikeInterimWorkflowMemo ? "" : rawDraftBody
@@ -1150,15 +1150,17 @@ export async function GET(
 
       y = (doc as any).lastAutoTable.finalY + 8
 
-      // Resume duty line (bold date)
-      const resumeLabel  = "You are to resume duty on "
-      const resumeDate   = fmtFormalDate(returnDateIso)
-      const resumeWidth  = doc.getTextWidth(resumeLabel)
-      doc.setFont("times", "normal")
-      doc.text(resumeLabel, marginLeft, y)
-      doc.setFont("times", "bold")
-      doc.text(`${resumeDate}.`, marginLeft + resumeWidth, y)
-      y += 8
+      // Resume duty line (bold date) is separate only when the saved body does not contain it.
+      if (!/resume\s+(?:duty\s+)?on/i.test(draftBody)) {
+        const resumeLabel = "You are to resume duty on "
+        const resumeDate = fmtFormalDate(returnDateIso)
+        const resumeWidth = doc.getTextWidth(resumeLabel)
+        doc.setFont("times", "normal")
+        doc.text(resumeLabel, marginLeft, y)
+        doc.setFont("times", "bold")
+        doc.text(`${resumeDate}.`, marginLeft + resumeWidth, y)
+        y += 8
+      }
     } else {
       // For non-table types (casual, part_leave, paternity, etc.), resume duty is already in paragraphs
     }
