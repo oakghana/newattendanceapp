@@ -715,6 +715,27 @@ export async function GET(
     const lr = leaveRequest as any
     const ap = applicantProfile as any
     const leaveTypeKey = String(lr.leave_type_key || "annual").toLowerCase()
+    const annualPublicHolidayDaysDeducted = Math.max(0, Number(lr.holiday_days_deducted || 0))
+    const annualPriorLeaveDaysDeducted = Math.max(0, Number(lr.prior_leave_days_deducted || 0))
+    const annualExplicitDeduction = lr.prior_leave_days_deducted != null || lr.holiday_days_deducted != null
+      ? annualPriorLeaveDaysDeducted + annualPublicHolidayDaysDeducted
+      : extractAlreadyEnjoyedDays(lr.adjustment_reason || lr.memo_draft_body)
+    const annualDaysAlreadyEnjoyed = Math.max(0, Number(annualExplicitDeduction || 0))
+    const annualOutstandingDays = Math.max(0, Number(
+      lr.outstanding_leave_days_added ?? lr.outstanding_leave_days ?? (lr.adjustment_breakdown as any)?.outstanding_days ?? 0,
+    ))
+    const annualTravellingDays = Math.max(0, Number(lr.travelling_days_added || 2))
+    const annualProfileEntitlement = ap ? resolveEntitlementFromProfile(ap).annualLeaveDays : 0
+    const annualStoredEntitlement = Math.max(0, annualProfileEntitlement || Number(lr.entitlement_days || lr.leave_entitlement_days || lr.requested_days || 0))
+    const calculatedAnnualBreakdown = leaveTypeKey === "annual"
+      ? calculateAnnualLeaveMemoBreakdown({
+          baseEntitlementDays: annualStoredEntitlement,
+          daysAlreadyEnjoyed: annualDaysAlreadyEnjoyed,
+          outstandingDays: annualOutstandingDays,
+          travellingDays: annualTravellingDays,
+        })
+      : null
+    const expectedAnnualGrantedDays = calculatedAnnualBreakdown?.grantedDays ?? 0
     const regionalManagerMemoDraft = ["regional_manager", "regional_manager_officer"].includes(normalizeRole(lr.memo_draft_last_edited_role))
     const rawRegionalManagerMemoTable = (lr.adjustment_breakdown as any)?.regional_manager_memo_table
     const rawOfficeMemoTable = (lr.adjustment_breakdown as any)?.office_memo_table

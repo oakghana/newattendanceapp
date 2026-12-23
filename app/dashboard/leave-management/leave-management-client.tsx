@@ -33,6 +33,7 @@ import { PaymentAdviceErrorBoundary } from "@/components/leave/payment-advice-er
 import { SectionErrorBoundary, DeferredRender } from "@/components/leave/section-error-boundary"
 import { DefermentRecallTracker } from "@/components/leave/deferment-recall-tracker"
 import { HRExecutiveApprovalDashboard } from "@/components/leave/hr-executive-approval-dashboard"
+import { QccMemoPreviewModal } from "@/components/leave/hr-approvals-tab"
 import { SubmitNewDefermentRequest } from "@/components/leave-management/submit-new-deferment-request"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
@@ -45,6 +46,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { useToast } from "@/hooks/use-toast"
 import { placeholderDescriptions } from "@/lib/leave-templates"
 import { getSavedRegionalReference, getRegionalManagerApprovalOpensOn, isRegionalManagerApprovalWindowOpen, isRegionalManagerMemoTableSourceCurrent } from "@/lib/regional-leave-queue"
+import { DEFAULT_PERMANENT_LEAVE_MEMO_CC } from "@/lib/leave-memo-cc"
 
 interface LeaveRequest {
   id: string
@@ -138,7 +140,7 @@ const PENDING_STATUSES = new Set([
   "pending_regional_manager_approval",
   "regional_hr_approved",
 ])
-const APPROVED_STATUSES = new Set(["approved", "hr_approved"])
+const APPROVED_STATUSES = new Set(["approved", "hr_approved", "regional_manager_approved"])
 const EDITABLE_STATUSES = new Set([
   "pending",
   "pending_manager_review",
@@ -280,6 +282,9 @@ export function LeaveManagementClient({
   const [annualExportFilters, setAnnualExportFilters] = useState({ locationId: "", departmentId: "", status: "", leaveYear: "" })
   const [staffApprovedMemos, setStaffApprovedMemos] = useState<any[]>([])
   const [isLoadingApprovedMemos, setIsLoadingApprovedMemos] = useState(false)
+  const [approvedMemoEditor, setApprovedMemoEditor] = useState<any | null>(null)
+  const [approvedMemoLoadingId, setApprovedMemoLoadingId] = useState<string | null>(null)
+  const [approvedMemoSaving, setApprovedMemoSaving] = useState(false)
   const [showSubmitDefermentModal, setShowSubmitDefermentModal] = useState(false)
   
   // Pagination and search state for Leave Application Actions sections
@@ -1108,6 +1113,76 @@ export function LeaveManagementClient({
     }
     void fetchApprovedStaffLeave()
   }, [userId, userRole])
+
+  const openAdminApprovedMemoEditor = async (requestId: string) => {
+    if (!isAdmin) return
+    setApprovedMemoLoadingId(requestId)
+    try {
+      const response = await fetch(`/api/leave/admin-request?id=${encodeURIComponent(requestId)}`, { cache: "no-store" })
+      const result = await response.json().catch(() => ({}))
+      if (!response.ok || !result.request) throw new Error(result.error || "Could not load the approved memo.")
+      setApprovedMemoEditor(result.request)
+    } catch (error) {
+      toast({ title: "Approved memo unavailable", description: error instanceof Error ? error.message : "Could not load this memo.", variant: "destructive" })
+    } finally {
+      setApprovedMemoLoadingId(null)
+    }
+  }
+
+  const saveAdminApprovedMemoDraft = async (draft: {
+    subject: string
+    body: string
+    changeReason?: string
+    table?: { entitled_label: string; granted_days: number; start_date: string; end_date: string; remarks: string }
+  }): Promise<boolean> => {
+    if (!isAdmin || !approvedMemoEditor) return false
+    setApprovedMemoSaving(true)
+    try {
+      const requestId = String(approvedMemoEditor.id)
+      const response = await fetch("/api/leave/admin-request", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: requestId,
+          startDate: draft.table?.start_date || approvedMemoEditor.adjusted_start_date || approvedMemoEditor.preferred_start_date,
+          endDate: draft.table?.end_date || approvedMemoEditor.adjusted_end_date || approvedMemoEditor.preferred_end_date,
+          grantedDays: draft.table?.granted_days,
+          memoSubject: draft.subject,
+          memoBody: draft.body,
+          changeReason: draft.changeReason,
+          ...(draft.table ? { table: draft.table } : {}),
+        }),
+      })
+      const result = await response.json().catch(() => ({}))
+      if (!response.ok || !result.request) throw new Error(result.error || "Could not save the approved memo amendment.")
+
+      setApprovedMemoEditor(result.request)
+      setFetchedApprovedStaffRequests((current) => current.map((row: any) => String(row.id) === requestId
+        ? {
+            ...row,
+            start_date: result.request.adjusted_start_date || result.request.preferred_start_date,
+            end_date: result.request.adjusted_end_date || result.request.preferred_end_date,
+            adjusted_start_date: result.request.adjusted_start_date,
+            adjusted_end_date: result.request.adjusted_end_date,
+            adjusted_days: result.request.adjusted_days,
+            days: result.request.adjusted_days ?? row.days,
+            reason: result.request.reason || row.reason,
+          }
+        : row))
+      void fetchStaffApprovedMemos()
+      toast({
+        title: result.auditWarning ? "Memo updated with audit warning" : "Approved memo amended",
+        description: result.auditWarning || "The approved memo and future document downloads now use the saved details.",
+        variant: result.auditWarning ? "destructive" : "default",
+      })
+      return true
+    } catch (error) {
+      toast({ title: "Memo amendment failed", description: error instanceof Error ? error.message : "Could not save this approved memo.", variant: "destructive" })
+      return false
+    } finally {
+      setApprovedMemoSaving(false)
+    }
+  }
 
   // Fetch staff's own approved payment advice memos for their dashboard
   useEffect(() => {
@@ -2392,10 +2467,42 @@ export function LeaveManagementClient({
                 <>
                   <div className="grid gap-4 lg:grid-cols-2">
                     {pagedApprovedRequests.rows.map((request) => (
-                      <LeaveRequestCard key={request.id} request={request} emphasizeApproved toast={toast} />
+                      <LeaveRequestCard
+                        key={request.id}
+                        request={request}
+                        emphasizeApproved
+                        toast={toast}
+                        canAdminEditApprovedMemo={isAdmin}
+                        approvedMemoLoading={approvedMemoLoadingId === request.id}
+                        onEditApprovedMemo={() => void openAdminApprovedMemoEditor(request.id)}
+                      />
                     ))}
                   </div>
                   {renderLeavePagination(pagedApprovedRequests.page, pagedApprovedRequests.totalPages, pagedApprovedRequests.setPage)}
+                  {isAdmin && approvedMemoEditor && (
+                    <QccMemoPreviewModal
+                      open
+                      onClose={() => setApprovedMemoEditor(null)}
+                      req={approvedMemoEditor}
+                      signerName={approvedMemoEditor.hr_approver_name || "HR Executive"}
+                      signerPosition="HUMAN RESOURCE MANAGER"
+                      signatureDataUrl={approvedMemoEditor.hr_signature_data_url || approvedMemoEditor.hr_signature_image_url || null}
+                      signatureText={approvedMemoEditor.hr_signature_text || null}
+                      storedSignatureDataUrl={approvedMemoEditor.hr_signature_data_url || approvedMemoEditor.hr_signature_image_url || null}
+                      memoSubject={approvedMemoEditor.memo_draft_subject || approvedMemoEditor.memo_subject || ""}
+                      memoBody={approvedMemoEditor.memo_draft_body || approvedMemoEditor.memo_body || ""}
+                      memoCc={approvedMemoEditor.memo_draft_cc || ""}
+                      memoThrough={approvedMemoEditor.adjustment_breakdown?.memo_through || null}
+                      previewDescription="Admin amendment: saving updates the approved memo for future views and downloads. Previously downloaded copies remain unchanged."
+                      permanentCcRecipients={[...DEFAULT_PERMANENT_LEAVE_MEMO_CC]}
+                      canEditDraft
+                      editReasonRequired
+                      editButtonLabel="Edit approved memo"
+                      saveButtonLabel="Save amendment"
+                      draftSaving={approvedMemoSaving}
+                      onSaveDraft={saveAdminApprovedMemoDraft}
+                    />
+                  )}
                 </>
               )}
             </>
@@ -3597,12 +3704,18 @@ function LeaveRequestCard({
   emphasizeApproved = false,
   canEdit = false,
   onEdit,
+  canAdminEditApprovedMemo = false,
+  approvedMemoLoading = false,
+  onEditApprovedMemo,
   toast,
 }: {
   request: LeaveRequest
   emphasizeApproved?: boolean
   canEdit?: boolean
   onEdit?: () => void
+  canAdminEditApprovedMemo?: boolean
+  approvedMemoLoading?: boolean
+  onEditApprovedMemo?: () => void
   toast?: ReturnType<typeof useToast>["toast"]
 }) {
   const [respondingToHod, setRespondingToHod] = useState(false)
@@ -3610,7 +3723,7 @@ function LeaveRequestCard({
   const [counterEndDate, setCounterEndDate] = useState("")
   const [counterReason, setCounterReason] = useState("")
   const normalizedStatus = String(request.status || "").toLowerCase()
-  const isApproved = ["approved", "hr_approved"].includes(normalizedStatus)
+  const isApproved = ["approved", "hr_approved", "regional_manager_approved"].includes(normalizedStatus)
   const isPending = [
     "pending",
     "pending_hod",
@@ -3837,6 +3950,20 @@ function LeaveRequestCard({
               Memo Reference Pending HR Records
             </Button>
           )
+        )}
+
+        {canAdminEditApprovedMemo && isApproved && onEditApprovedMemo && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={onEditApprovedMemo}
+            disabled={approvedMemoLoading}
+            className="w-full border-amber-300 text-amber-900 hover:bg-amber-50"
+          >
+            {approvedMemoLoading ? <Loader2 data-icon="inline-start" className="animate-spin" /> : <Pencil data-icon="inline-start" />}
+            {approvedMemoLoading ? "Loading memo…" : "Edit approved memo"}
+          </Button>
         )}
 
         {canEdit && onEdit && !hasHodChanges && (

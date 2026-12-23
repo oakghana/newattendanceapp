@@ -51,6 +51,7 @@ interface MemoTableSavePayload {
   start_date: string
   end_date: string
   remarks: string
+  manual_granted_days_override?: boolean
 }
 
 interface LeaveRequest {
@@ -408,6 +409,9 @@ export function QccMemoPreviewModal({
   canEditDraft = false,
   onSaveDraft,
   draftSaving = false,
+  editReasonRequired = false,
+  editButtonLabel = "Edit memo",
+  saveButtonLabel = "Save draft",
 }: {
   open: boolean
   onClose: () => void
@@ -424,13 +428,17 @@ export function QccMemoPreviewModal({
   previewDescription?: string
   permanentCcRecipients: string[]
   canEditDraft?: boolean
-  onSaveDraft?: (draft: { subject: string; body: string; table?: MemoTableSavePayload }) => Promise<boolean>
+  onSaveDraft?: (draft: { subject: string; body: string; table?: MemoTableSavePayload; changeReason?: string }) => Promise<boolean>
   draftSaving?: boolean
+  editReasonRequired?: boolean
+  editButtonLabel?: string
+  saveButtonLabel?: string
 }) {
   const [editingDraft, setEditingDraft] = useState(false)
   const [draftSubject, setDraftSubject] = useState("")
   const [draftBody, setDraftBody] = useState("")
   const [draftMemoTable, setDraftMemoTable] = useState<MemoTableDraft | null>(null)
+  const [draftChangeReason, setDraftChangeReason] = useState("")
   const [savingDraft, setSavingDraft] = useState(false)
 
   // Resolve the best available signature: inline drawn > stored profile
@@ -445,7 +453,7 @@ export function QccMemoPreviewModal({
   const isAnnualMemo = ['annual', 'annual_leave'].includes(String(req.leave_type_key || '').toLowerCase().replace(/[\s-]+/g, '_'))
   const startDate = String(req.hr_approved_start_date || req.adjusted_start_date || req.preferred_start_date || '')
   const profileEntitlement = req.user ? resolveEntitlementFromProfile(req.user).annualLeaveDays : 0
-  const baseEntitlement = Math.max(0, Number(profileEntitlement || req.entitlement_days || req.leave_entitlement_days || req.adjusted_days || req.requested_days || 0))
+  const baseEntitlement = Math.max(0, Number(profileEntitlement || req.entitlement_days || req.leave_entitlement_days || req.requested_days || 0))
   const holidayDays = Math.max(0, Number(req.holiday_days_deducted || 0))
   const priorDays = Math.max(0, Number(req.prior_leave_days_deducted || 0))
   const daysAlreadyEnjoyed = req.prior_leave_days_deducted != null || req.holiday_days_deducted != null
@@ -473,9 +481,6 @@ export function QccMemoPreviewModal({
   const computedEndDate = annualMemoDates?.endDate.toISOString().slice(0, 10) || ''
   const savedEndDate = String(req.hr_approved_end_date || req.adjusted_end_date || '')
   const endDate = isAnnualMemo ? (savedEndDate || computedEndDate) : (savedEndDate || req.preferred_end_date || '')
-  const grantedDays = isAnnualMemo
-    ? Math.max(0, Number(req.hr_approved_days || req.adjusted_days || annualBreakdown?.grantedDays || req.requested_days || 0))
-    : Number(req.adjusted_days ?? req.requested_days ?? 0)
   const displayedBaseEntitlement = annualBreakdown
     ? annualBreakdown.baseEntitlementDays + annualBreakdown.daysAlreadyEnjoyed
     : baseEntitlement
@@ -493,7 +498,17 @@ export function QccMemoPreviewModal({
     outstandingDays > 0 ? `${outstandingDays} outstanding day(s) added to entitlement` : '',
   ].filter(Boolean)
   const remarks = isAnnualMemo ? Array.from(new Set(remarksParts)).join('; ') || 'No day adjustment applied' : req.adjustment_reason || '—'
-  const savedOfficeTable = req.adjustment_breakdown?.office_memo_table
+  const savedRegionalTable = req.adjustment_breakdown?.regional_manager_memo_table
+  const savedOfficeTable = req.adjustment_breakdown?.office_memo_table || (savedRegionalTable ? {
+    entitled_label: `${Number(savedRegionalTable.entitled_days || 0)} days`,
+    granted_days: savedRegionalTable.granted_days,
+    start_date: savedRegionalTable.start_date,
+    end_date: savedRegionalTable.end_date,
+    remarks: savedRegionalTable.remarks || '',
+    source_start_date: savedRegionalTable.source_start_date || savedRegionalTable.start_date,
+    source_end_date: savedRegionalTable.source_end_date || savedRegionalTable.end_date,
+    source_granted_days: savedRegionalTable.source_granted_days ?? savedRegionalTable.granted_days,
+  } : null)
   const requestStart = String(req.hr_approved_start_date || req.adjusted_start_date || req.preferred_start_date || '').slice(0, 10)
   const requestEnd = String(req.hr_approved_end_date || req.adjusted_end_date || req.preferred_end_date || '').slice(0, 10)
   const requestGrantedDays = Math.max(0, Number(req.hr_approved_days || req.adjusted_days || req.requested_days || 0))
@@ -501,6 +516,11 @@ export function QccMemoPreviewModal({
     && String(savedOfficeTable?.source_start_date || '').slice(0, 10) === requestStart
     && String(savedOfficeTable?.source_end_date || '').slice(0, 10) === requestEnd
     && Number(savedOfficeTable?.source_granted_days) === requestGrantedDays
+    && Number(savedOfficeTable?.granted_days) === requestGrantedDays
+    && (savedOfficeTable?.manual_granted_days_override === true || Number(savedOfficeTable?.granted_days) === Number(annualBreakdown?.grantedDays))
+  const grantedDays = isAnnualMemo
+    ? Math.max(0, Number(savedOfficeTableIsCurrent ? savedOfficeTable?.granted_days : annualBreakdown?.grantedDays ?? req.requested_days ?? 0))
+    : Number(req.adjusted_days ?? req.requested_days ?? 0)
   const memoTableDefaults: MemoTableDraft = {
     entitled_label: String(savedOfficeTableIsCurrent ? savedOfficeTable?.entitled_label ?? entitledLabel : entitledLabel),
     granted_days: String(savedOfficeTableIsCurrent ? savedOfficeTable?.granted_days ?? grantedDays : grantedDays),
@@ -582,16 +602,18 @@ export function QccMemoPreviewModal({
     setDraftSubject(previewSubject)
     setDraftBody(previewBodyForSave)
     setDraftMemoTable({ ...memoTableDefaults })
+    setDraftChangeReason("")
     setEditingDraft(true)
   }
 
   const saveEditedDraft = async () => {
-    if (!onSaveDraft || !isMemoTableValid) return
+    if (!onSaveDraft || !isMemoTableValid || (editReasonRequired && draftChangeReason.trim().length < 5)) return
     setSavingDraft(true)
     try {
       const saved = await onSaveDraft({
         subject: previewSubject,
         body: previewBodyForSave,
+        ...(editReasonRequired ? { changeReason: draftChangeReason.trim() } : {}),
         ...(isAnnualMemo ? {
           table: {
             entitled_label: tableEntitledLabel.trim(),
@@ -599,6 +621,7 @@ export function QccMemoPreviewModal({
             start_date: tableStartDate,
             end_date: tableEndDate,
             remarks: tableRemarks.trim(),
+            manual_granted_days_override: tableGrantedDays !== Number(annualBreakdown?.grantedDays || 0),
           },
         } : {}),
       })
@@ -699,6 +722,20 @@ export function QccMemoPreviewModal({
                   />
                 </div>
               </fieldset>
+            )}
+            {editReasonRequired && (
+              <div className="space-y-1">
+                <label htmlFor={`memo-amendment-reason-${req.id}`} className="text-xs font-semibold text-slate-700">Reason for approved memo amendment</label>
+                <Textarea
+                  id={`memo-amendment-reason-${req.id}`}
+                  value={draftChangeReason}
+                  onChange={(event) => setDraftChangeReason(event.target.value)}
+                  rows={2}
+                  maxLength={1000}
+                  aria-required="true"
+                  placeholder="Record why this approved memo is being amended."
+                />
+              </div>
             )}
           </div>
         )}
@@ -857,7 +894,7 @@ export function QccMemoPreviewModal({
         <div className="px-6 pb-5 pt-3 flex flex-wrap items-center justify-end gap-2 border-t border-slate-100 bg-slate-50 sticky bottom-0">
           {canEditDraft && !editingDraft && (
             <Button type="button" size="sm" variant="outline" onClick={beginEditingDraft} className="mr-auto">
-              Edit memo
+              {editButtonLabel}
             </Button>
           )}
           {canEditDraft && editingDraft && (
@@ -865,8 +902,8 @@ export function QccMemoPreviewModal({
               <Button type="button" size="sm" variant="outline" onClick={() => setEditingDraft(false)} disabled={savingDraft || draftSaving}>
                 Cancel edit
               </Button>
-              <Button type="button" size="sm" onClick={() => void saveEditedDraft()} disabled={savingDraft || draftSaving || !draftSubject.trim() || !draftBody.trim() || !isMemoTableValid}>
-                {savingDraft || draftSaving ? "Saving draft…" : "Save draft"}
+              <Button type="button" size="sm" onClick={() => void saveEditedDraft()} disabled={savingDraft || draftSaving || !draftSubject.trim() || !draftBody.trim() || !isMemoTableValid || (editReasonRequired && draftChangeReason.trim().length < 5)}>
+                {savingDraft || draftSaving ? "Saving…" : saveButtonLabel}
               </Button>
             </>
           )}
