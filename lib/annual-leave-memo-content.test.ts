@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { annualLeaveAdviceBody, annualLeaveAdviceSubject, normalizeAnnualLeaveMemoContent, syncAnnualLeaveMemoDates } from "./annual-leave-memo-content"
+import { annualLeaveAdviceBody, annualLeaveAdviceSubject, isInterimLeaveMemoContent, normalizeAnnualLeaveMemoContent, syncAnnualLeaveMemoDates } from "./annual-leave-memo-content"
 
 describe("annual leave memo content", () => {
   it("builds the official subject and policy paragraph for the requested leave year", () => {
@@ -25,6 +25,33 @@ describe("annual leave memo content", () => {
     expect(memo.subject).toBe("ANNUAL LEAVE ADVICE FOR 2027 — REVISED")
     expect(memo.body).toContain("January to December 2027")
     expect(memo.body).toContain("Additional approved details.")
+  })
+
+  it("replaces workflow-status copy with the official annual memo content", () => {
+    const subject = "LEAVE REQUEST RECEIVED - Annual (2027)"
+    const body = [
+      "Your leave request has been received and is now in workflow review.",
+      "Current Stage: Pending HOD/Manager Review",
+      "This memo is generated automatically for your reference and for HR Leave Office records.",
+      "The approved annual leave period is from 17/11/2027 to 22/12/2027.",
+    ].join("\n\n")
+
+    const memo = normalizeAnnualLeaveMemoContent("2027", subject, body)
+
+    expect(isInterimLeaveMemoContent(subject, body)).toBe(true)
+    expect(memo.subject).toBe(annualLeaveAdviceSubject("2027"))
+    expect(memo.body).toBe(annualLeaveAdviceBody("2027"))
+    expect(memo.body).not.toMatch(/workflow review|current stage|generated automatically|approved annual leave period is from/i)
+  })
+
+  it("removes an appended period sentence from an otherwise final annual memo", () => {
+    const memo = normalizeAnnualLeaveMemoContent(
+      "2027",
+      annualLeaveAdviceSubject("2027"),
+      `${annualLeaveAdviceBody("2027")}\n\nThe approved annual leave period is from 17/11/2027 to 22/12/2027.`,
+    )
+
+    expect(memo.body).toBe(annualLeaveAdviceBody("2027"))
   })
 
   it("synchronizes saved date and day values for both preview and final output", () => {

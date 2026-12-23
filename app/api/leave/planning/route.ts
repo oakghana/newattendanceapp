@@ -918,7 +918,7 @@ export async function GET(request: NextRequest) {
         .select(`
           *,
           user:user_profiles!leave_plan_requests_user_id_fkey (
-            id, first_name, last_name, employee_id, position, staff_category,
+            id, first_name, last_name, employee_id, position, staff_category, hod_id,
             date_of_appointment, hire_date, years_of_service, departments(name, code),
             assigned_location_id, region_id,
             geofence_locations!user_profiles_assigned_location_id_fkey(name, address)
@@ -1002,7 +1002,7 @@ export async function GET(request: NextRequest) {
             if (fallbackUserIds.length > 0) {
               const { data: fallbackProfiles, error: fallbackProfilesError } = await admin
                 .from("user_profiles")
-                .select("id, first_name, last_name, employee_id, position, staff_category, date_of_appointment, hire_date, years_of_service, departments(name, code)")
+                .select("id, first_name, last_name, employee_id, position, staff_category, date_of_appointment, hire_date, years_of_service, hod_id, departments(name, code)")
                 .in("id", fallbackUserIds)
               if (!fallbackProfilesError && fallbackProfiles) {
                 const fallbackProfilesById = Object.fromEntries(fallbackProfiles.map((profile: any) => [String(profile.id), profile]))
@@ -1055,6 +1055,33 @@ export async function GET(request: NextRequest) {
         if (isSchemaIssue(reqError)) return buildDegradedModeResponse("hr_office", getSchemaIssueMessage(reqError))
         throw reqError
       }
+
+      const officeRequests = requests || []
+      const mainHodIds = Array.from(new Set(officeRequests
+        .filter((row: any) => (HR_OFFICE_PENDING_STATUSES as string[]).includes(String(row?.status || "")) || String(row?.status || "") === "hr_office_forwarded")
+        .map((row: any) => String(row?.hod_reviewer_id || row?.hod_user_id || row?.user?.hod_id || ""))
+        .filter(Boolean)))
+      const mainHodProfilesById: Record<string, any> = {}
+      if (mainHodIds.length > 0) {
+        try {
+          const mainHodChunks = await Promise.all(
+            chunkArray(mainHodIds, 150).map((ids) =>
+              admin.from("user_profiles").select("id, first_name, last_name, position").in("id", ids),
+            ),
+          )
+          const mainHodError = mainHodChunks.find((chunk) => chunk.error)?.error
+          if (mainHodError) throw mainHodError
+          for (const hod of mainHodChunks.flatMap((chunk) => chunk.data || [])) {
+            mainHodProfilesById[String(hod.id)] = hod
+          }
+        } catch (hodProfileError) {
+          console.warn("[leave-planning] Unable to load primary HOD profiles for memo THRO defaults:", hodProfileError)
+        }
+      }
+      requests = officeRequests.map((row: any) => {
+        const mainHodId = String(row?.hod_reviewer_id || row?.hod_user_id || row?.user?.hod_id || "")
+        return { ...row, primary_hod: mainHodProfilesById[mainHodId] || null }
+      })
 
       const { data: myRequests } = await admin
         .from("leave_plan_requests")

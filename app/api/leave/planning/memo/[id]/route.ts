@@ -16,7 +16,7 @@ import { isRegionalManagerMemoTableSourceCurrent } from "@/lib/regional-leave-qu
 import { resolveLeaveMemoApprovalDate } from "@/lib/leave-memo-approval-date"
 import { resolveRegionalManagerSignature } from "@/lib/regional-manager-signature"
 import { buildLeaveMemoCcList, getPermanentLeaveMemoCc } from "@/lib/leave-memo-cc"
-import { normalizeAnnualLeaveMemoContent, syncAnnualLeaveMemoDates } from "@/lib/annual-leave-memo-content"
+import { isInterimLeaveMemoContent, normalizeAnnualLeaveMemoContent, syncAnnualLeaveMemoDates } from "@/lib/annual-leave-memo-content"
 
 export const runtime = "nodejs"
 
@@ -843,7 +843,7 @@ export async function GET(
 
     const rawDraftSubject = String(lr.memo_draft_subject || lr.memo_subject || "").trim()
     const rawDraftBody = String(lr.memo_draft_body || lr.memo_body || "").trim()
-    const looksLikeInterimWorkflowMemo = /leave request received|workflow review|current stage\s*:/i.test(`${rawDraftSubject}\n${rawDraftBody}`)
+    const looksLikeInterimWorkflowMemo = isInterimLeaveMemoContent(rawDraftSubject, rawDraftBody)
   const safeDraftSubject = looksLikeInterimWorkflowMemo ? "" : rawDraftSubject
   const safeDraftBody = looksLikeInterimWorkflowMemo ? "" : rawDraftBody
   const isAnnualMemo = leaveTypeKey === "annual" || leaveTypeKey === "annual_leave"

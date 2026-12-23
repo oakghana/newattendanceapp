@@ -29,7 +29,7 @@ import {
 import { useToast } from '@/hooks/use-toast'
 import { TrackedMemoEditor } from '@/components/memo/tracked-memo-editor'
 import { resolveAnnualLeaveAdviceYear } from '@/lib/leave-planning'
-import { normalizeAnnualLeaveMemoContent, syncAnnualLeaveMemoDates } from '@/lib/annual-leave-memo-content'
+import { isInterimLeaveMemoContent, normalizeAnnualLeaveMemoContent, syncAnnualLeaveMemoDates } from '@/lib/annual-leave-memo-content'
 import { normalizeMemoThrough, type MemoThroughFields } from '@/lib/leave-memo-through'
 import { calculateAnnualLeaveMemoBreakdown, calculateAnnualLeaveMemoDates, extractAlreadyEnjoyedDays, getNextWorkingDay } from '@/lib/annual-leave-calculator'
 import { resolveEntitlementFromProfile } from '@/lib/annual-leave-entitlement'
@@ -379,6 +379,9 @@ export function QccMemoPreviewModal({
   memoThrough,
   previewDescription,
   permanentCcRecipients,
+  canEditDraft = false,
+  onSaveDraft,
+  draftSaving = false,
 }: {
   open: boolean
   onClose: () => void
@@ -394,7 +397,15 @@ export function QccMemoPreviewModal({
   memoThrough?: Partial<MemoThroughFields> | null
   previewDescription?: string
   permanentCcRecipients: string[]
+  canEditDraft?: boolean
+  onSaveDraft?: (draft: { subject: string; body: string }) => Promise<boolean>
+  draftSaving?: boolean
 }) {
+  const [editingDraft, setEditingDraft] = useState(false)
+  const [draftSubject, setDraftSubject] = useState("")
+  const [draftBody, setDraftBody] = useState("")
+  const [savingDraft, setSavingDraft] = useState(false)
+
   // Resolve the best available signature: inline drawn > stored profile
   const resolvedSigDataUrl = signatureDataUrl || storedSignatureDataUrl || null
   const staffName = req.user
@@ -464,13 +475,21 @@ export function QccMemoPreviewModal({
     outstandingDays > 0 ? `${outstandingDays} outstanding day(s) added to entitlement` : '',
   ].filter(Boolean)
   const remarks = isAnnualMemo ? Array.from(new Set(remarksParts)).join('; ') || 'No day adjustment applied' : req.adjustment_reason || '—'
+  const sourceSubject = editingDraft
+    ? draftSubject
+    : String(memoSubject || req.memo_draft_subject || req.memo_subject || '').trim()
+  const sourceBody = editingDraft
+    ? draftBody
+    : String(memoBody || req.memo_draft_body || req.memo_body || '').trim()
+  const containsInterimNotice = isInterimLeaveMemoContent(sourceSubject, sourceBody)
+  const safePreviewSubject = containsInterimNotice ? "" : sourceSubject
+  const safePreviewBody = containsInterimNotice ? "" : sourceBody
   const annualContent = isAnnualMemo
-    ? normalizeAnnualLeaveMemoContent(yearLabel, memoSubject || req.memo_draft_subject || req.memo_subject, memoBody || req.memo_draft_body || req.memo_body)
+    ? normalizeAnnualLeaveMemoContent(yearLabel, safePreviewSubject, safePreviewBody)
     : null
   const refNo = buildRefNo(req)
   const today = formatDateDDMMYYYY(new Date())
   const serial = `${staffSerial.replace(/\s/g, '')}`.toUpperCase() || 'S/N'
-  const rawPreviewSubject = String(memoSubject || req.memo_draft_subject || req.memo_subject || '').trim()
   const normalizedLeaveType = String(req.leave_type_key || "").toLowerCase().replace(/[\s-]+/g, "_")
   const defaultPreviewSubject: Record<string, string> = {
     annual: `ANNUAL LEAVE ADVICE FOR ${yearLabel}`,
@@ -485,20 +504,18 @@ export function QccMemoPreviewModal({
     no_pay: "RE: LEAVE WITHOUT PAY",
     leave_of_absence: "RE: LEAVE OF ABSENCE",
   }
-  const previewSubject = annualContent?.subject || rawPreviewSubject || defaultPreviewSubject[normalizedLeaveType] || `RE: ${leaveType} LEAVE`
-  const rawPreviewParagraphs = splitMemoParagraphs(memoBody || req.memo_draft_body || req.memo_body)
-  const synchronizedAnnualBody = annualContent
-    ? syncAnnualLeaveMemoDates(annualContent.body, {
+  const previewSubject = annualContent?.subject || safePreviewSubject || defaultPreviewSubject[normalizedLeaveType] || `RE: ${leaveType} LEAVE`
+  const normalizedPreviewBody = annualContent?.body || safePreviewBody
+  const synchronizedAnnualBody = isAnnualMemo
+    ? syncAnnualLeaveMemoDates(normalizedPreviewBody, {
         leave_start_date: formatDateDDMMYYYY(startDate),
         leave_end_date: formatDateDDMMYYYY(endDate),
         return_to_work_date: resumeDate,
         approved_days: grantedDays,
       })
-    : ''
-  const previewParagraphs = annualContent
-    ? splitMemoParagraphs(synchronizedAnnualBody)
-    : rawPreviewParagraphs
-  const hasEditedBody = previewParagraphs.length > 0
+    : normalizedPreviewBody
+  const previewBodyForSave = isAnnualMemo ? synchronizedAnnualBody : normalizedPreviewBody
+  const previewParagraphs = splitMemoParagraphs(synchronizedAnnualBody)
   const previewBodyText = previewParagraphs.join("\n").toLowerCase()
   const hasResumeLine = /resume\s+(?:duty\s+)?on/i.test(previewBodyText)
   const hasVacationClosing = /pleasant and relaxing vacation/i.test(previewBodyText)
@@ -506,17 +523,63 @@ export function QccMemoPreviewModal({
     .split('\n')
     .filter(Boolean)
 
+  const beginEditingDraft = () => {
+    setDraftSubject(previewSubject)
+    setDraftBody(previewBodyForSave)
+    setEditingDraft(true)
+  }
+
+  const saveEditedDraft = async () => {
+    if (!onSaveDraft) return
+    setSavingDraft(true)
+    try {
+      const saved = await onSaveDraft({ subject: previewSubject, body: previewBodyForSave })
+      if (saved) setEditingDraft(false)
+    } finally {
+      setSavingDraft(false)
+    }
+  }
+  const closePreview = () => {
+    setEditingDraft(false)
+    onClose()
+  }
+
   return (
-    <Dialog open={open} onOpenChange={v => !v && onClose()}>
+    <Dialog open={open} onOpenChange={(value) => { if (!value) closePreview() }}>
       <DialogContent className="max-w-3xl max-h-[94vh] overflow-y-auto p-0 bg-white">
         {/* Chrome top bar */}
         <div className="flex items-center justify-between px-5 py-3 border-b border-slate-200 bg-slate-50 sticky top-0 z-10">
           <div>
-            <DialogTitle className="text-sm font-semibold text-slate-800">Memo Preview</DialogTitle>
+            <DialogTitle className="text-sm font-semibold text-slate-800">Final Leave Memo Preview</DialogTitle>
             <DialogDescription className="text-xs text-slate-500">{previewDescription || "Official QCC/COCOBOD leave advice — review before approving"}</DialogDescription>
           </div>
-          <button type="button" aria-label="Close memo preview" onClick={onClose} className="text-slate-400 hover:text-slate-700 text-xl leading-none font-light">&times;</button>
+          <button type="button" aria-label="Close memo preview" onClick={closePreview} className="text-slate-400 hover:text-slate-700 text-xl leading-none font-light">&times;</button>
         </div>
+
+        {editingDraft && canEditDraft && (
+          <div className="grid gap-3 border-b border-slate-200 bg-slate-50 px-5 py-4">
+            <div className="space-y-1">
+              <label htmlFor={`memo-preview-subject-${req.id}`} className="text-xs font-semibold text-slate-700">Memo subject</label>
+              <Input
+                id={`memo-preview-subject-${req.id}`}
+                value={draftSubject}
+                onChange={(event) => setDraftSubject(event.target.value)}
+                maxLength={200}
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor={`memo-preview-body-${req.id}`} className="text-xs font-semibold text-slate-700">Memo body</label>
+              <Textarea
+                id={`memo-preview-body-${req.id}`}
+                value={draftBody}
+                onChange={(event) => setDraftBody(event.target.value)}
+                rows={7}
+                maxLength={20000}
+                className="resize-y bg-white"
+              />
+            </div>
+          </div>
+        )}
 
         {/* ── A4 Document ───────────────────────────────────────────────── */}
         <div className="px-10 py-7 font-sans text-[12.5px] text-slate-900 leading-[1.6] bg-white">
@@ -584,18 +647,9 @@ export function QccMemoPreviewModal({
 
           {/* Body */}
           <div className="mt-4 space-y-3 text-[12.5px]">
-            {hasEditedBody ? previewParagraphs.map((paragraph, index) => (
+            {previewParagraphs.map((paragraph, index) => (
               <p key={`memo-paragraph-${index}`} className="whitespace-pre-wrap">{paragraph}</p>
-            )) : (
-              <>
-                <p>
-                  In accordance with COCOBOD&apos;s vacation leave policy, we wish to inform you that approval has been
-                  granted for you to proceed on your {leaveTypeLabel(req.leave_type_key).toLowerCase()} leave in respect
-                  of the year January to December {yearLabel}.
-                </p>
-                <p>Your leave details are shown below.</p>
-              </>
-            )}
+            ))}
           </div>
 
           {/* Leave details table */}
@@ -678,8 +732,23 @@ export function QccMemoPreviewModal({
         </div>
 
         {/* Modal footer */}
-        <div className="px-6 pb-5 pt-3 flex justify-end border-t border-slate-100 bg-slate-50 sticky bottom-0">
-          <Button size="sm" variant="outline" onClick={onClose} className="text-sm">Close Preview</Button>
+        <div className="px-6 pb-5 pt-3 flex flex-wrap items-center justify-end gap-2 border-t border-slate-100 bg-slate-50 sticky bottom-0">
+          {canEditDraft && !editingDraft && (
+            <Button type="button" size="sm" variant="outline" onClick={beginEditingDraft} className="mr-auto">
+              Edit memo
+            </Button>
+          )}
+          {canEditDraft && editingDraft && (
+            <>
+              <Button type="button" size="sm" variant="outline" onClick={() => setEditingDraft(false)} disabled={savingDraft || draftSaving}>
+                Cancel edit
+              </Button>
+              <Button type="button" size="sm" onClick={() => void saveEditedDraft()} disabled={savingDraft || draftSaving || !draftSubject.trim() || !draftBody.trim()}>
+                {savingDraft || draftSaving ? "Saving draft…" : "Save draft"}
+              </Button>
+            </>
+          )}
+          <Button size="sm" variant="outline" onClick={closePreview} className="text-sm">Close Preview</Button>
         </div>
       </DialogContent>
     </Dialog>
@@ -721,17 +790,27 @@ function HrApprovalCard({
   const [previewOpen, setPreviewOpen] = useState(false)
   const isAnnualRequest = ['annual', 'annual_leave'].includes(String(req.leave_type_key || '').toLowerCase().replace(/[\s-]+/g, '_'))
   const annualMemoYear = isAnnualRequest ? leaveAdviceYear(req) : ''
+  const draftSubjectSource = String(req.memo_draft_subject || req.memo_subject || '')
+  const draftBodySource = String(req.memo_draft_body || req.memo_body || '')
+  const draftIsInterim = isInterimLeaveMemoContent(draftSubjectSource, draftBodySource)
+  const safeDraftSubject = draftIsInterim ? '' : draftSubjectSource
+  const safeDraftBody = draftIsInterim ? '' : draftBodySource
+  const officeSubjectSource = String(req.memo_office_subject || req.memo_draft_subject || req.memo_subject || '')
+  const officeBodySource = String(req.memo_office_body || req.memo_draft_body || req.memo_body || '')
+  const officeDraftIsInterim = isInterimLeaveMemoContent(officeSubjectSource, officeBodySource)
+  const safeOfficeSubject = officeDraftIsInterim ? '' : officeSubjectSource
+  const safeOfficeBody = officeDraftIsInterim ? '' : officeBodySource
   const normalizedAnnualDraft = isAnnualRequest
-    ? normalizeAnnualLeaveMemoContent(annualMemoYear, req.memo_draft_subject || req.memo_subject, req.memo_draft_body || req.memo_body)
+    ? normalizeAnnualLeaveMemoContent(annualMemoYear, safeDraftSubject, safeDraftBody)
     : null
   const normalizedOfficeDraft = isAnnualRequest
-    ? normalizeAnnualLeaveMemoContent(annualMemoYear, req.memo_office_subject || req.memo_draft_subject || req.memo_subject, req.memo_office_body || req.memo_draft_body || req.memo_body)
+    ? normalizeAnnualLeaveMemoContent(annualMemoYear, safeOfficeSubject, safeOfficeBody)
     : null
-  const [memoSubject, setMemoSubject] = useState(normalizedAnnualDraft?.subject || req.memo_draft_subject || req.memo_subject || '')
-  const [memoBody, setMemoBody] = useState(normalizedAnnualDraft?.body || req.memo_draft_body || req.memo_body || '')
+  const [memoSubject, setMemoSubject] = useState(normalizedAnnualDraft?.subject || safeDraftSubject)
+  const [memoBody, setMemoBody] = useState(normalizedAnnualDraft?.body || safeDraftBody)
   const [memoCc, setMemoCc] = useState(getAdditionalLeaveMemoCc(req.memo_draft_cc || '', permanentCcRecipients))
-  const originalSubject = normalizedOfficeDraft?.subject || req.memo_office_subject || req.memo_draft_subject || req.memo_subject || ''
-  const originalBody = normalizedOfficeDraft?.body || req.memo_office_body || req.memo_draft_body || req.memo_body || ''
+  const originalSubject = normalizedOfficeDraft?.subject || safeOfficeSubject
+  const originalBody = normalizedOfficeDraft?.body || safeOfficeBody
   const originalCc = getAdditionalLeaveMemoCc(req.memo_office_cc || req.memo_draft_cc || '', permanentCcRecipients)
   
   // HR executive date override state
@@ -946,8 +1025,8 @@ function HrApprovalCard({
               onCcChange={setMemoCc}
               showCc
               fixedCcRecipients={permanentCcRecipients}
-              bodyLabel="Leave information"
-              bodyPlaceholder="Edit the leave information before signing."
+              bodyLabel="Memo body"
+              bodyPlaceholder="Edit the final memo body before signing."
               ccLabel="Additional CC"
               ccPlaceholder="Add any other people to copy"
               bodyRows={7}

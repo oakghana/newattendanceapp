@@ -118,8 +118,8 @@ export default async function SecretaryMemosPage() {
 
   // Approved regional annual memos must be scoped before the cap so busy
   // nationwide traffic cannot crowd a Regional HR head's staff out of the list.
-  const leaveMemoSelect = "id, leave_type_key, status, workflow_route, workflow_stage, staff_category, preferred_start_date, preferred_end_date, adjusted_start_date, adjusted_end_date, memo_reference, memo_reference_locked, reason, created_at, hr_approved_at, memo_token, user_id, hr_approver_id, is_archived"
-  const leaveMemoStatuses = ["hod_approved", "hr_approved", "approved", "regional_manager_approved"]
+  const leaveMemoSelect = "id, leave_type_key, status, workflow_route, workflow_stage, staff_category, preferred_start_date, preferred_end_date, adjusted_start_date, adjusted_end_date, memo_reference, memo_reference_locked, reason, created_at, hr_approved_at, hr_approval_note, memo_token, user_id, hr_approver_id, is_archived"
+  const leaveMemoStatuses = ["hod_approved", "hr_approved", "approved", "regional_manager_approved", "hr_rejected", "pending_hr_leave_processing"]
   let rawLeaveMemos: any[] = []
 
   if (isHrExecutive) {
@@ -230,11 +230,18 @@ export default async function SecretaryMemosPage() {
   }
 
   const leaveMemoScopeStaffIds = isRegionalHrMemoViewer ? regionalHrStaffIds : scopedStaffIds
+  const isReturnedForHrOfficeCorrection = (memo: any) => {
+    const status = String(memo.status || "").toLowerCase()
+    const stage = String(memo.workflow_stage || "").toLowerCase()
+    return status === "hr_rejected" || stage === "hr_leave_office_correction"
+  }
+  const isVisibleForNotApprovedConsole = (memo: any) =>
+    String(memo.status || "").toLowerCase() !== "pending_hr_leave_processing" || isReturnedForHrOfficeCorrection(memo)
   const visibleRawLeaveMemos = isHrExecutive
-    ? rawLeaveMemos.filter((memo: any) => memo.hr_approver_id === user.id && ["hr_approved", "approved"].includes(String(memo.status || "")))
+    ? rawLeaveMemos.filter((memo: any) => memo.hr_approver_id === user.id && (["hr_approved", "approved"].includes(String(memo.status || "")) || isReturnedForHrOfficeCorrection(memo)))
     : leaveMemoScopeStaffIds !== null
-      ? rawLeaveMemos.filter((memo: any) => memo.user_id && leaveMemoScopeStaffIds.includes(memo.user_id))
-      : rawLeaveMemos
+      ? rawLeaveMemos.filter((memo: any) => memo.user_id && leaveMemoScopeStaffIds.includes(memo.user_id) && isVisibleForNotApprovedConsole(memo))
+      : rawLeaveMemos.filter(isVisibleForNotApprovedConsole)
 
   // Fetch user profiles for those leave memos separately
   const leaveUserIds = [...new Set(visibleRawLeaveMemos.map((l: any) => String(l.user_id || "")).filter(Boolean))]

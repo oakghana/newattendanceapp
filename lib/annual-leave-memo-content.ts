@@ -9,19 +9,33 @@ export function annualLeaveAdviceBody(year: string) {
   ].join("\n\n")
 }
 
+export function isInterimLeaveMemoContent(subject?: unknown, body?: unknown) {
+  return /leave request received|workflow review|current stage\s*:/i.test(`${String(subject || "")}\n${String(body || "")}`)
+}
+
+export function stripAnnualLeavePeriodSentence(body: unknown) {
+  return String(body || "")
+    .replace(/(?:^|\n)\s*The approved annual leave period is from[^\n]*(?:\n|$)/gi, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim()
+}
+
 export function normalizeAnnualLeaveMemoContent(year: string, subject?: unknown, body?: unknown) {
   const subjectText = String(subject || "").trim()
   const bodyText = String(body || "").trim()
+  const interimSubject = isInterimLeaveMemoContent(subjectText)
+  const interimBody = isInterimLeaveMemoContent(undefined, bodyText)
+  const cleanedBody = stripAnnualLeavePeriodSentence(bodyText)
   const subjectIsLegacyTemplate = /application for annual leave/i.test(subjectText)
-  const bodyIsLegacyTemplate = /we refer to your application dated/i.test(bodyText)
+  const bodyIsLegacyTemplate = /we refer to your application dated/i.test(cleanedBody)
 
   return {
-    subject: !subjectText || subjectIsLegacyTemplate
+    subject: !subjectText || subjectIsLegacyTemplate || interimSubject
       ? annualLeaveAdviceSubject(year)
       : subjectText.replace(/(annual leave advice for\s+)\d{4}/i, `$1${year}`),
-    body: !bodyText || bodyIsLegacyTemplate
+    body: !cleanedBody || bodyIsLegacyTemplate || interimBody
       ? annualLeaveAdviceBody(year)
-      : bodyText.replace(/(respect of the year January to December\s+)\d{4}/i, `$1${year}`),
+      : cleanedBody.replace(/(respect of the year January to December\s+)\d{4}/i, `$1${year}`),
   }
 }
 
