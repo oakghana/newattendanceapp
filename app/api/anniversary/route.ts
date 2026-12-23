@@ -51,6 +51,16 @@ export async function GET() {
         : (data || []).filter((row) => row.status !== "draft" || row.author_id === userId)
     }
 
+    let departmentReviewRows: any[] = []
+    if (capabilities.isSecretariat) {
+      const { data, error } = await themeQuery()
+        .eq("category", "department")
+        .neq("status", "draft")
+        .order("created_at", { ascending: false })
+      if (error) throw error
+      departmentReviewRows = data || []
+    }
+
     let regional: AnniversaryDashboard["regional"] = null
     if ((capabilities.canShortlist || capabilities.canApproveRegion) && region) {
       const { data, error } = await themeQuery()
@@ -126,6 +136,7 @@ export async function GET() {
         : null,
       myThemes: await toThemes(admin, myRows),
       departmentThemes: await toThemes(admin, departmentRows),
+      departmentReviewThemes: await toThemes(admin, departmentReviewRows),
       regional,
       secretariat,
       finalTheme: (await toThemes(admin, finalRows || []))[0] ?? null,

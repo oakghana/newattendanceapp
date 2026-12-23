@@ -10,7 +10,7 @@ import { MyThemePanel } from "./my-theme-panel"
 import { ParticipationPanel } from "./participation-panel"
 import { PeriodManager } from "./period-manager"
 import { RegionalPanel } from "./regional-panel"
-import { SecretariatPanel } from "./secretariat-panel"
+import { DepartmentThemesPanel, SecretariatPanel } from "./secretariat-panel"
 
 export function AnniversaryPortal({ userId, compose }: { userId: string; compose: boolean }) {
   const { data, error, mutate } = useSWR<AnniversaryDashboard>(
@@ -44,6 +44,7 @@ export function AnniversaryPortal({ userId, compose }: { userId: string; compose
   const tabs = [
     capabilities.kind && { value: "mine", label: "✍️ My theme" },
     capabilities.departmentHod && { value: "department", label: "🏢 Department theme" },
+    capabilities.isSecretariat && { value: "department-themes", label: "🏢 Department themes" },
     (capabilities.canShortlist || capabilities.canApproveRegion) && { value: "regional", label: "🌟 Regional selection" },
     capabilities.isSecretariat && { value: "secretariat", label: "🏛️ QCC Management" },
     capabilities.isCommittee && { value: "committee", label: "🏆 COCOBOD committee decision" },
@@ -98,6 +99,9 @@ export function AnniversaryPortal({ userId, compose }: { userId: string; compose
         )}
         {capabilities.isSecretariat && (
           <>
+            <TabsContent value="department-themes">
+              <DepartmentThemesPanel dashboard={data} />
+            </TabsContent>
             <TabsContent value="secretariat">
               <SecretariatPanel dashboard={data} onSaved={onSaved} />
             </TabsContent>

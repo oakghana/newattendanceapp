@@ -6,6 +6,25 @@ import { toast } from "@/hooks/use-toast"
 import { anniversaryRequest, formatAccra, type AnniversaryDashboard } from "@/lib/anniversary"
 import { Confetti, EmptyNote, ThemeCard } from "./festive"
 
+export function DepartmentThemesPanel({ dashboard }: { dashboard: AnniversaryDashboard }) {
+  const themes = dashboard.departmentReviewThemes
+  return (
+    <section aria-labelledby="department-theme-overview" className="flex flex-col gap-4">
+      <div>
+        <h2 id="department-theme-overview" className="font-festive text-2xl font-extrabold">🏢 Department themes ({themes.length})</h2>
+        <p className="text-sm text-muted-foreground">View department candidates and the single theme each department has confirmed for QCC Management.</p>
+      </div>
+      {themes.length === 0 ? (
+        <EmptyNote emoji="🏢">No department theme candidates have been submitted yet.</EmptyNote>
+      ) : (
+        <div className="grid gap-4 lg:grid-cols-2">
+          {themes.map((theme) => <ThemeCard key={theme.id} theme={theme} />)}
+        </div>
+      )}
+    </section>
+  )
+}
+
 export function SecretariatPanel({
   dashboard,
   onSaved,

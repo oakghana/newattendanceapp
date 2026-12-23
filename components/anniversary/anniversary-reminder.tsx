@@ -9,6 +9,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { ToastAction } from "@/components/ui/toast"
 import { toast } from "@/hooks/use-toast"
 import {
+  ANNIVERSARY_CHECK_IN_EVENT,
   ANNIVERSARY_PATH,
   ANNIVERSARY_STATUS_KEY,
   anniversaryFetcher,
@@ -17,7 +18,7 @@ import {
   type AnniversaryStatus,
 } from "@/lib/anniversary"
 import { createClient } from "@/lib/supabase/client"
-import { festiveFont } from "./festive"
+import { Confetti, festiveFont } from "./festive"
 
 async function loginSessionId() {
   const { data } = await createClient().auth.getSession()
@@ -62,6 +63,7 @@ export function AnniversaryReminder({
   const router = useRouter()
   const [dismissKey, setDismissKey] = useState<string | null>(null)
   const [dismissed, setDismissed] = useState(true)
+  const [checkInPrompt, setCheckInPrompt] = useState(false)
   const { data } = useSWR<AnniversaryStatus>(
     eligible ? `${ANNIVERSARY_STATUS_KEY}?u=${userId}` : null,
     anniversaryFetcher,
@@ -77,6 +79,16 @@ export function AnniversaryReminder({
       setDismissed(readFlag(key))
     })
   }, [eligible, userId])
+
+  useEffect(() => {
+    if (!eligible) return
+    const handleCheckIn = () => {
+      setDismissed(false)
+      setCheckInPrompt(true)
+    }
+    window.addEventListener(ANNIVERSARY_CHECK_IN_EVENT, handleCheckIn)
+    return () => window.removeEventListener(ANNIVERSARY_CHECK_IN_EVENT, handleCheckIn)
+  }, [eligible])
 
   const regionalNotice = data?.regionalNotice
 
@@ -98,13 +110,16 @@ export function AnniversaryReminder({
   const dismiss = () => {
     if (dismissKey) writeFlag(dismissKey)
     setDismissed(true)
+    setCheckInPrompt(false)
   }
 
   const open =
     eligible && Boolean(data?.shouldRemind) && !dismissed && !suppressed && pathname !== ANNIVERSARY_PATH
 
   return (
-    <Dialog open={open} onOpenChange={(next) => !next && dismiss()}>
+    <>
+      {open && <Confetti pieces={90} />}
+      <Dialog open={open} onOpenChange={(next) => !next && dismiss()}>
       <DialogContent
         showCloseButton={false}
         className={`${festiveFont.variable} z-[110] max-h-[92dvh] gap-0 overflow-y-auto border-2 border-gold bg-cream p-0 text-center text-cocoa sm:max-w-md`}
@@ -113,8 +128,11 @@ export function AnniversaryReminder({
           <Image src="/images/anniversary-hero.png" alt="" fill sizes="448px" className="object-cover object-right" />
         </div>
         <div className="flex flex-col gap-3 p-6">
+          <div aria-hidden="true" className="flex items-center justify-center gap-4 text-4xl" style={{ animation: "anniversary-bob 3s ease-in-out infinite" }}>
+            🎈 🫧 🎈
+          </div>
           <DialogTitle className="font-festive text-2xl font-extrabold leading-tight">
-            🎉 COCOBOD 80TH ANNIVERSARY
+            {checkInPrompt ? "🎊 Great check-in! Share your 80th Anniversary idea!" : "🎉 COCOBOD 80TH ANNIVERSARY"}
           </DialogTitle>
           <DialogDescription className="flex flex-col gap-2 text-sm leading-relaxed text-cocoa">
             <span className="font-festive text-lg font-bold text-leaf">
@@ -145,6 +163,7 @@ export function AnniversaryReminder({
           </Button>
         </div>
       </DialogContent>
-    </Dialog>
+      </Dialog>
+    </>
   )
 }

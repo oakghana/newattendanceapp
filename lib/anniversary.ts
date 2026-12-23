@@ -2,6 +2,7 @@ import { isAdminRole, isHrExecutiveRole, normalizeAppRole } from "@/lib/role-cap
 
 export const ANNIVERSARY_PATH = "/dashboard/anniversary-theme"
 export const ANNIVERSARY_STATUS_KEY = "/api/anniversary/status"
+export const ANNIVERSARY_CHECK_IN_EVENT = "qcc:anniversary-check-in-success"
 
 export const ANNIVERSARY_ROUTE_ROLES = [
   "district_officer",
@@ -196,6 +197,7 @@ export interface AnniversaryDashboard {
   } | null
   myThemes: AnniversaryTheme[]
   departmentThemes: AnniversaryTheme[]
+  departmentReviewThemes: AnniversaryTheme[]
   regional: {
     regionName: string
     themes: AnniversaryTheme[]
