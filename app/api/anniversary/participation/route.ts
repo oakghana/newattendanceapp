@@ -16,7 +16,6 @@ const PARTICIPANT_ROLES = [
   "accounts_executive",
   "hr_executive",
   "hr_executive_officer",
-  "hr_leave_office",
   "manager_hr",
   "director_hr",
   "transport_manager",

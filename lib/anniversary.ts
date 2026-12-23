@@ -18,7 +18,6 @@ export const ANNIVERSARY_ROUTE_ROLES = [
   "hr",
   "hr_executive",
   "hr_executive_officer",
-  "hr_leave_office",
   "manager_hr",
   "director_hr",
   "hr_manager",
@@ -74,7 +73,7 @@ export function getAnniversaryCapabilities(
   const departmentHod =
     normalized === "department_head" ||
     (normalized === "accounts_executive" && department.includes("account")) ||
-    (["hr_executive", "hr_executive_officer", "hr_leave_office", "manager_hr", "director_hr"].includes(normalized) &&
+    (["hr_executive", "hr_executive_officer", "manager_hr", "director_hr"].includes(normalized) &&
       (department === "hr" || department.includes("human resource"))) ||
     (normalized === "transport_manager" && department.includes("transport")) ||
     (["research_manager", "deputy_research_manager", "research_deputy_manager", "deputy_manager_research"].includes(normalized) &&
