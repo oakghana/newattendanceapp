@@ -99,7 +99,7 @@ export default async function SecretaryMemosPage() {
     scopedStaffIds = [...new Set([...(staffByLocation.data || []), ...(staffByRegion.data || [])].map((row: any) => String(row.id || "")).filter(Boolean))]
   }
   const isHrRecords = ["hr_records", "hr_records_officer", "hr_records_manager"].includes(normalizedRole)
-  const isNationwideLeaveRecordsViewer = isAdministrator || isHrRecords || normalizedRole === "managing_director"
+  const isNationwideLeaveRecordsViewer = isAdministrator || isHrExecutive || isHrRecords || normalizedRole === "managing_director"
   const isRhedOffice = ["regional_hr_head", "regional_hr_officer", "regional_hr_office", "regional_hr_leave_office", "regional_hr", "regional_leave_office"].includes(normalizedRole)
   const isRegionalHrMemoViewer = isRhedOffice && visibility.isRegional && !isRegionalManager
   const regionalHrStaffIdSet = new Set<string>()
@@ -162,7 +162,7 @@ export default async function SecretaryMemosPage() {
 
   const historicLoan = (memo: any) => Boolean(memo.is_imported) || String(memo.hod_review_note || "").toLowerCase().includes("bulk imported by administrator")
   const visibleLoanMemos = isHrExecutive
-    ? (loanMemos || []).filter((memo: any) => !historicLoan(memo) && memo.director_hr_id === user.id)
+    ? (loanMemos || []).filter((memo: any) => !historicLoan(memo))
     : scopedStaffIds
     ? (loanMemos || []).filter((memo: any) => !historicLoan(memo) && memo.user_id && scopedStaffIds.includes(memo.user_id))
     : (loanMemos || []).filter((memo: any) => !historicLoan(memo) && (isAdministrator || memo.status !== "archived"))
@@ -173,18 +173,7 @@ export default async function SecretaryMemosPage() {
   const leaveMemoStatuses = ["hod_approved", "hr_approved", "approved", "regional_manager_approved", "hr_rejected", "pending_hr_leave_processing"]
   let rawLeaveMemos: any[] = []
 
-  if (isHrExecutive) {
-    const { data, error } = await admin
-      .from("leave_plan_requests")
-      .select(leaveMemoSelect)
-      .in("status", leaveMemoStatuses)
-      .eq("hr_approver_id", user.id)
-      .or("is_archived.is.null,is_archived.eq.false")
-      .order("created_at", { ascending: false })
-      .limit(300)
-    if (error) console.error("[secretary-memos] HR approver leave memo query failed:", error.message)
-    rawLeaveMemos = data || []
-  } else if (isRegionalHrMemoViewer) {
+  if (isRegionalHrMemoViewer) {
     const staffChunks: string[][] = []
     for (let index = 0; index < regionalHrStaffIds.length; index += 150) {
       staffChunks.push(regionalHrStaffIds.slice(index, index + 150))
@@ -288,9 +277,7 @@ export default async function SecretaryMemosPage() {
   }
   const isVisibleForNotApprovedConsole = (memo: any) =>
     String(memo.status || "").toLowerCase() !== "pending_hr_leave_processing" || isReturnedForHrOfficeCorrection(memo)
-  const visibleRawLeaveMemos = isHrExecutive
-    ? rawLeaveMemos.filter((memo: any) => memo.hr_approver_id === user.id && (["hr_approved", "approved"].includes(String(memo.status || "")) || isReturnedForHrOfficeCorrection(memo)))
-    : leaveMemoScopeStaffIds !== null
+  const visibleRawLeaveMemos = leaveMemoScopeStaffIds !== null
       ? rawLeaveMemos.filter((memo: any) => memo.user_id && leaveMemoScopeStaffIds.includes(memo.user_id) && isVisibleForNotApprovedConsole(memo))
       : rawLeaveMemos.filter(isVisibleForNotApprovedConsole)
 
@@ -379,7 +366,7 @@ export default async function SecretaryMemosPage() {
     .limit(300)
 
   const visibleApprovedLoanMemos = isHrExecutive
-    ? (approvedLoanMemos || []).filter((memo: any) => memo.director_hr_id === user.id)
+    ? approvedLoanMemos || []
     : scopedStaffIds
     ? (approvedLoanMemos || []).filter((memo: any) => memo.user_id && scopedStaffIds.includes(memo.user_id))
     : approvedLoanMemos || []

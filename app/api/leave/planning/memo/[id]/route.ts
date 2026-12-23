@@ -7,6 +7,7 @@ import { createAdminClient, createClient } from "@/lib/supabase/server"
 import { isHrApproverRole, isHrLeaveOfficeRole, isManagerRole, isStaffRole, calculateWorkingDays, resolveAnnualLeaveAdviceYear } from "@/lib/leave-planning"
 import { resolveEntitlementFromProfile } from "@/lib/annual-leave-entitlement"
 import { isHrRecordsRole } from "@/lib/hr-workflow"
+import { isHrExecutiveRole } from "@/lib/role-capabilities"
 import { calculateAnnualLeaveMemoBreakdown, calculateAnnualLeaveMemoDates, extractAlreadyEnjoyedDays, getNextWorkingDay } from "@/lib/annual-leave-calculator"
 import { ensureMemoSecurity, type MemoType } from "@/lib/memo-security"
 import { getLeaveMemoAccess } from "@/lib/leave-memo-access"
@@ -501,8 +502,10 @@ export async function GET(
     const isApplicant = (leaveRequest as any).user_id === user.id
     const isRegionalHr = ["regional_hr", "regional_hr_officer", "regional_hr_office", "regional_hr_leave_office", "regional_leave_office"].includes(role)
     const isHrRecords = isHrRecordsRole(role)
+    const isHrExecutiveReader = isHrExecutiveRole(role)
     const canAccess =
       isApplicant ||
+      isHrExecutiveReader ||
       role === "admin" ||
       role === "administrator" ||
       role === "secretary" ||
@@ -530,7 +533,7 @@ export async function GET(
       if (!storedToken || token !== storedToken) {
         return NextResponse.json({ error: "Invalid or expired memo token." }, { status: 401 })
       }
-    } else if (!isHrApproverRole(role, deptName, deptCode) && !isHrLeaveOfficeRole(role) && !isRegionalHr && !isHrRecords && role !== "admin" && role !== "administrator" && role !== "hr_executive" && role !== "accounts_executive" && role !== "managing_director" && role !== "secretary") {
+    } else if (!isHrExecutiveReader && !isHrApproverRole(role, deptName, deptCode) && !isHrLeaveOfficeRole(role) && !isRegionalHr && !isHrRecords && role !== "admin" && role !== "administrator" && role !== "hr_executive" && role !== "accounts_executive" && role !== "managing_director" && role !== "secretary") {
       // No token provided — allow the applicant or loan_office to download their own memo, or HOD/manager.
       if (!isApplicant && role !== "loan_office" && (role !== "hr_loan_office" && role !== "leave_loan_officer") && role !== "accounts_loan_office" && !isManagerRole(role)) {
         return NextResponse.json({ error: "A valid memo token is required." }, { status: 401 })
