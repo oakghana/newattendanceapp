@@ -65,12 +65,14 @@ export async function GET() {
       if (error) throw error
       const rows = data || []
       const statuses = rows.map((row) => row.status)
+      const submittedRows = rows.filter((row) => row.status === "submitted")
       const shortlistedRows = rows.filter((row) => row.status === "shortlisted")
       const approvedShortlist = shortlistedRows.length === 3 && shortlistedRows.every((row) => Boolean(row.approved_at))
       const forwarded = statuses.some((status) => ["forwarded", "recommended", "final"].includes(status))
 
-      if (!forwarded && capabilities.canShortlist && shortlistedRows.length === 0 && statuses.filter((status) => status === "submitted").length >= 3) {
-        regionalNotice = "New theme ideas are in. Pick your region's top three for the Regional Manager."
+      if (!forwarded && capabilities.canShortlist && submittedRows.length + shortlistedRows.length >= 3 && shortlistedRows.length < 3) {
+        const remaining = 3 - shortlistedRows.length
+        regionalNotice = `Select ${remaining} more theme${remaining === 1 ? "" : "s"} to complete your region's top three for the Regional Manager.`
       } else if (!forwarded && capabilities.canApproveRegion && shortlistedRows.length === 3 && !approvedShortlist) {
         regionalNotice = "Regional HR picked three. Approve the shortlist to send it to QCC Management."
       }
