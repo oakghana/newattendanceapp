@@ -122,18 +122,28 @@ describe("annual leave calculation", () => {
       travellingDays: 2,
     })
     const dates = calculateAnnualLeaveMemoDates({
-      startDate: "2027-01-05",
+      startDate: "2027-01-04",
       entitlementDays: 36,
       grantedDays: breakdown.grantedDays,
       travellingDays: 2,
       holidayDates: ["2027-01-07"],
     })
 
-    expect(dates.grantedDays).toBe(38)
+    expect(dates.grantedDays).toBe(39)
     expect(dates.publicHolidayDays).toBe(1)
-    expect(dates.endDate.toISOString().slice(0, 10)).toBe("2027-02-26")
-    expect(dates.resumptionDate.toISOString().slice(0, 10)).toBe("2027-03-01")
+    expect(dates.endDate.toISOString().slice(0, 10)).toBe("2027-02-25")
+    expect(dates.resumptionDate.toISOString().slice(0, 10)).toBe("2027-02-26")
     expect(getNextWorkingDay("2027-01-06", ["2027-01-07"]).toISOString().slice(0, 10)).toBe("2027-01-08")
+
+    const alreadyInclusive = calculateAnnualLeaveMemoDates({
+      startDate: "2027-01-05",
+      entitlementDays: 39,
+      grantedDays: 39,
+      holidayDates: ["2027-01-07"],
+      grantedDaysIncludesPublicHolidays: true,
+    })
+    expect(alreadyInclusive.grantedDays).toBe(39)
+    expect(alreadyInclusive.endDate.toISOString().slice(0, 10)).toBe("2027-02-26")
   })
 
   it("uses the agreed 36 minus 1 plus 4 plus 2 annual breakdown", () => {

@@ -509,8 +509,8 @@ export function QccMemoPreviewModal({
   )
   const computedEndDate = annualMemoDates?.endDate.toISOString().slice(0, 10) || ''
   const savedEndDate = String(req.hr_approved_end_date || req.adjusted_end_date || '').slice(0, 10)
-  const savedEndMatchesCurrentGrant = Boolean(annualBreakdown)
-    && Number(req.hr_approved_days ?? req.adjusted_days ?? req.requested_days ?? 0) === Number(annualBreakdown?.grantedDays)
+  const savedEndMatchesCurrentGrant = Boolean(annualMemoDates)
+    && Number(req.hr_approved_days ?? req.adjusted_days ?? req.requested_days ?? 0) === Number(annualMemoDates?.grantedDays)
     && savedEndDate === computedEndDate
   const endDate = isAnnualMemo
     ? (savedEndMatchesCurrentGrant ? savedEndDate : computedEndDate)
@@ -523,10 +523,11 @@ export function QccMemoPreviewModal({
         `${displayedBaseEntitlement} day${displayedBaseEntitlement === 1 ? '' : 's'}`,
         outstandingDays > 0 ? `${outstandingDays} outstanding day${outstandingDays === 1 ? '' : 's'}` : '',
         travelDays > 0 ? `${travelDays} travelling day${travelDays === 1 ? '' : 's'}` : '',
+        holidayDays > 0 ? `${holidayDays} public holiday day${holidayDays === 1 ? '' : 's'}` : '',
       ].filter(Boolean).join(' plus ')
     : String(req.entitlement_days || req.requested_days || 0)
   const remarksParts = [
-    holidayDays > 0 ? `${holidayDays} public holiday day(s) added to the leave period` : '',
+    holidayDays > 0 ? `${holidayDays} public holiday day(s) added to the granted total` : '',
     priorDays > 0 ? `${priorDays} day(s) given/already enjoyed deducted` : '',
     travelDays > 0 ? `${travelDays} travelling day(s) added` : '',
     outstandingDays > 0 ? `${outstandingDays} outstanding day(s) added to entitlement` : '',
@@ -553,10 +554,10 @@ export function QccMemoPreviewModal({
     && Number(savedOfficeTable?.source_granted_days) === requestGrantedDays
     && Number(savedOfficeTable?.granted_days) === requestGrantedDays
     && (savedOfficeTable?.manual_granted_days_override === true
-      || (Number(savedOfficeTable?.granted_days) === Number(annualBreakdown?.grantedDays)
+      || (Number(savedOfficeTable?.granted_days) === Number(annualMemoDates?.grantedDays)
         && String(savedOfficeTable?.end_date || '').slice(0, 10) === computedEndDate))
   const grantedDays = isAnnualMemo
-    ? Math.max(0, Number(savedOfficeTableIsCurrent ? savedOfficeTable?.granted_days : annualBreakdown?.grantedDays ?? req.requested_days ?? 0))
+    ? Math.max(0, Number(savedOfficeTableIsCurrent ? savedOfficeTable?.granted_days : annualMemoDates?.grantedDays ?? req.requested_days ?? 0))
     : Number(req.adjusted_days ?? req.requested_days ?? 0)
   const memoTableDefaults: MemoTableDraft = {
     entitled_label: String(savedOfficeTableIsCurrent ? savedOfficeTable?.entitled_label ?? entitledLabel : entitledLabel),
@@ -569,7 +570,7 @@ export function QccMemoPreviewModal({
   const tableStartDate = String(activeMemoTable.start_date).slice(0, 10)
   const tableEndDate = String(activeMemoTable.end_date).slice(0, 10)
   const tableGrantedDays = Number(activeMemoTable.granted_days)
-  const manualGrantedDaysOverride = isAnnualMemo && tableGrantedDays !== Number(annualBreakdown?.grantedDays || 0)
+  const manualGrantedDaysOverride = isAnnualMemo && tableGrantedDays !== Number(annualMemoDates?.grantedDays || 0)
   const requiredReasonLength = manualGrantedDaysOverride ? 10 : 5
   const tableEntitledLabel = String(activeMemoTable.entitled_label)
   const tableRemarks = String(activeMemoTable.remarks)

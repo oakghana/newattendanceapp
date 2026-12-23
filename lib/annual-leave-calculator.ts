@@ -113,13 +113,12 @@ export function getNextWorkingDay(dateValue: string | Date, holidayDates: string
   return result
 }
 
-/** Count leave working days inclusively, skipping weekends and public holidays. */
-export function addAnnualLeaveWorkingDays(startDate: string | Date, workingDays: number, holidayDates: string[] = []): Date {
+/** Count annual leave days inclusively, excluding weekends. Public holidays are added to the grant separately. */
+export function addAnnualLeaveWorkingDays(startDate: string | Date, workingDays: number): Date {
   const result = toUtcLeaveDay(startDate)
-  const holidays = new Set(holidayDates.map((value) => String(value).slice(0, 10)))
   let remaining = Math.max(1, Math.floor(workingDays))
   while (true) {
-    if (result.getUTCDay() !== 0 && result.getUTCDay() !== 6 && !holidays.has(dateKey(result))) remaining -= 1
+    if (result.getUTCDay() !== 0 && result.getUTCDay() !== 6) remaining -= 1
     if (remaining <= 0) return result
     result.setUTCDate(result.getUTCDate() + 1)
   }
@@ -165,7 +164,7 @@ export interface AnnualLeaveMemoDates {
 
 /**
  * Single source of truth for annual-leave memo dates and displayed totals.
- * Entitlement counts leave working days; weekends and public holidays extend the calendar period without consuming entitlement.
+ * Public holidays inside the computed period are included in the granted total; weekends do not consume leave days.
  */
 export function calculateAnnualLeaveMemoDates(input: {
   startDate: string | Date
@@ -174,6 +173,7 @@ export function calculateAnnualLeaveMemoDates(input: {
   daysAlreadyEnjoyed?: number | null
   travellingDays?: number | null
   holidayDates?: string[]
+  grantedDaysIncludesPublicHolidays?: boolean
 }): AnnualLeaveMemoDates {
   const entitlementDays = Math.max(0, Math.floor(Number(input.entitlementDays) || 0))
   const travellingDays = Math.max(0, Math.floor(Number(input.travellingDays) || 0))
@@ -184,10 +184,22 @@ export function calculateAnnualLeaveMemoDates(input: {
     ? Math.max(0, Math.floor(Number(input.daysAlreadyEnjoyed)))
     : null
   const daysAlreadyEnjoyed = explicitEnjoyed ?? Math.max(0, entitlementDays + travellingDays - (explicitGranted ?? entitlementDays + travellingDays))
-  const grantedDays = explicitGranted ?? Math.max(0, entitlementDays - daysAlreadyEnjoyed + travellingDays)
-  const holidayDates = input.holidayDates || []
-  const endDate = addAnnualLeaveWorkingDays(input.startDate, Math.max(0, grantedDays), holidayDates)
-  const publicHolidayDays = countPublicHolidayDaysInRange(input.startDate, endDate, holidayDates)
+  const baseGrantedDays = explicitGranted ?? Math.max(0, entitlementDays - daysAlreadyEnjoyed + travellingDays)
+  const holidayDates = Array.from(new Set((input.holidayDates || []).map((value) => String(value).slice(0, 10))))
+  let grantedDays = baseGrantedDays
+  let endDate = addAnnualLeaveWorkingDays(input.startDate, grantedDays)
+  let publicHolidayDays = countPublicHolidayDaysInRange(input.startDate, endDate, holidayDates)
+  if (!input.grantedDaysIncludesPublicHolidays) {
+    for (let iteration = 0; iteration <= holidayDates.length; iteration += 1) {
+      const adjustedGrantedDays = baseGrantedDays + publicHolidayDays
+      if (adjustedGrantedDays === grantedDays) break
+      grantedDays = adjustedGrantedDays
+      endDate = addAnnualLeaveWorkingDays(input.startDate, grantedDays)
+      publicHolidayDays = countPublicHolidayDaysInRange(input.startDate, endDate, holidayDates)
+    }
+    endDate = addAnnualLeaveWorkingDays(input.startDate, grantedDays)
+    publicHolidayDays = countPublicHolidayDaysInRange(input.startDate, endDate, holidayDates)
+  }
   return {
     entitlementDays,
     daysAlreadyEnjoyed,

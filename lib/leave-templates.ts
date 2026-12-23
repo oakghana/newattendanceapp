@@ -214,7 +214,7 @@ export const placeholderDescriptions: Record<string, string> = {
   "{{adjustment_details}}": "Details of any adjustments made by HR Leave Office",
   "{{rejection_reason}}": "Reason for rejecting the leave request",
   "{{adjustment_reason}}": "Reason why HR Leave Office adjusted the leave dates/days",
-  "{{holiday_days_deducted}}": "Legacy non-annual holiday deduction field; annual holidays extend the leave period without reducing entitlement",
+  "{{holiday_days_deducted}}": "Legacy non-annual deduction field; annual public holidays are added to entitled and granted totals",
   "{{travelling_days_added}}": "Number of travelling days added",
   "{{basic_salary}}": "Staff basic monthly salary",
   "{{payment_amount}}": "Calculated payment amount",

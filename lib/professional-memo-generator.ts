@@ -506,11 +506,12 @@ async function generateMainMemo(
           `${breakdown?.baseEntitlementDays ?? baseAnnualEntitlement} day${(breakdown?.baseEntitlementDays ?? baseAnnualEntitlement) !== 1 ? "s" : ""}`,
           outstandingLeaveDays > 0 ? `${outstandingLeaveDays} outstanding day${outstandingLeaveDays !== 1 ? "s" : ""}` : "",
           travellingDays > 0 ? `${travellingDays} travelling day${travellingDays !== 1 ? "s" : ""}` : "",
+          publicHolidayDays > 0 ? `${publicHolidayDays} public holiday day${publicHolidayDays !== 1 ? "s" : ""}` : "",
         ].filter(Boolean).join(" plus ")
       : "—"
     const granted = totalGrantedDays > 0
       ? travellingDays > 0
-        ? `${totalGrantedDays} (${annualDaysRemaining} annual leave days plus ${travellingDays} travelling days)`
+        ? `${totalGrantedDays} (${annualDaysRemaining} annual leave days plus ${travellingDays} travelling days${publicHolidayDays > 0 ? ` plus ${publicHolidayDays} public holiday day${publicHolidayDays !== 1 ? "s" : ""}` : ""})`
         : String(totalGrantedDays)
       : "—"
 
@@ -542,7 +543,7 @@ async function generateMainMemo(
 
     const calculatedRemarks = [
       outstandingLeaveDays > 0 ? `${outstandingLeaveDays} outstanding leave day${outstandingLeaveDays !== 1 ? "s" : ""} added to entitlement` : "",
-      publicHolidayDays > 0 ? `${publicHolidayDays} public holiday day(s) added to the leave period` : "",
+      publicHolidayDays > 0 ? `${publicHolidayDays} public holiday day(s) added to the granted total` : "",
       enjoyedDays > 0 ? `${enjoyedDays} day(s) given/already enjoyed deducted` : "",
       travellingDays > 0 ? `${travellingDays} travelling day${travellingDays !== 1 ? "s" : ""} added` : "",
     ].filter(Boolean)

@@ -311,16 +311,21 @@ export async function GET(request: NextRequest) {
   : (req.adjusted_end_date || req.preferred_end_date)
     const grantedDays = isCalendarLeave
       ? (storedEntitledDays || storedGrantedDays)
-      : (breakdown?.grantedDays ?? annualDates?.grantedDays ?? storedGrantedDays)
+      : (annualDates?.grantedDays ?? breakdown?.grantedDays ?? storedGrantedDays)
     const entitledDays = annualDates?.entitlementDays ?? storedEntitledDays
     const entitledLabel = breakdown
-      ? `${breakdown.baseEntitlementDays} plus ${breakdown.outstandingDays} outstanding day${breakdown.outstandingDays !== 1 ? 's' : ''} plus ${breakdown.travellingDays} travelling day${breakdown.travellingDays !== 1 ? 's' : ''}`
+      ? [
+          `${breakdown.baseEntitlementDays}`,
+          breakdown.outstandingDays > 0 ? `${breakdown.outstandingDays} outstanding day${breakdown.outstandingDays !== 1 ? 's' : ''}` : '',
+          breakdown.travellingDays > 0 ? `${breakdown.travellingDays} travelling day${breakdown.travellingDays !== 1 ? 's' : ''}` : '',
+          annualDates?.publicHolidayDays ? `${annualDates.publicHolidayDays} public holiday day${annualDates.publicHolidayDays !== 1 ? 's' : ''}` : '',
+        ].filter(Boolean).join(' plus ')
       : travelDays > 0
         ? `${entitledDays} plus ${travelDays} travelling day${travelDays !== 1 ? 's' : ''}`
         : String(entitledDays)
     const remarks = [
       annualDates?.daysAlreadyEnjoyed ? `${annualDates.daysAlreadyEnjoyed} day(s) already enjoyed` : "",
-      annualDates?.publicHolidayDays ? `${annualDates.publicHolidayDays} public holiday day(s) added to the leave period` : "",
+      annualDates?.publicHolidayDays ? `${annualDates.publicHolidayDays} public holiday day(s) added to the granted total` : "",
       travelDays > 0 ? `${travelDays} travelling day${travelDays !== 1 ? 's' : ''} added` : "",
     ].filter(Boolean).join("; ")
     

@@ -236,7 +236,7 @@ export async function PATCH(request: NextRequest) {
           travellingDays,
         })
       : null
-    const expectedAnnualGrant = annualBreakdown?.grantedDays ?? 0
+    const expectedAnnualGrant = annualBreakdown ? annualBreakdown.grantedDays + publicHolidayDaysAdded : 0
     const requestedGrantedDays = tableInput?.granted_days ?? body.grantedDays
     const preserveManualOverride = !tableInput && previousOfficeTable?.manual_granted_days_override === true
     const grantedDays = requestedGrantedDays !== undefined
@@ -306,9 +306,10 @@ export async function PATCH(request: NextRequest) {
         `${annualBreakdown.baseEntitlementDays + annualBreakdown.daysAlreadyEnjoyed} days`,
         outstandingDays > 0 ? `${outstandingDays} outstanding days` : "",
         travellingDays > 0 ? `${travellingDays} travelling days` : "",
+        publicHolidayDaysAdded > 0 ? `${publicHolidayDaysAdded} public holiday days` : "",
       ].filter(Boolean).join(" plus ")
       const calculatedRemarks = [
-        publicHolidayDaysAdded > 0 ? `${publicHolidayDaysAdded} public holiday day(s) added to the leave period` : "",
+        publicHolidayDaysAdded > 0 ? `${publicHolidayDaysAdded} public holiday day(s) added to the granted total` : "",
         priorDays > 0 ? `${priorDays} day(s) given/already enjoyed deducted` : "",
         travellingDays > 0 ? `${travellingDays} travelling day(s) added` : "",
         outstandingDays > 0 ? `${outstandingDays} outstanding day(s) added to entitlement` : "",

@@ -743,24 +743,25 @@ export async function GET(
           travellingDays: annualTravellingDays,
         })
       : null
-    const expectedAnnualGrantedDays = calculatedAnnualBreakdown?.grantedDays ?? 0
     const regionalManagerMemoDraft = ["regional_manager", "regional_manager_officer"].includes(normalizeRole(lr.memo_draft_last_edited_role))
     const rawRegionalManagerMemoTable = (lr.adjustment_breakdown as any)?.regional_manager_memo_table
     const rawOfficeMemoTable = (lr.adjustment_breakdown as any)?.office_memo_table
     const baseEffectiveStart = String(lr.hr_approved_start_date || lr.adjusted_start_date || lr.preferred_start_date || "")
     const baseEffectiveEnd = String(lr.hr_approved_end_date || lr.adjusted_end_date || lr.preferred_end_date || "")
+    const expectedAnnualMemoDates = calculatedAnnualBreakdown && baseEffectiveStart
+      ? calculateAnnualLeaveMemoDates({
+          startDate: baseEffectiveStart,
+          entitlementDays: calculatedAnnualBreakdown.baseEntitlementDays + calculatedAnnualBreakdown.outstandingDays,
+          grantedDays: calculatedAnnualBreakdown.grantedDays,
+          holidayDates: holidayDatesForMemo,
+        })
+      : null
+    const expectedAnnualGrantedDays = expectedAnnualMemoDates?.grantedDays ?? calculatedAnnualBreakdown?.grantedDays ?? 0
+    const expectedAnnualEndDate = expectedAnnualMemoDates?.endDate.toISOString().slice(0, 10) || ""
     const rawTableStart = String(rawRegionalManagerMemoTable?.start_date || "")
     const rawTableEnd = String(rawRegionalManagerMemoTable?.end_date || "")
     const rawTableEntitledDays = Number(rawRegionalManagerMemoTable?.entitled_days)
     const rawTableGrantedDays = Number(rawRegionalManagerMemoTable?.granted_days)
-    const expectedAnnualEndDate = calculatedAnnualBreakdown && baseEffectiveStart
-      ? calculateAnnualLeaveMemoDates({
-          startDate: baseEffectiveStart,
-          entitlementDays: calculatedAnnualBreakdown.baseEntitlementDays + calculatedAnnualBreakdown.outstandingDays,
-          grantedDays: expectedAnnualGrantedDays,
-          holidayDates: holidayDatesForMemo,
-        }).endDate.toISOString().slice(0, 10)
-      : ""
     const regionalManagerMemoTableIsCurrent = regionalManagerMemoDraft
       && isAnnualLeaveType
       && rawRegionalManagerMemoTable
@@ -838,6 +839,7 @@ export async function GET(
         daysAlreadyEnjoyed: 0,
         travellingDays: regionalManagerMemoTable ? 0 : annualBreakdown.travellingDays,
         holidayDates: holidayDatesForMemo,
+        grantedDaysIncludesPublicHolidays: Boolean(regionalManagerMemoTable || officeMemoTable),
       })
       if (regionalManagerMemoTable) {
         const finalTableEnd = new Date(`${rawTableEnd}T00:00:00`)
@@ -863,8 +865,8 @@ export async function GET(
         effectiveDays = officeTableGrantedDays
       } else {
         const savedAnnualEnd = String(lr.hr_approved_end_date || lr.adjusted_end_date || "")
-        // Ignore legacy saved end dates that stop before the holiday-aware period requires.
-        const savedEndMatchesGrant = Number(lr.adjusted_days) === annualBreakdown.grantedDays
+        // Ignore legacy saved end dates that stop before the holiday-inclusive grant requires.
+        const savedEndMatchesGrant = Number(lr.adjusted_days) === annualMemoDates.grantedDays
           && savedAnnualEnd >= annualMemoDates.endDate.toISOString().slice(0, 10)
         if (isValidIsoDate(savedAnnualEnd) && savedEndMatchesGrant) {
           const savedEndDate = new Date(`${savedAnnualEnd}T00:00:00`)
@@ -872,14 +874,14 @@ export async function GET(
             ...annualMemoDates,
             endDate: savedEndDate,
             resumptionDate: getNextWorkingDay(savedAnnualEnd, holidayDatesForMemo),
-            grantedDays: annualBreakdown.grantedDays,
+            grantedDays: annualMemoDates.grantedDays,
             publicHolidayDays: countPublicHolidayDaysInRange(effectiveStart, savedAnnualEnd, holidayDatesForMemo),
           }
           adjustedEffectiveEnd = savedAnnualEnd
-          effectiveDays = annualBreakdown.grantedDays
+          effectiveDays = annualMemoDates.grantedDays
         } else {
           adjustedEffectiveEnd = annualMemoDates.endDate.toISOString().slice(0, 10)
-          effectiveDays = annualBreakdown.grantedDays
+          effectiveDays = annualMemoDates.grantedDays
         }
       }
     }
@@ -1124,11 +1126,8 @@ export async function GET(
     // ── Annual leave table ─────────────────────────────────────────────
     if (useTable === true) {
       const isAnnualMemo = isAnnualLeaveType
-      // CRITICAL: reuse the single annualBreakdown computed above (same object that
-      // produced adjustedEffectiveEnd / the resume date). Never recompute entitlement,
-      // outstanding, travel, or granted days independently here — a second formula is
-      // what previously made the printed Granted/From/To figures drift out of sync with
-      // each other and with the manual COCOBOD leave-advice worksheet.
+      // Reuse the holiday-inclusive annual memo dates for the printed entitlement,
+      // grant, end date, and resumption date so every figure stays consistent.
       const outstandingDays = annualBreakdown?.outstandingDays ?? 0
       const travelDays = annualBreakdown?.travellingDays ?? Math.max(0, Number(lr.travelling_days_added || 0))
       const baseEntitlement = annualBreakdown?.baseEntitlementDays !== undefined
@@ -1144,6 +1143,7 @@ export async function GET(
                 `${baseEntitlement} day${baseEntitlement !== 1 ? "s" : ""}`,
                 outstandingDays > 0 ? `${outstandingDays} outstanding day${outstandingDays !== 1 ? "s" : ""}` : "",
                 travelDays > 0 ? `${travelDays} travelling day${travelDays !== 1 ? "s" : ""}` : "",
+                (annualMemoDates?.publicHolidayDays || 0) > 0 ? `${annualMemoDates!.publicHolidayDays} public holiday day${annualMemoDates!.publicHolidayDays !== 1 ? "s" : ""}` : "",
               ].filter(Boolean).join(" plus ")
             : String(grossEntitlement)
 
@@ -1151,14 +1151,14 @@ export async function GET(
         ? rawTableGrantedDays
       : officeMemoTable
         ? officeTableGrantedDays
-        : Math.max(0, Number(annualBreakdown?.grantedDays ?? effectiveDays))
+        : Math.max(0, Number(annualMemoDates?.grantedDays ?? effectiveDays))
 
       const remarksParts: string[] = []
-  // Public holidays extend the calendar period and do not reduce annual entitlement.
-  // Free-text reasons are displayed only and never parsed to change the total.
-  if ((annualMemoDates?.publicHolidayDays || 0) > 0) {
-    remarksParts.push(`${annualMemoDates!.publicHolidayDays} public holiday day(s) added to the leave period`)
-  }
+      // Public holidays are added to the entitlement and granted-day totals.
+      // Free-text reasons are displayed only and never parsed to change the total.
+      if ((annualMemoDates?.publicHolidayDays || 0) > 0) {
+        remarksParts.push(`${annualMemoDates!.publicHolidayDays} public holiday day(s) added to the granted total`)
+      }
       if (annualPriorLeaveDaysDeducted > 0) remarksParts.push(`${annualPriorLeaveDaysDeducted} day(s) given/already enjoyed deducted`)
       if (travelDays > 0) remarksParts.push(`${travelDays} travelling day(s) added`)
       if (outstandingDays > 0) remarksParts.push(`${outstandingDays} outstanding day(s) added to entitlement`)

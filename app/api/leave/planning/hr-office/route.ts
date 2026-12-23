@@ -267,6 +267,7 @@ export async function POST(request: NextRequest) {
     const publicHolidayDaysAdded = requestIsAnnual
       ? countPublicHolidayDaysInRange(adjusted_start_date, adjusted_end_date, publicHolidayDates)
       : 0
+    if (requestIsAnnual && expectedAnnualGrant !== null) expectedAnnualGrant += publicHolidayDaysAdded
     const manualGrantOverride = memoDraftTableInput?.manual_granted_days_override === true
     const dateSpanDays = Math.floor((endDt.getTime() - startDt.getTime()) / (1000 * 60 * 60 * 24)) + 1
     const explicitAdjustedDays = adjusted_days ?? (manualGrantOverride ? memoDraftTableInput?.granted_days : undefined)

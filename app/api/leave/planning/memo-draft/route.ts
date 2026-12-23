@@ -119,6 +119,7 @@ export async function POST(request: Request) {
       daysAlreadyEnjoyed: 0,
       travellingDays: 0,
       holidayDates,
+      grantedDaysIncludesPublicHolidays: true,
     }).endDate.toISOString().slice(0, 10)
     const publicHolidayDaysAdded = countPublicHolidayDaysInRange(sourceStartDate, memoTableEndDate, holidayDates)
     const managerMemoTable = {
@@ -158,7 +159,7 @@ export async function POST(request: Request) {
       daysAlreadyEnjoyed,
       outstandingDays,
       travellingDays,
-    }).grantedDays
+    }).grantedDays + publicHolidayDaysAdded
     if (memoTable.manual_granted_days_override !== true && memoTableGrantedDays !== expectedGrantedDays) {
       return NextResponse.json({ error: `Granted days must match the annual calculation (${expectedGrantedDays}) unless the Regional Manager records a manual override.` }, { status: 400 })
     }

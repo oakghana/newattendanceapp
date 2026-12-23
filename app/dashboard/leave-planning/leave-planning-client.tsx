@@ -1361,7 +1361,7 @@ function computeAnnualAdjustedEndDate(
   })
   return {
     endDateIso: dates.endDate.toISOString().slice(0, 10),
-    grantedDays: breakdown.grantedDays,
+    grantedDays: dates.grantedDays,
     publicHolidayDays: dates.publicHolidayDays,
   }
 }
@@ -2800,7 +2800,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
     const holidayDates = holidays.map((holiday) => holiday.holiday_date)
     const days = isAnnual
       ? endOverride && start && end
-        ? calculateWorkingDays(start, end, holidayDates).workingDays
+        ? calculateWorkingDays(start, end, []).workingDays
         : Number(annualCalculation?.grantedDays || 0)
       : start && end
         ? calculateWorkingDays(start, end, holidayDates).workingDays
@@ -3313,9 +3313,9 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
     })
     const publicHolidayDaysAdded = managerDateCalculation.publicHolidayDays
     const entitledBase = breakdown.baseEntitlementDays + breakdown.daysAlreadyEnjoyed
-    const defaultEntitledDays = entitledBase + breakdown.outstandingDays + breakdown.travellingDays
+    const defaultEntitledDays = entitledBase + breakdown.outstandingDays + breakdown.travellingDays + publicHolidayDaysAdded
     const defaultRemarks = [
-      publicHolidayDaysAdded > 0 ? `${publicHolidayDaysAdded} public holiday day(s) added to the leave period` : "",
+      publicHolidayDaysAdded > 0 ? `${publicHolidayDaysAdded} public holiday day(s) added to the granted total` : "",
       priorDays > 0 ? `${priorDays} day(s) given/already enjoyed deducted` : "",
       breakdown.travellingDays > 0 ? `${breakdown.travellingDays} travelling day(s) added` : "",
       breakdown.outstandingDays > 0 ? `${breakdown.outstandingDays} outstanding day(s) added to entitlement` : "",
@@ -3330,6 +3330,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
           entitlementDays: savedTableEntitledDays,
           grantedDays: savedTableGrantedDays,
           holidayDates,
+          grantedDaysIncludesPublicHolidays: true,
         }).endDate.toISOString().slice(0, 10)
       : ""
     const useSavedTable = Boolean(savedTable)
@@ -3339,10 +3340,10 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       && Number.isInteger(savedTableEntitledDays) && savedTableEntitledDays >= 0 && savedTableEntitledDays <= 365
       && Number.isInteger(savedTableGrantedDays) && savedTableGrantedDays >= 1 && savedTableGrantedDays <= 365
       && (savedTable.manual_granted_days_override === true
-        || (savedTableGrantedDays === breakdown.grantedDays
+        || (savedTableGrantedDays === managerDateCalculation.grantedDays
           && String(savedTable.end_date || "").slice(0, 10) >= savedTableExpectedEnd))
     const tableEntitledDays = useSavedTable ? savedTableEntitledDays : defaultEntitledDays
-    const tableGrantedDays = useSavedTable ? savedTableGrantedDays : breakdown.grantedDays
+    const tableGrantedDays = useSavedTable ? savedTableGrantedDays : managerDateCalculation.grantedDays
     const tableStartDate = String(useSavedTable ? savedTable.start_date || effectiveStart : effectiveStart)
     const tableDateCalculation = tableStartDate
       ? calculateAnnualLeaveMemoDates({
@@ -3352,6 +3353,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
           daysAlreadyEnjoyed: 0,
           travellingDays: 0,
           holidayDates: holidays.map((holiday) => holiday.holiday_date),
+          grantedDaysIncludesPublicHolidays: true,
         })
       : null
     const defaultPreviewEnd = tableDateCalculation?.endDate && !Number.isNaN(tableDateCalculation.endDate.getTime())
@@ -3365,7 +3367,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
     const remarks = String(useSavedTable ? savedTable.remarks || defaultRemarks : defaultRemarks)
     const previewRequest = {
       ...request,
-      memo_preview_formula_days: breakdown.grantedDays,
+      memo_preview_formula_days: managerDateCalculation.grantedDays,
       memo_preview_start_date: tableStartDate,
       memo_preview_end_date: previewEnd,
       memo_preview_days: tableGrantedDays,
@@ -3919,7 +3921,9 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
 
     const savedTableCandidate = officeMemoTableDrafts[requestId] || request.adjustment_breakdown?.office_memo_table
     const calculatedDays = isAnnualLeave
-      ? Number(annualCalculation?.grantedDays || 0)
+      ? (endOverride && startDate && endDate
+          ? calculateWorkingDays(startDate, endDate, []).workingDays
+          : Number(annualCalculation?.grantedDays || 0))
       : Math.max(0, calculateWorkingDays(startDate, endDate, holidayDates).workingDays - legacyHolidayDays - priorDays + travellingDays)
     const savedTableIsCurrent = isAnnualLeave && isOfficeMemoTableCurrent(request, savedTableCandidate, startDate, endDate, {
       holiday: isAnnualLeave ? 0 : legacyHolidayDays,
@@ -4078,7 +4082,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
       ? [
           String(rsn || "").trim(),
           outstandingDays > 0 ? `${outstandingDays} outstanding day(s) added to entitlement.` : "",
-          annualHolidayDaysAdded > 0 ? `${annualHolidayDaysAdded} public holiday day(s) added to the leave period.` : "",
+          annualHolidayDaysAdded > 0 ? `${annualHolidayDaysAdded} public holiday day(s) added to the granted total.` : "",
         ].filter(Boolean).join(" ")
       : String(rsn || "").trim()
     const regionalMemoReference = String(
@@ -4173,7 +4177,9 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
     const finalDays = tableMatchesForwardDates
       ? tableGrantedDays
       : isAnnualLeave
-        ? (annualCalc?.grantedDays ?? 0)
+        ? (annualEndOverride && adjStart && adjEnd
+            ? calculateWorkingDays(adjStart, adjEnd, []).workingDays
+            : (annualCalc?.grantedDays ?? 0))
         : Math.max(0, baseDays - holidayDeducted - priorDeducted + travelAdded)
 
     // Get selected HR executive name for confirmation
@@ -4730,12 +4736,12 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                           <p className="text-lg font-bold text-blue-800">{calculationResult.weekendDays}</p>
                         </div>
                         <div className="bg-red-50 rounded px-2 py-2 border border-red-200">
-                          <p className="text-xs text-red-600">Public Holidays</p>
+                          <p className="text-xs text-red-600">{["annual", "annual_leave"].includes(String(leaveType).toLowerCase()) ? "Public Holidays Added" : "Public Holidays"}</p>
                           <p className="text-lg font-bold text-red-800">{calculationResult.holidayDays}</p>
                         </div>
                         <div className="bg-green-50 rounded px-2 py-2 border border-green-200">
-  <p className="text-xs text-green-600">{leaveType === "maternity" || leaveType === "paternity" ? "Calendar Days" : "Working Days"}</p>
-  <p className="text-lg font-bold text-green-800">{leaveType === "maternity" || leaveType === "paternity" ? calculationResult.totalCalendarDays : calculationResult.businessDays}</p>
+  <p className="text-xs text-green-600">{leaveType === "maternity" || leaveType === "paternity" ? "Calendar Days" : ["annual", "annual_leave"].includes(String(leaveType).toLowerCase()) ? "Leave + Holiday Days" : "Working Days"}</p>
+  <p className="text-lg font-bold text-green-800">{leaveType === "maternity" || leaveType === "paternity" ? calculationResult.totalCalendarDays : ["annual", "annual_leave"].includes(String(leaveType).toLowerCase()) ? calculationResult.daysCount : calculationResult.businessDays}</p>
                         </div>
                       </div>
 
@@ -5350,7 +5356,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                   const approvalWindowOpen = isRegionalManagerApprovalWindowOpen(memoRequest)
                   const ccList = buildLeaveMemoCc(regionalManagerMemoCc, permanentCcRecipients).split(/\r?\n/).filter(Boolean)
                   const regionalHolidayDates = holidays.map((holiday) => holiday.holiday_date)
-                  const memoTableDates = startDate ? calculateAnnualLeaveMemoDates({ startDate, entitlementDays: entitledDays, grantedDays: approvedDays, daysAlreadyEnjoyed: 0, travellingDays: 0, holidayDates: regionalHolidayDates }) : null
+                  const memoTableDates = startDate ? calculateAnnualLeaveMemoDates({ startDate, entitlementDays: entitledDays, grantedDays: approvedDays, daysAlreadyEnjoyed: 0, travellingDays: 0, holidayDates: regionalHolidayDates, grantedDaysIncludesPublicHolidays: true }) : null
                   const resumeDate = String(isValidIsoDateValue(endDate) ? getNextWorkingDay(endDate, regionalHolidayDates).toISOString().slice(0, 10) : memoTableDates?.resumptionDate?.toISOString().slice(0, 10) || memoRequest.memo_preview_return_date || nextBusinessDateIso(endDate) || "")
                   return (
                     <div className="grid min-h-0 flex-1 gap-4 overflow-y-auto p-4 lg:grid-cols-2">
@@ -5498,6 +5504,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                                     daysAlreadyEnjoyed: 0,
                                     travellingDays: 0,
                                     holidayDates: holidays.map((holiday) => holiday.holiday_date),
+                                    grantedDaysIncludesPublicHolidays: true,
                                   })
                                   const nextEnd = dateCalculation.endDate.toISOString().slice(0, 10)
                                   setRegionalManagerMemoTable((current) => ({ ...current, grantedDays: value, endDate: nextEnd }))
@@ -6277,7 +6284,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                       </div>
                       <div>
                         <CardTitle>Public Holidays Management</CardTitle>
-                        <p className="text-sm text-slate-500 mt-1">Add official holidays; annual leave extends over these dates without using entitlement.</p>
+                        <p className="text-sm text-slate-500 mt-1">Add official holiday dates; annual leave adds holidays in the selected period to the entitled and granted totals.</p>
                       </div>
                     </div>
                   </CardHeader>
@@ -6381,12 +6388,12 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                                   const baseDays = isAnnualRow
                                     ? annualEntitlementDays
                                     : (adjStart && adjEnd
-                                        ? calculateWorkingDays(adjStart, adjEnd, holidayDatesForRender).workingDays
+? calculateWorkingDays(adjStart, adjEnd, []).workingDays
                                         : Number(req.requested_days || 0))
-  // Annual public holidays extend the period without reducing the grant; prior leave is deducted.
+  // Annual public holidays are added to both entitlement and grant; prior leave is deducted.
   const calculatedFinalDays = isAnnualRow
   ? (annualEndOverride && adjStart && adjEnd
-  ? calculateWorkingDays(adjStart, adjEnd, holidayDatesForRender).workingDays
+  ? calculateWorkingDays(adjStart, adjEnd, []).workingDays
   : (annualCalc?.grantedDays ?? 0))
   : Math.max(0, baseDays - holidayD - priorD + travelD)
   const savedOfficeMemoTable = officeMemoTableDrafts[req.id] || req.adjustment_breakdown?.office_memo_table
@@ -6400,7 +6407,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
   const finalDays = savedOfficeMemoTableIsCurrent ? Number(savedOfficeMemoTable.granted_days) : calculatedFinalDays
   const generatedReason = [
   outstandingD > 0 ? `${outstandingD} outstanding leave day(s) added` : "",
-  isAnnualRow && holidayDaysAdded > 0 ? `${holidayDaysAdded} public holiday day(s) added to the leave period` : "",
+  isAnnualRow && holidayDaysAdded > 0 ? `${holidayDaysAdded} public holiday day(s) added to the granted total` : "",
   !isAnnualRow && holidayD > 0 ? `${holidayD} public holiday day(s) deducted` : "",
   priorD > 0 ? `${priorD} day(s) given/already enjoyed deducted` : "",
   travelD > 0 ? `${travelD} travelling day(s) added` : "",
@@ -6686,7 +6693,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                             </div>
                             {isAnnualRow && (
                               <p className="text-xs text-slate-500 -mt-2">
-                                End Date defaults to Start Date + Entitlement ({annualEntitlementDays}d) − Prior Leave ({priorD}d) + Outstanding ({outstandingD}d) + Travel ({travelD}d) = {annualCalc?.grantedDays ?? 0} granted working day(s). Public holidays in the selected period extend the end date and do not reduce the grant. You can type an end date directly to override — even beyond entitlement if needed.
+                                Grant = Entitlement ({annualEntitlementDays}d) − Prior Leave ({priorD}d) + Outstanding ({outstandingD}d) + Travel ({travelD}d) + Public Holidays ({holidayDaysAdded}d) = {annualCalc?.grantedDays ?? 0} days. Public holidays in the selected period are added to both entitled and granted totals. The end date follows the total grant; you can type an end date directly to override.
                               </p>
                             )}
 
@@ -6778,7 +6785,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                                 {isAnnualRow ? (
                                   <div className="space-y-1">
                                     <Label className="text-xs flex items-center gap-1 text-emerald-700">
-                                      <Plus className="w-3 h-3" /> Public holidays added to period
+                                      <Plus className="w-3 h-3" /> Public holidays added to grant
                                     </Label>
                                     <Input type="number" value={holidayDaysAdded} readOnly className="h-9 text-emerald-700 font-semibold" />
                                   </div>
@@ -6815,7 +6822,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                                 <span className="text-sm text-slate-600">
                                   Base: {baseDays}d
                                   {!isAnnualRow && holidayD > 0 && <span className="text-red-600"> − {holidayD} holidays</span>}
-                                  {isAnnualRow && holidayDaysAdded > 0 && <span className="text-emerald-700"> · {holidayDaysAdded} holiday day(s) extend the period</span>}
+                                  {isAnnualRow && holidayDaysAdded > 0 && <span className="text-emerald-700"> + {holidayDaysAdded} public holiday day(s)</span>}
                                   {priorD > 0 && <span className="text-red-600"> − {priorD} prior days</span>}
                                   {travelD > 0 && <span className="text-emerald-600"> + {travelD} travel</span>}
                                 </span>

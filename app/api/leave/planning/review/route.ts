@@ -449,6 +449,8 @@ export async function POST(request: NextRequest) {
     let nextRequestedDays = Number(leavePlan.adjusted_days || calculateRequestedDays(nextStartDate, nextEndDate))
     let effectiveEntitlement = Number(leavePlan.entitlement_days || 0)
     let regionalAnnualBreakdown: ReturnType<typeof calculateAnnualLeaveMemoBreakdown> | null = null
+    let regionalHolidayDates: string[] = []
+    let regionalHolidaysLoaded = false
     let entitlementExceededWarning: string | null = null
 
     if (isRegionalForward || decision === "recommend_change" || isRegionalManagerAdjustedApproval) {
@@ -470,6 +472,10 @@ export async function POST(request: NextRequest) {
       }
       if ((isRegionalForward || isRegionalManagerAdjustedApproval) && isAnnualLeave(String(leavePlan.leave_type_key || ""))) {
         const staffProfile = Array.isArray((leavePlan as any).user_profiles) ? (leavePlan as any).user_profiles[0] : (leavePlan as any).user_profiles
+        const { data: holidayRows } = await admin.from("ghana_public_holidays").select("holiday_date")
+        regionalHolidayDates = (holidayRows || []).map((row: any) => String(row.holiday_date).slice(0, 10))
+        regionalHolidaysLoaded = true
+        const publicHolidayDaysAdded = countPublicHolidayDaysInRange(nextStartDate, nextEndDate, regionalHolidayDates)
         const priorLeaveDays = Math.max(0, Number(submittedBreakdown.prior_leave_days ?? leavePlan.prior_leave_days_deducted ?? currentBreakdown.prior_leave_days ?? 0))
         const hasStoredPriorLeaveDays = submittedBreakdown.prior_leave_days != null
           || leavePlan.prior_leave_days_deducted != null || currentBreakdown.prior_leave_days != null
@@ -486,6 +492,7 @@ export async function POST(request: NextRequest) {
           outstandingDays,
           travellingDays,
         })
+        regionalAnnualBreakdown.grantedDays += publicHolidayDaysAdded
         nextRequestedDays = regionalAnnualBreakdown.grantedDays
         effectiveEntitlement = baseEntitlementDays + outstandingDays
       } else {
@@ -528,6 +535,12 @@ export async function POST(request: NextRequest) {
     )
     if (isRegionalManagerApprovalComplete && isAnnualLeave(String(leavePlan.leave_type_key || "")) && !regionalAnnualBreakdown) {
       const staffProfile = Array.isArray((leavePlan as any).user_profiles) ? (leavePlan as any).user_profiles[0] : (leavePlan as any).user_profiles
+      if (!regionalHolidaysLoaded) {
+        const { data: holidayRows } = await admin.from("ghana_public_holidays").select("holiday_date")
+        regionalHolidayDates = (holidayRows || []).map((row: any) => String(row.holiday_date).slice(0, 10))
+        regionalHolidaysLoaded = true
+      }
+      const publicHolidayDaysAdded = countPublicHolidayDaysInRange(nextStartDate, nextEndDate, regionalHolidayDates)
       const priorDays = Math.max(0, Number(leavePlan.prior_leave_days_deducted ?? currentBreakdown.prior_leave_days ?? 0))
       const hasStoredPriorDays = leavePlan.prior_leave_days_deducted != null || currentBreakdown.prior_leave_days != null
       const daysAlreadyEnjoyed = hasStoredPriorDays
@@ -543,14 +556,17 @@ export async function POST(request: NextRequest) {
         outstandingDays,
         travellingDays,
       })
+      regionalAnnualBreakdown.grantedDays += publicHolidayDaysAdded
       nextRequestedDays = regionalAnnualBreakdown.grantedDays
     }
     const shouldCountRegionalAnnualHolidays = (isRegionalForward || isRegionalManagerApprovalComplete || isRegionalManagerAdjustedApproval)
       && isAnnualLeave(String(leavePlan.leave_type_key || ""))
-    let regionalHolidayDates: string[] = []
     if (shouldCountRegionalAnnualHolidays) {
-      const { data: holidayRows } = await admin.from("ghana_public_holidays").select("holiday_date")
-      regionalHolidayDates = (holidayRows || []).map((row: any) => String(row.holiday_date).slice(0, 10))
+      if (!regionalHolidaysLoaded) {
+        const { data: holidayRows } = await admin.from("ghana_public_holidays").select("holiday_date")
+        regionalHolidayDates = (holidayRows || []).map((row: any) => String(row.holiday_date).slice(0, 10))
+        regionalHolidaysLoaded = true
+      }
       nextBreakdown.public_holiday_days = 0
     }
     const savedRegionalMemoTable = isRegionalManagerApprovalComplete && isAnnualLeave(String(leavePlan.leave_type_key || ""))

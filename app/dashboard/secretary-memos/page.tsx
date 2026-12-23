@@ -50,15 +50,16 @@ function getLeaveMemoSummary(request: any, profile: any, holidayDates: string[])
   if (!/^\d{4}-\d{2}-\d{2}$/.test(currentStart)) {
     return { grantedDays: annualBreakdown.grantedDays, endDate: currentEnd }
   }
-  const calculatedEnd = calculateAnnualLeaveMemoDates({
+  const annualMemoDates = calculateAnnualLeaveMemoDates({
     startDate: currentStart,
     entitlementDays: annualBreakdown.baseEntitlementDays + annualBreakdown.outstandingDays,
     grantedDays: annualBreakdown.grantedDays,
     travellingDays: annualBreakdown.travellingDays,
     holidayDates,
-  }).endDate.toISOString().slice(0, 10)
-  const savedDateIsNotShorter = currentAdjustedDays === annualBreakdown.grantedDays && currentEnd >= calculatedEnd
-  return { grantedDays: annualBreakdown.grantedDays, endDate: savedDateIsNotShorter ? currentEnd : calculatedEnd }
+  })
+  const calculatedEnd = annualMemoDates.endDate.toISOString().slice(0, 10)
+  const savedDateIsNotShorter = currentAdjustedDays === annualMemoDates.grantedDays && currentEnd >= calculatedEnd
+  return { grantedDays: annualMemoDates.grantedDays, endDate: savedDateIsNotShorter ? currentEnd : calculatedEnd }
 }
 
 export default async function SecretaryMemosPage() {
