@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { useToast } from "@/hooks/use-toast"
-import { CalendarDays, CheckCircle2, Clock3, Loader2, UserRound } from "lucide-react"
+import { CheckCircle2, Clock3, Loader2 } from "lucide-react"
 
 export interface ManagerLeaveApprovalRequest {
   id: string
@@ -22,6 +22,11 @@ export interface ManagerLeaveApprovalRequest {
   adjusted_days: number | null
   hr_approved_at: string | null
   hr_approver_name: string | null
+  hr_office_reviewer_name: string | null
+  reason: string | null
+  adjustment_reason: string | null
+  hr_approval_note: string | null
+  manager_recommendation: string | null
   memo_reference: string | null
   user: {
     first_name: string | null
@@ -47,6 +52,33 @@ export function MdManagerLeaveApprovals({ requests: initialRequests }: { request
   const [selectedRequest, setSelectedRequest] = useState<ManagerLeaveApprovalRequest | null>(null)
   const [approving, setApproving] = useState(false)
   const { toast } = useToast()
+  const previewDetails = selectedRequest
+    ? [
+        { label: "Staff member", value: `${selectedRequest.user?.first_name || ""} ${selectedRequest.user?.last_name || ""}`.trim() || "Staff member" },
+        { label: "Staff number", value: selectedRequest.user?.employee_id || "—" },
+        { label: "Position", value: selectedRequest.user?.position || "—" },
+        { label: "Department", value: selectedRequest.user?.department_name || "—" },
+        { label: "Leave type", value: leaveTypeLabel(selectedRequest.leave_type_key) },
+        { label: "Request status", value: selectedRequest.status.replace(/_/g, " ") },
+        { label: "Requested period", value: `${formatDate(selectedRequest.preferred_start_date)} – ${formatDate(selectedRequest.preferred_end_date)}` },
+        { label: "Requested days", value: selectedRequest.requested_days == null ? "—" : `${selectedRequest.requested_days} days` },
+        {
+          label: "Final period for approval",
+          value: `${formatDate(selectedRequest.adjusted_start_date || selectedRequest.preferred_start_date)} – ${formatDate(selectedRequest.adjusted_end_date || selectedRequest.preferred_end_date)}`,
+        },
+        {
+          label: "Days for approval",
+          value: (selectedRequest.adjusted_days ?? selectedRequest.requested_days) == null
+            ? "—"
+            : `${selectedRequest.adjusted_days ?? selectedRequest.requested_days} days`,
+        },
+        { label: "Official memo reference", value: selectedRequest.memo_reference?.trim() || "Not recorded" },
+        {
+          label: "HR approval",
+          value: `${selectedRequest.hr_approver_name || selectedRequest.hr_office_reviewer_name || "HR reviewer"}${selectedRequest.hr_approved_at ? ` · ${formatDate(selectedRequest.hr_approved_at)}` : ""}`,
+        },
+      ]
+    : []
 
   const approveSelected = async () => {
     if (!selectedRequest || approving) return
@@ -115,7 +147,7 @@ export function MdManagerLeaveApprovals({ requests: initialRequests }: { request
                   </div>
                 </div>
                 <Button onClick={() => setSelectedRequest(request)} className="bg-amber-700 text-white hover:bg-amber-800">
-                  <CheckCircle2 data-icon="inline-start" /> Review &amp; Approve
+                  <CheckCircle2 data-icon="inline-start" /> Preview &amp; Approve
                 </Button>
               </div>
             )
@@ -124,18 +156,34 @@ export function MdManagerLeaveApprovals({ requests: initialRequests }: { request
       </Card>
 
       <Dialog open={Boolean(selectedRequest)} onOpenChange={(open) => !open && !approving && setSelectedRequest(null)}>
-        <DialogContent className="max-w-md">
+        <DialogContent className="max-h-[85vh] max-w-3xl overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>Final MD approval</DialogTitle>
+            <DialogTitle>Review leave request before final approval</DialogTitle>
             <DialogDescription>
-              Confirm final approval for {selectedRequest?.user?.first_name} {selectedRequest?.user?.last_name}&apos;s manager-category leave request.
+              Review the request and HR decision details before confirming the Managing Director approval.
             </DialogDescription>
           </DialogHeader>
           {selectedRequest && (
-            <div className="flex flex-col gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm">
-              <p className="font-semibold text-slate-900">{leaveTypeLabel(selectedRequest.leave_type_key)} · {selectedRequest.user?.employee_id || "Staff member"}</p>
-              <p className="flex items-center gap-2 text-slate-600"><CalendarDays className="h-4 w-4" /> {formatDate(selectedRequest.adjusted_start_date || selectedRequest.preferred_start_date)} – {formatDate(selectedRequest.adjusted_end_date || selectedRequest.preferred_end_date)}</p>
-              <p className="flex items-center gap-2 text-slate-600"><UserRound className="h-4 w-4" /> HR-approved by {selectedRequest.hr_approver_name || "HR Executive"}</p>
+            <div className="flex flex-col gap-4">
+              <dl className="grid gap-2 sm:grid-cols-2">
+                {previewDetails.map((detail) => (
+                  <div key={detail.label} className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                    <dt className="text-xs font-medium text-slate-500">{detail.label}</dt>
+                    <dd className="mt-1 break-words text-sm font-semibold text-slate-900">{detail.value}</dd>
+                  </div>
+                ))}
+              </dl>
+              {[
+                { label: "Reason for leave", value: selectedRequest.reason },
+                { label: "HR adjustment reason", value: selectedRequest.adjustment_reason },
+                { label: "HR approval note", value: selectedRequest.hr_approval_note },
+                { label: "Manager recommendation", value: selectedRequest.manager_recommendation },
+              ].filter((detail) => detail.value?.trim()).map((detail) => (
+                <section key={detail.label} className="rounded-lg border border-slate-200 p-3">
+                  <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">{detail.label}</h3>
+                  <p className="mt-1 whitespace-pre-wrap break-words text-sm leading-relaxed text-slate-800">{detail.value}</p>
+                </section>
+              ))}
             </div>
           )}
           <DialogFooter>
