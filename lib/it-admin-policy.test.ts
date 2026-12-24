@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest"
 import { canItAdminCreateRole, isDistrictOfficerLocation } from "./it-admin-policy"
 import { normalizeAppRole } from "./role-capabilities"
-import { canAccessDepartmentThemeContent, getAnniversaryCapabilities } from "./anniversary"
+import { canAccessDepartmentThemeContent, canAdminDeleteRegionalTheme, getAnniversaryCapabilities } from "./anniversary"
 
 type QueryResult = { data: unknown; error: null }
 
@@ -40,6 +40,16 @@ describe("Anniversary department theme privacy", () => {
     const secretariat = getAnniversaryCapabilities("anniv_secretariat", "HR")
     expect(canAccessDepartmentThemeContent(admin.departmentContentRestricted, "hr-id", "it-id")).toBe(true)
     expect(canAccessDepartmentThemeContent(secretariat.departmentContentRestricted, "hr-id", "it-id")).toBe(true)
+  })
+})
+
+describe("Admin regional theme deletion", () => {
+  it("allows deletion only before a regional theme is forwarded", () => {
+    expect(canAdminDeleteRegionalTheme(true, "district", "submitted")).toBe(true)
+    expect(canAdminDeleteRegionalTheme(true, "regional_manager", "shortlisted")).toBe(true)
+    expect(canAdminDeleteRegionalTheme(true, "regional_hr", "forwarded")).toBe(false)
+    expect(canAdminDeleteRegionalTheme(true, "department", "submitted")).toBe(false)
+    expect(canAdminDeleteRegionalTheme(false, "district", "submitted")).toBe(false)
   })
 })
 

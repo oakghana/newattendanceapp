@@ -9,7 +9,7 @@ import { AnniversaryHero } from "./hero"
 import { MyThemePanel } from "./my-theme-panel"
 import { ParticipationPanel } from "./participation-panel"
 import { PeriodManager } from "./period-manager"
-import { RegionalPanel } from "./regional-panel"
+import { AdminRegionalSubmissionsPanel, RegionalPanel } from "./regional-panel"
 import { DepartmentThemesPanel, SecretariatPanel } from "./secretariat-panel"
 
 export function AnniversaryPortal({
@@ -57,6 +57,7 @@ export function AnniversaryPortal({
     capabilities.departmentHod && { value: "department", label: "🏢 Department theme" },
     capabilities.isSecretariat && { value: "department-themes", label: "🏢 Department themes" },
     (capabilities.canShortlist || capabilities.canApproveRegion) && { value: "regional", label: "🌟 Regional selection" },
+    capabilities.canManagePeriod && { value: "regional-admin", label: "Regional submissions" },
     capabilities.isSecretariat && { value: "secretariat", label: "🏛️ QCC Management" },
     capabilities.isCommittee && { value: "committee", label: "🏆 COCOBOD committee decision" },
     capabilities.isSecretariat && { value: "participation", label: "📊 Participation" },
@@ -106,6 +107,11 @@ export function AnniversaryPortal({
         {(capabilities.canShortlist || capabilities.canApproveRegion) && (
           <TabsContent value="regional">
             <RegionalPanel dashboard={data} onSaved={onSaved} />
+          </TabsContent>
+        )}
+        {capabilities.canManagePeriod && (
+          <TabsContent value="regional-admin">
+            <AdminRegionalSubmissionsPanel themes={data.adminRegionalSubmissions} onSaved={onSaved} />
           </TabsContent>
         )}
         {capabilities.isSecretariat && (

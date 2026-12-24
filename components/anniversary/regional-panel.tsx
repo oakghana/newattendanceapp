@@ -3,7 +3,7 @@
 import { useState } from "react"
 import { Button } from "@/components/ui/button"
 import { toast } from "@/hooks/use-toast"
-import { anniversaryRequest, formatAccra, type AnniversaryDashboard } from "@/lib/anniversary"
+import { anniversaryRequest, formatAccra, type AnniversaryDashboard, type AnniversaryTheme } from "@/lib/anniversary"
 import { Confetti, EmptyNote, ThemeCard } from "./festive"
 
 export function RegionalPanel({
@@ -138,5 +138,72 @@ export function RegionalPanel({
       )}
       {celebrate && <Confetti />}
     </div>
+  )
+}
+
+export function AdminRegionalSubmissionsPanel({
+  themes,
+  onSaved,
+}: {
+  themes: AnniversaryTheme[]
+  onSaved: () => Promise<unknown>
+}) {
+  const [deletingId, setDeletingId] = useState<string | null>(null)
+
+  const deleteTheme = async (theme: AnniversaryTheme) => {
+    if (!window.confirm(`Delete the ${theme.status} theme from ${theme.origin}? This cannot be undone.`)) return
+    setDeletingId(theme.id)
+    try {
+      await anniversaryRequest(
+        `/api/anniversary/themes?id=${encodeURIComponent(theme.id)}&category=${encodeURIComponent(theme.category)}`,
+        "DELETE",
+      )
+      await onSaved()
+      toast({ title: "Regional submission deleted." })
+    } catch (error) {
+      toast({
+        title: "Theme not deleted",
+        description: error instanceof Error ? error.message : "Please refresh and try again.",
+        variant: "destructive",
+      })
+      await onSaved()
+    } finally {
+      setDeletingId(null)
+    }
+  }
+
+  return (
+    <section aria-labelledby="admin-regional-submissions-heading" className="flex flex-col gap-4">
+      <div>
+        <h2 id="admin-regional-submissions-heading" className="font-festive text-2xl font-extrabold">
+          Regional submissions awaiting forwarding
+        </h2>
+        <p className="text-sm text-muted-foreground">
+          Admins may delete submitted or shortlisted themes only before the Regional Manager forwards them to the Secretariat.
+        </p>
+      </div>
+      {themes.length === 0 ? (
+        <p role="status" className="rounded-xl border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
+          No unforwarded regional themes are available to delete.
+        </p>
+      ) : (
+        <div className="grid gap-4 lg:grid-cols-2">
+          {themes.map((theme) => (
+            <ThemeCard key={theme.id} theme={theme}>
+              <div className="flex justify-end">
+                <Button
+                  type="button"
+                  variant="destructive"
+                  disabled={deletingId !== null}
+                  onClick={() => void deleteTheme(theme)}
+                >
+                  {deletingId === theme.id ? "Deleting..." : "Delete theme"}
+                </Button>
+              </div>
+            </ThemeCard>
+          ))}
+        </div>
+      )}
+    </section>
   )
 }

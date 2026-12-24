@@ -84,6 +84,16 @@ export async function GET() {
       })
     }
 
+    let adminRegionalSubmissions: AnniversaryTheme[] = []
+    if (capabilities.canManagePeriod) {
+      const { data, error } = await themeQuery()
+        .in("category", ["district", "regional_hr", "regional_manager"])
+        .in("status", ["submitted", "shortlisted"])
+        .order("submitted_at", { ascending: true })
+      if (error) throw error
+      adminRegionalSubmissions = await toThemes(admin, data || [])
+    }
+
     let regional: AnniversaryDashboard["regional"] = null
     if ((capabilities.canShortlist || capabilities.canApproveRegion) && region) {
       const { data, error } = await themeQuery()
@@ -160,6 +170,7 @@ export async function GET() {
       myThemes: await toThemes(admin, myRows),
       departmentThemes: await toThemes(admin, departmentRows),
       departmentReviewThemes: await hideOtherDepartmentContent(departmentReviewRows),
+      adminRegionalSubmissions,
       regional,
       secretariat,
       finalTheme: (await toThemes(admin, finalRows || []))[0] ?? null,

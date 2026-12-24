@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
 import { z } from "zod"
-import { CLOSED_TITLE, windowState, type AnniversaryKind, type ThemeStatus } from "@/lib/anniversary"
+import { canAdminDeleteRegionalTheme, CLOSED_TITLE, windowState, type AnniversaryKind, type ThemeStatus } from "@/lib/anniversary"
 import {
   auditAnniversary,
   getAnniversaryContext,
@@ -181,7 +181,39 @@ export async function DELETE(request: NextRequest) {
     )
     if (!category.success) return jsonError("A valid theme category is required.", 400)
 
-    const { admin, userId, profile } = context
+    const { admin, userId, profile, capabilities } = context
+
+    if (capabilities.canManagePeriod && category.data !== "department") {
+      const { data: target, error: targetError } = await admin
+        .from("anniversary_themes")
+        .select("id, title, category, status")
+        .eq("id", id.data)
+        .maybeSingle()
+      if (targetError) throw targetError
+      if (!target) return jsonError("Theme not found.", 404)
+      if (target.category !== category.data) return jsonError("The selected category does not match this theme.", 409)
+
+      if (target.status !== "draft") {
+        if (!canAdminDeleteRegionalTheme(capabilities.canManagePeriod, target.category, target.status as ThemeStatus)) {
+          return jsonError("Only submitted or shortlisted regional themes that have not been forwarded can be deleted.", 409)
+        }
+
+        const { data: deleted, error: deleteError } = await admin
+          .from("anniversary_themes")
+          .delete()
+          .eq("id", id.data)
+          .eq("category", category.data)
+          .in("status", ["submitted", "shortlisted"])
+          .select("id, title, category, status")
+          .maybeSingle()
+        if (deleteError) throw deleteError
+        if (!deleted) return jsonError("The Regional Manager may have forwarded this theme. Refresh and try again.", 409)
+
+        await auditAnniversary(admin, userId, "ADMIN_REGIONAL_THEME_DELETED", id.data, null, deleted)
+        return NextResponse.json({ ok: true })
+      }
+    }
+
     const closed = await requireOpenWindow(context, category.data)
     if (closed) return closed
 

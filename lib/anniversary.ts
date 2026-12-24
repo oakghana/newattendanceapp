@@ -192,7 +192,15 @@ export interface AnniversaryTheme {
   contentHidden?: boolean
   }
   
-  export interface AnniversaryStatus {
+  export function canAdminDeleteRegionalTheme(
+  canManagePeriod: boolean,
+  category: AnniversaryTheme["category"],
+  status: ThemeStatus,
+): boolean {
+  return canManagePeriod && category !== "department" && ["submitted", "shortlisted"].includes(status)
+}
+
+export interface AnniversaryStatus {
   shouldRemind: boolean
   state: WindowState
   deadline: string | null
@@ -225,6 +233,7 @@ export interface AnniversaryDashboard {
   myThemes: AnniversaryTheme[]
   departmentThemes: AnniversaryTheme[]
   departmentReviewThemes: AnniversaryTheme[]
+  adminRegionalSubmissions: AnniversaryTheme[]
   regional: {
     regionName: string
     themes: AnniversaryTheme[]
