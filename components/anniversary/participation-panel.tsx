@@ -90,6 +90,7 @@ export function ParticipationPanel() {
     name: string
     roles: string[]
     region: string
+    district: string
     department: string
     officerSubmitted: boolean | null
     departmentForwarded: boolean | null
@@ -102,6 +103,7 @@ export function ParticipationPanel() {
       name: officer.name,
       roles: [KIND_LABELS[officer.kind]],
       region: officer.region,
+      district: officer.district,
       department: officer.department,
       officerSubmitted: officer.submitted,
       departmentForwarded: null,
@@ -121,6 +123,7 @@ export function ParticipationPanel() {
         name: head.name,
         roles: ["Department Head"],
         region: head.region,
+        district: "",
         department: head.department,
         officerSubmitted: null,
         departmentForwarded: head.departmentForwarded,
@@ -150,6 +153,7 @@ export function ParticipationPanel() {
       "Portal Role": string
       Position: string
       Region: string
+      District: string
       Department: string
       "Theme Submission": string
       "Department Theme": string
@@ -164,6 +168,7 @@ export function ParticipationPanel() {
         "Portal Role": KIND_LABELS[officer.kind],
         Position: "",
         Region: officer.region,
+        District: officer.district,
         Department: officer.department,
         "Theme Submission": officer.submitted ? "Submitted" : "Outstanding",
         "Department Theme": "Not applicable",
@@ -185,6 +190,7 @@ export function ParticipationPanel() {
           "Portal Role": head.role,
           Position: head.position,
           Region: head.region,
+          District: "",
           Department: head.department,
           "Theme Submission": "Not applicable",
           "Department Theme": head.departmentForwarded ? "Forwarded" : "Outstanding",
@@ -196,7 +202,7 @@ export function ParticipationPanel() {
       (a, b) => a.Region.localeCompare(b.Region) || a.Department.localeCompare(b.Department) || a.Name.localeCompare(b.Name),
     )
     const worksheet = utils.json_to_sheet(rows, {
-      header: ["Staff Number", "Name", "Participant Type", "Portal Role", "Position", "Region", "Department", "Theme Submission", "Department Theme"],
+      header: ["Staff Number", "Name", "Participant Type", "Portal Role", "Position", "Region", "District", "Department", "Theme Submission", "Department Theme"],
     })
     worksheet["!cols"] = [
       { wch: 16 },
@@ -205,6 +211,7 @@ export function ParticipationPanel() {
       { wch: 26 },
       { wch: 30 },
       { wch: 28 },
+      { wch: 30 },
       { wch: 28 },
       { wch: 20 },
       { wch: 20 },
@@ -254,11 +261,11 @@ export function ParticipationPanel() {
       </div>
 
       <div className="max-h-96 overflow-auto rounded-2xl border border-border bg-card">
-        <table className="w-full min-w-[36rem] text-left text-sm">
+        <table className="w-full min-w-[44rem] text-left text-sm">
           <caption className="sr-only">Anniversary participant submission status</caption>
           <thead className="sticky top-0 bg-cocoa text-cream">
             <tr>
-              {["Participant", "Role", "Region", "Department", "Status"].map((heading) => (
+              {["Participant", "Role", "Region", "District", "Department", "Status"].map((heading) => (
                 <th key={heading} scope="col" className="px-4 py-3 font-semibold">
                   {heading}
                 </th>
@@ -271,6 +278,7 @@ export function ParticipationPanel() {
                 <td className="px-4 py-2 font-medium">{participant.name}</td>
                 <td className="px-4 py-2">{participant.roles.join(" / ")}</td>
                 <td className="px-4 py-2">{participant.region}</td>
+                <td className="px-4 py-2">{participant.district || "—"}</td>
                 <td className="px-4 py-2">{participant.department}</td>
                 <td className="whitespace-nowrap px-4 py-2">{participantStatus(participant)}</td>
               </tr>

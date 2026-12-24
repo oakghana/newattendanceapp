@@ -96,6 +96,7 @@ export async function GET() {
         name,
         kind,
         region: resolvedRegion?.name || "No regional office",
+        district: kind === "district" ? locationName || "No district assigned" : "",
         department: resolvedDepartment,
         submitted: submittedAuthors.has(person.id),
       })

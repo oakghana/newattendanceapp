@@ -227,6 +227,7 @@ export interface AnniversaryParticipation {
     name: string
     kind: Exclude<AnniversaryKind, "department">
     region: string
+    district: string
     department: string
     submitted: boolean
   }>
