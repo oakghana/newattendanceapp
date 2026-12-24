@@ -55,6 +55,7 @@ export interface AnniversaryCapabilities {
   authorised: boolean
   kind: Exclude<AnniversaryKind, "department"> | null
   departmentHod: boolean
+  departmentContentRestricted: boolean
   canShortlist: boolean
   canApproveRegion: boolean
   isSecretariat: boolean
@@ -97,11 +98,17 @@ export function getAnniversaryCapabilities(
     normalized === "managing_director" ||
     normalized === "secretary" ||
     normalized === "anniversary_secretariat"
+  const seesAllDepartmentContent =
+    isAdminRole(normalized) ||
+    normalized === "managing_director" ||
+    normalized === "secretary" ||
+    normalized === "anniversary_secretariat"
 
   return {
     authorised: kind !== null || departmentHod || isSecretariat || isCommittee,
     kind,
     departmentHod,
+    departmentContentRestricted: departmentHod && !seesAllDepartmentContent,
     canShortlist: normalized === "regional_hr",
     canApproveRegion: normalized === "regional_manager",
     isSecretariat,
@@ -171,9 +178,10 @@ export interface AnniversaryTheme {
   updatedAt: string
   authorName: string
   origin: string
-}
-
-export interface AnniversaryStatus {
+  contentHidden?: boolean
+  }
+  
+  export interface AnniversaryStatus {
   shouldRemind: boolean
   state: WindowState
   deadline: string | null

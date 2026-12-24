@@ -194,7 +194,7 @@ export function SecretariatPanel({
               {dashboard.capabilities.isSecretariat && theme.category !== "department" && theme.status === "forwarded" && selectedRegionalScopes.has(theme.regionScopeId || "") && (
                 <p className="text-sm font-semibold text-muted-foreground">✅ QCC Management has already picked this region&apos;s theme for COCOBOD.</p>
               )}
-              {theme.status !== "final" && !dashboard.finalTheme && (
+              {theme.status !== "final" && !dashboard.finalTheme && !theme.contentHidden && (
                 <div className="flex flex-wrap gap-2">
                   {dashboard.capabilities.isSecretariat && secretariat.reviewOpen && ["forwarded", "recommended"].includes(theme.status) &&
                     (theme.status === "recommended" || theme.category === "department" || !selectedRegionalScopes.has(theme.regionScopeId || "")) && (

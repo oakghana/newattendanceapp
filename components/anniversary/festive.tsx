@@ -74,17 +74,26 @@ export function ThemeCard({
     >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <h3 className="min-w-0 flex-1 text-pretty break-words font-festive text-xl font-bold leading-snug">
-          &ldquo;{theme.title}&rdquo;
+          {theme.contentHidden ? theme.origin : <>&ldquo;{theme.title}&rdquo;</>}
         </h3>
         <StatusChip status={theme.status} />
       </div>
-      {theme.description && (
-        <p className="whitespace-pre-line break-words text-sm leading-relaxed opacity-80">{theme.description}</p>
+      {theme.contentHidden ? (
+        <p className="text-sm leading-relaxed opacity-80">
+          <span aria-hidden="true">🔒 </span>
+          This department has submitted a theme. Its content is visible only to the department itself and the Secretariat.
+        </p>
+      ) : (
+        <>
+          {theme.description && (
+            <p className="whitespace-pre-line break-words text-sm leading-relaxed opacity-80">{theme.description}</p>
+          )}
+          <p className="text-sm opacity-70">
+            <span aria-hidden="true">👤 </span>
+            {theme.authorName} · {SOURCE_LABELS[theme.category]} · {theme.origin}
+          </p>
+        </>
       )}
-      <p className="text-sm opacity-70">
-        <span aria-hidden="true">👤 </span>
-        {theme.authorName} · {SOURCE_LABELS[theme.category]} · {theme.origin}
-      </p>
       {children}
     </article>
   )

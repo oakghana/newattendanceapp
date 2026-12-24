@@ -4,6 +4,7 @@ import {
   submissionDeadline,
   windowState,
   type AnniversaryDashboard,
+  type AnniversaryTheme,
 } from "@/lib/anniversary"
 import {
   THEME_COLUMNS,
@@ -61,6 +62,24 @@ export async function GET() {
       departmentReviewRows = data || []
     }
 
+    // Department heads can see that another department has submitted, never what it submitted.
+    const hideOtherDepartmentContent = async (rows: any[]): Promise<AnniversaryTheme[]> => {
+      const themes = await toThemes(admin, rows)
+      if (!capabilities.departmentContentRestricted) return themes
+      return themes.map((theme, index) => {
+        const row = rows[index]
+        if (row.category !== "department" || row.department_id === profile.departmentId) return theme
+        return {
+          ...theme,
+          authorId: undefined,
+          title: "Theme submitted",
+          description: "",
+          authorName: "Department Head",
+          contentHidden: true,
+        }
+      })
+    }
+
     let regional: AnniversaryDashboard["regional"] = null
     if ((capabilities.canShortlist || capabilities.canApproveRegion) && region) {
       const { data, error } = await themeQuery()
@@ -91,7 +110,7 @@ export async function GET() {
       const { data, error } = await reviewQuery
       if (error) throw error
       secretariat = {
-        themes: await toThemes(admin, data || []),
+        themes: await hideOtherDepartmentContent(data || []),
         reviewOpen: !isPast(period.review_deadline),
       }
     }
@@ -136,7 +155,7 @@ export async function GET() {
         : null,
       myThemes: await toThemes(admin, myRows),
       departmentThemes: await toThemes(admin, departmentRows),
-      departmentReviewThemes: await toThemes(admin, departmentReviewRows),
+      departmentReviewThemes: await hideOtherDepartmentContent(departmentReviewRows),
       regional,
       secretariat,
       finalTheme: (await toThemes(admin, finalRows || []))[0] ?? null,
