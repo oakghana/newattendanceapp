@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react"
 import Image from "next/image"
-import { usePathname, useRouter } from "next/navigation"
+import { usePathname } from "next/navigation"
 import useSWR from "swr"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
@@ -60,7 +60,6 @@ export function AnniversaryReminder({
   const capabilities = getAnniversaryCapabilities(role, departmentName)
   const eligible = capabilities.kind !== null || capabilities.departmentHod
   const pathname = usePathname()
-  const router = useRouter()
   const [dismissKey, setDismissKey] = useState<string | null>(null)
   const [dismissed, setDismissed] = useState(true)
   const [checkInPrompt, setCheckInPrompt] = useState(false)
@@ -175,7 +174,7 @@ export function AnniversaryReminder({
             size="lg"
             onClick={() => {
               dismiss()
-              router.push(`${ANNIVERSARY_PATH}?compose=1&focus=${data?.focus || "personal"}`)
+              window.location.assign(`${ANNIVERSARY_PATH}?compose=1&focus=${data?.focus || "personal"}`)
             }}
             className="bg-leaf font-festive text-base font-bold text-cream hover:bg-leaf/90"
           >
