@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
 import {
+  canAccessDepartmentThemeContent,
   isPast,
   submissionDeadline,
   windowState,
@@ -68,7 +69,10 @@ export async function GET() {
       if (!capabilities.departmentContentRestricted) return themes
       return themes.map((theme, index) => {
         const row = rows[index]
-        if (row.category !== "department" || row.department_id === profile.departmentId) return theme
+        if (
+          row.category !== "department" ||
+          canAccessDepartmentThemeContent(capabilities.departmentContentRestricted, profile.departmentId, row.department_id)
+        ) return theme
         return {
           ...theme,
           authorId: undefined,

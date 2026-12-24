@@ -1,4 +1,4 @@
-import { isAdminRole, isHrExecutiveRole, normalizeAppRole } from "@/lib/role-capabilities"
+import { isAdminRole, isHrExecutiveRole, normalizeAppRole } from "./role-capabilities"
 
 export const ANNIVERSARY_PATH = "/dashboard/anniversary-theme"
 export const ANNIVERSARY_STATUS_KEY = "/api/anniversary/status"
@@ -103,12 +103,14 @@ export function getAnniversaryCapabilities(
     normalized === "managing_director" ||
     normalized === "secretary" ||
     normalized === "anniversary_secretariat"
+  const isHrDepartmentRole = isHrExecutiveRole(normalized) &&
+    (department === "hr" || department.includes("human resource"))
 
   return {
     authorised: kind !== null || departmentHod || isSecretariat || isCommittee,
     kind,
     departmentHod,
-    departmentContentRestricted: departmentHod && !seesAllDepartmentContent,
+    departmentContentRestricted: (departmentHod || isHrDepartmentRole) && !seesAllDepartmentContent,
     canShortlist: normalized === "regional_hr",
     canApproveRegion: normalized === "regional_manager",
     isSecretariat,
@@ -116,6 +118,15 @@ export function getAnniversaryCapabilities(
     isCommittee,
     canFinalApprove: isCommittee,
   }
+}
+
+export function canAccessDepartmentThemeContent(
+  isRestricted: boolean,
+  currentDepartmentId?: string | null,
+  themeDepartmentId?: string | null,
+): boolean {
+  if (!isRestricted) return true
+  return Boolean(currentDepartmentId && themeDepartmentId && currentDepartmentId === themeDepartmentId)
 }
 
 export interface PeriodSettings {

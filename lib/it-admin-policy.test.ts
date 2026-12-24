@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest"
 import { canItAdminCreateRole, isDistrictOfficerLocation } from "./it-admin-policy"
 import { normalizeAppRole } from "./role-capabilities"
+import { canAccessDepartmentThemeContent, getAnniversaryCapabilities } from "./anniversary"
 
 type QueryResult = { data: unknown; error: null }
 
@@ -22,6 +23,25 @@ function makeAdminDb(location: unknown, mappings: unknown[]) {
     ),
   }
 }
+
+describe("Anniversary department theme privacy", () => {
+  it("lets a department head see their own content but only submission status for others", () => {
+    const capabilities = getAnniversaryCapabilities("hr", "HR")
+    expect(capabilities.isSecretariat).toBe(true)
+    expect(capabilities.departmentHod).toBe(false)
+    expect(capabilities.departmentContentRestricted).toBe(true)
+    expect(canAccessDepartmentThemeContent(capabilities.departmentContentRestricted, "hr-id", "hr-id")).toBe(true)
+    expect(canAccessDepartmentThemeContent(capabilities.departmentContentRestricted, "hr-id", "it-id")).toBe(false)
+    expect(canAccessDepartmentThemeContent(capabilities.departmentContentRestricted, null, "it-id")).toBe(false)
+  })
+
+  it("preserves full theme access for Admin and explicitly assigned Secretariat roles", () => {
+    const admin = getAnniversaryCapabilities("admin", "HR")
+    const secretariat = getAnniversaryCapabilities("anniv_secretariat", "HR")
+    expect(canAccessDepartmentThemeContent(admin.departmentContentRestricted, "hr-id", "it-id")).toBe(true)
+    expect(canAccessDepartmentThemeContent(secretariat.departmentContentRestricted, "hr-id", "it-id")).toBe(true)
+  })
+})
 
 describe("IT Admin District Officer assignments", () => {
   it("normalizes the shorter Secretariat storage alias", () => {

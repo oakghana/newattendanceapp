@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
 import { z } from "zod"
-import { isPast } from "@/lib/anniversary"
+import { canAccessDepartmentThemeContent, isPast } from "@/lib/anniversary"
 import {
   auditAnniversary,
   getAnniversaryContext,
@@ -106,14 +106,17 @@ export async function POST(request: NextRequest) {
       if (isPast(period.review_deadline)) return jsonError("The Secretariat review deadline has passed.", 409)
     }
 
-    if (input.action !== "final" && capabilities.departmentContentRestricted) {
+    if (capabilities.departmentContentRestricted) {
       const { data: target, error: targetError } = await admin
         .from("anniversary_themes")
         .select("category, department_id")
         .eq("id", input.themeId)
         .maybeSingle()
       if (targetError) throw targetError
-      if (target?.category === "department" && target.department_id !== profile.departmentId) {
+      if (
+        target?.category === "department" &&
+        !canAccessDepartmentThemeContent(capabilities.departmentContentRestricted, profile.departmentId, target.department_id)
+      ) {
         return jsonError("You cannot act on another department's theme.", 403)
       }
     }

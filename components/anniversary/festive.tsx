@@ -1,6 +1,7 @@
 "use client"
 
 import type React from "react"
+import { LockKeyhole } from "lucide-react"
 import { Baloo_2 } from "next/font/google"
 import { STATUS_LABELS, type AnniversaryTheme, type ThemeStatus } from "@/lib/anniversary"
 import { cn } from "@/lib/utils"
@@ -80,8 +81,8 @@ export function ThemeCard({
       </div>
       {theme.contentHidden ? (
         <p className="text-sm leading-relaxed opacity-80">
-          <span aria-hidden="true">🔒 </span>
-          This department has submitted a theme. Its content is visible only to the department itself and the Secretariat.
+          <LockKeyhole aria-hidden="true" className="mr-1 inline size-4" />
+          This department has submitted a theme. Full details are visible only to this department and designated reviewers.
         </p>
       ) : (
         <>
