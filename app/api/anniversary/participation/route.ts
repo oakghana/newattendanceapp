@@ -35,7 +35,7 @@ export async function GET() {
     const [profiles, departments, themes, resolveRegion] = await Promise.all([
       admin
         .from("user_profiles")
-        .select("id, role, first_name, last_name, assigned_location_id, department_id, departments(name), geofence_locations!user_profiles_assigned_location_id_fkey(name)")
+        .select("id, employee_id, role, first_name, last_name, position, assigned_location_id, department_id, departments(name), geofence_locations!user_profiles_assigned_location_id_fkey(name)")
         .in("role", PARTICIPANT_ROLES)
         .eq("is_active", true),
       admin.from("departments").select("id, name").eq("is_active", true).order("name"),
@@ -58,6 +58,7 @@ export async function GET() {
     const trainingSchoolId = (departments.data || []).find((row) => String(row.name).toLowerCase() === "training school")?.id
     const headedDepartments = new Set<string>()
     const officers: AnniversaryParticipation["officers"] = []
+    const departmentHeads: AnniversaryParticipation["departmentHeads"] = []
 
     for (const person of profiles.data || []) {
       const joinedDepartment = Array.isArray(person.departments) ? person.departments[0] : person.departments
@@ -68,16 +69,34 @@ export async function GET() {
         && locationName.toLowerCase().includes("training school")
       const capabilities = getAnniversaryCapabilities(person.role, departmentName, locationName)
       const departmentId = isTrainingSchoolManager ? trainingSchoolId : person.department_id
-      if (capabilities.departmentHod && departmentId) headedDepartments.add(departmentId)
+      const resolvedRegion = resolveRegion(person.assigned_location_id)
+      const name = `${person.first_name || ""} ${person.last_name || ""}`.trim()
+      const employeeId = String(person.employee_id || "")
+      const resolvedDepartment = departmentNames.get(departmentId) || departmentName || "No department"
+
+      if (capabilities.departmentHod && departmentId) {
+        headedDepartments.add(departmentId)
+        departmentHeads.push({
+          id: person.id,
+          employeeId,
+          name,
+          role: String(person.role || ""),
+          position: String(person.position || ""),
+          region: resolvedRegion?.name || "No regional office",
+          department: resolvedDepartment,
+          departmentForwarded: forwardedDepartments.has(departmentId),
+        })
+      }
+
       const kind = capabilities.kind
       if (!kind) continue
-      const resolvedRegion = resolveRegion(person.assigned_location_id)
       officers.push({
         id: person.id,
-        name: `${person.first_name || ""} ${person.last_name || ""}`.trim(),
+        employeeId,
+        name,
         kind,
         region: resolvedRegion?.name || "No regional office",
-        department: departmentNames.get(departmentId) || departmentName || "No department",
+        department: resolvedDepartment,
         submitted: submittedAuthors.has(person.id),
       })
     }
@@ -92,6 +111,7 @@ export async function GET() {
 
     const participation: AnniversaryParticipation = {
       officers: officers.sort((a, b) => a.region.localeCompare(b.region) || a.name.localeCompare(b.name)),
+      departmentHeads: departmentHeads.sort((a, b) => a.region.localeCompare(b.region) || a.department.localeCompare(b.department) || a.name.localeCompare(b.name)),
       departments: (departments.data || []).map((row) => ({
         id: row.id,
         name: row.name,

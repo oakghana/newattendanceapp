@@ -223,11 +223,22 @@ export interface AnniversaryDashboard {
 export interface AnniversaryParticipation {
   officers: Array<{
     id: string
+    employeeId: string
     name: string
     kind: Exclude<AnniversaryKind, "department">
     region: string
     department: string
     submitted: boolean
+  }>
+  departmentHeads: Array<{
+    id: string
+    employeeId: string
+    name: string
+    role: string
+    position: string
+    region: string
+    department: string
+    departmentForwarded: boolean
   }>
   departments: Array<{ id: string; name: string; hasHead: boolean; forwarded: boolean }>
   awaitingApproval: string[]

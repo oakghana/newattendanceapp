@@ -2,6 +2,9 @@
 
 import { useState } from "react"
 import useSWR from "swr"
+import { Download } from "lucide-react"
+import { Button } from "@/components/ui/button"
+import { utils, writeFile } from "xlsx"
 import { anniversaryFetcher, type AnniversaryParticipation } from "@/lib/anniversary"
 import { EmptyNote } from "./festive"
 
@@ -74,7 +77,142 @@ export function ParticipationPanel() {
   const departments = data.departments.filter(
     (item) => (!department || item.name === department) && matchesStatus(item.forwarded),
   )
+  const allDepartmentHeads = data.departmentHeads || []
+  const departmentHeads = allDepartmentHeads.filter(
+    (head) =>
+      (!region || head.region === region) &&
+      (!department || head.department === department) &&
+      matchesStatus(head.departmentForwarded),
+  )
+  type ParticipantRow = {
+    id: string
+    employeeId: string
+    name: string
+    roles: string[]
+    region: string
+    department: string
+    officerSubmitted: boolean | null
+    departmentForwarded: boolean | null
+  }
+  const participantRowsById = new Map<string, ParticipantRow>()
+  for (const officer of officers) {
+    participantRowsById.set(officer.id, {
+      id: officer.id,
+      employeeId: officer.employeeId,
+      name: officer.name,
+      roles: [KIND_LABELS[officer.kind]],
+      region: officer.region,
+      department: officer.department,
+      officerSubmitted: officer.submitted,
+      departmentForwarded: null,
+    })
+  }
+  for (const head of departmentHeads) {
+    const existing = participantRowsById.get(head.id)
+    if (existing) {
+      if (!existing.roles.includes("Department Head")) existing.roles.push("Department Head")
+      if (!existing.employeeId) existing.employeeId = head.employeeId
+      existing.department = head.department
+      existing.departmentForwarded = head.departmentForwarded
+    } else {
+      participantRowsById.set(head.id, {
+        id: head.id,
+        employeeId: head.employeeId,
+        name: head.name,
+        roles: ["Department Head"],
+        region: head.region,
+        department: head.department,
+        officerSubmitted: null,
+        departmentForwarded: head.departmentForwarded,
+      })
+    }
+  }
+  const participants = Array.from(participantRowsById.values()).sort(
+    (a, b) => a.region.localeCompare(b.region) || a.name.localeCompare(b.name),
+  )
+  const participantStatus = (participant: ParticipantRow) => {
+    const statuses: string[] = []
+    if (participant.officerSubmitted !== null) {
+      statuses.push(`Theme: ${participant.officerSubmitted ? "Submitted" : "Outstanding"}`)
+    }
+    if (participant.departmentForwarded !== null) {
+      statuses.push(`Department theme: ${participant.departmentForwarded ? "Forwarded" : "Outstanding"}`)
+    }
+    return statuses.join(" · ")
+  }
   const unique = (values: string[]) => Array.from(new Set(values)).sort()
+
+  const exportParticipantsToExcel = () => {
+    type ParticipantExportRow = {
+      "Staff Number": string
+      Name: string
+      "Participant Type": string
+      "Portal Role": string
+      Position: string
+      Region: string
+      Department: string
+      "Theme Submission": string
+      "Department Theme": string
+    }
+    const rowsByProfile = new Map<string, ParticipantExportRow>()
+
+    for (const officer of officers) {
+      rowsByProfile.set(officer.id, {
+        "Staff Number": officer.employeeId,
+        Name: officer.name,
+        "Participant Type": "Anniversary Officer",
+        "Portal Role": KIND_LABELS[officer.kind],
+        Position: "",
+        Region: officer.region,
+        Department: officer.department,
+        "Theme Submission": officer.submitted ? "Submitted" : "Outstanding",
+        "Department Theme": "Not applicable",
+      })
+    }
+
+    for (const head of departmentHeads) {
+      const existing = rowsByProfile.get(head.id)
+      if (existing) {
+        existing["Participant Type"] = "Anniversary Officer and Department HOD"
+        existing["Portal Role"] = `${existing["Portal Role"]} / Department HOD`
+        existing.Position = head.position
+        existing["Department Theme"] = head.departmentForwarded ? "Forwarded" : "Outstanding"
+      } else {
+        rowsByProfile.set(head.id, {
+          "Staff Number": head.employeeId,
+          Name: head.name,
+          "Participant Type": "Department HOD",
+          "Portal Role": head.role,
+          Position: head.position,
+          Region: head.region,
+          Department: head.department,
+          "Theme Submission": "Not applicable",
+          "Department Theme": head.departmentForwarded ? "Forwarded" : "Outstanding",
+        })
+      }
+    }
+
+    const rows = Array.from(rowsByProfile.values()).sort(
+      (a, b) => a.Region.localeCompare(b.Region) || a.Department.localeCompare(b.Department) || a.Name.localeCompare(b.Name),
+    )
+    const worksheet = utils.json_to_sheet(rows, {
+      header: ["Staff Number", "Name", "Participant Type", "Portal Role", "Position", "Region", "Department", "Theme Submission", "Department Theme"],
+    })
+    worksheet["!cols"] = [
+      { wch: 16 },
+      { wch: 32 },
+      { wch: 34 },
+      { wch: 26 },
+      { wch: 30 },
+      { wch: 28 },
+      { wch: 28 },
+      { wch: 20 },
+      { wch: 20 },
+    ]
+    const workbook = utils.book_new()
+    utils.book_append_sheet(workbook, worksheet, "Participants")
+    writeFile(workbook, `80th-anniversary-participants-${new Date().toISOString().slice(0, 10)}.xlsx`)
+  }
 
   return (
     <div className="flex flex-col gap-5">
@@ -97,18 +235,30 @@ export function ParticipationPanel() {
         </p>
       )}
 
-      <div className="grid gap-3 sm:grid-cols-3">
-        <Filter id="filter-region" label="📍 Region" value={region} onChange={setRegion} options={unique(data.officers.map((o) => o.region))} />
-        <Filter id="filter-department" label="🏢 Department" value={department} onChange={setDepartment} options={unique(data.departments.map((d) => d.name))} />
-        <Filter id="filter-status" label="📋 Submission status" value={status} onChange={setStatus} options={["Submitted", "Outstanding"]} />
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+        <div className="grid flex-1 gap-3 sm:grid-cols-3">
+          <Filter id="filter-region" label="📍 Region" value={region} onChange={setRegion} options={unique([...data.officers.map((o) => o.region), ...allDepartmentHeads.map((head) => head.region)])} />
+          <Filter id="filter-department" label="🏢 Department" value={department} onChange={setDepartment} options={unique(data.departments.map((d) => d.name))} />
+          <Filter id="filter-status" label="📋 Submission status" value={status} onChange={setStatus} options={["Submitted", "Outstanding"]} />
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          onClick={exportParticipantsToExcel}
+          disabled={officers.length === 0 && departmentHeads.length === 0}
+          className="shrink-0"
+        >
+          <Download data-icon="inline-start" />
+          Export participants (.xlsx)
+        </Button>
       </div>
 
       <div className="max-h-96 overflow-auto rounded-2xl border border-border bg-card">
         <table className="w-full min-w-[36rem] text-left text-sm">
-          <caption className="sr-only">Officer participation</caption>
+          <caption className="sr-only">Anniversary participant submission status</caption>
           <thead className="sticky top-0 bg-cocoa text-cream">
             <tr>
-              {["Officer", "Role", "Region", "Department", "Status"].map((heading) => (
+              {["Participant", "Role", "Region", "Department", "Status"].map((heading) => (
                 <th key={heading} scope="col" className="px-4 py-3 font-semibold">
                   {heading}
                 </th>
@@ -116,18 +266,18 @@ export function ParticipationPanel() {
             </tr>
           </thead>
           <tbody>
-            {officers.map((officer) => (
-              <tr key={officer.id} className="border-t border-border">
-                <td className="px-4 py-2 font-medium">{officer.name}</td>
-                <td className="px-4 py-2">{KIND_LABELS[officer.kind]}</td>
-                <td className="px-4 py-2">{officer.region}</td>
-                <td className="px-4 py-2">{officer.department}</td>
-                <td className="whitespace-nowrap px-4 py-2">{officer.submitted ? "✅ Submitted" : "⏳ Outstanding"}</td>
+            {participants.map((participant) => (
+              <tr key={participant.id} className="border-t border-border">
+                <td className="px-4 py-2 font-medium">{participant.name}</td>
+                <td className="px-4 py-2">{participant.roles.join(" / ")}</td>
+                <td className="px-4 py-2">{participant.region}</td>
+                <td className="px-4 py-2">{participant.department}</td>
+                <td className="whitespace-nowrap px-4 py-2">{participantStatus(participant)}</td>
               </tr>
             ))}
           </tbody>
         </table>
-        {officers.length === 0 && <p className="p-4 text-sm text-muted-foreground">No officers match these filters.</p>}
+        {participants.length === 0 && <p className="p-4 text-sm text-muted-foreground">No participants match these filters.</p>}
       </div>
 
       <section aria-labelledby="department-status-heading" className="flex flex-col gap-3">
