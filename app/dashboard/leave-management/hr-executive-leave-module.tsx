@@ -1,11 +1,15 @@
 "use client"
 
 import { useState } from "react"
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
 import {
-  CheckCircle2, TrendingUp, Users,
-  BookOpen, Calendar, BarChart, Plus, CheckSquare,
+  TrendingUp,
+  BookOpen,
+  Calendar,
+  BarChart,
+  Plus,
+  CheckSquare,
 } from "lucide-react"
+import type { LucideIcon } from "lucide-react"
 import { HrLeaveAnalyticsPanel } from "./hr-leave-analytics-panel"
 import { LeaveBalanceWidget } from "@/components/leave/leave-balance-widget"
 import { TeamCalendarView } from "@/components/leave/team-calendar-view"
@@ -19,7 +23,7 @@ type Tab = "overview" | "leave-approvals" | "analytics" | "balance-calendar" | "
 
 // ── Overview panel ────────────────────────────────────────────────────────────
 function OverviewPanel({ onNavigate, userId }: { onNavigate: (tab: Tab) => void; userId: string }) {
-  return <HrExecutiveOverviewPanel onNavigateToTab={onNavigate} />
+  return <HrExecutiveOverviewPanel userId={userId} onNavigateToTab={onNavigate} />
 }
 
 // ── Main module ───────────────────────────────────────────────────────────────
@@ -40,13 +44,13 @@ interface HrExecutiveLeaveModuleProps {
   initialApprovedStaffRequests: any[]
 }
 
-const TABS: { id: Tab; label: string; icon: any; activeClass: string }[] = [
-  { id: "overview",        label: "Overview",           icon: BookOpen,  activeClass: "bg-orange-500 text-white shadow-md border-orange-600" },
-  { id: "apply-leave",     label: "Apply for Leave",    icon: Plus,      activeClass: "bg-orange-500 text-white shadow-md border-orange-600" },
-  { id: "my-requests",     label: "My Requests",        icon: CheckSquare, activeClass: "bg-orange-500 text-white shadow-md border-orange-600" },
-  { id: "leave-approvals", label: "Leave Center",       icon: Calendar,  activeClass: "bg-orange-500 text-white shadow-md border-orange-600" },
-  { id: "balance-calendar",label: "Balance & Calendar", icon: BarChart,  activeClass: "bg-orange-500 text-white shadow-md border-orange-600" },
-  { id: "analytics",       label: "Analytics",          icon: TrendingUp,activeClass: "bg-orange-500 text-white shadow-md border-orange-600" },
+const TABS: { id: Tab; label: string; icon: LucideIcon }[] = [
+  { id: "overview", label: "Overview", icon: BookOpen },
+  { id: "apply-leave", label: "Apply for Leave", icon: Plus },
+  { id: "my-requests", label: "My Requests", icon: CheckSquare },
+  { id: "leave-approvals", label: "Leave Center", icon: Calendar },
+  { id: "balance-calendar", label: "Balance & Calendar", icon: BarChart },
+  { id: "analytics", label: "Analytics", icon: TrendingUp },
 ]
 
 export function HrExecutiveLeaveModule({
@@ -60,24 +64,26 @@ export function HrExecutiveLeaveModule({
 
   return (
     <div className="space-y-4">
-      {/* Top nav tab bar — white container so inactive tabs are clearly distinct */}
-      <div className="flex gap-1 p-1 rounded-xl w-full overflow-x-auto shadow-sm border border-slate-200" style={{ background: "white" }}>
-        {TABS.map(({ id, label, icon: Icon }) => (
-          <button
-            key={id}
-            onClick={() => setActiveTab(id)}
-            style={
-              activeTab === id
-                ? { background: "#f97316", color: "white", boxShadow: "0 2px 8px rgba(249,115,22,0.35)" }
-                : { background: "transparent", color: "#64748b" }
-            }
-            className="flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium transition-all duration-200 whitespace-nowrap flex-1 justify-center hover:bg-slate-100"
-          >
-            <Icon className="h-4 w-4 shrink-0" />
-            {label}
-          </button>
-        ))}
-      </div>
+      <nav aria-label="Leave dashboard sections">
+        <div className="flex w-full flex-nowrap gap-1.5 overflow-x-auto rounded-xl border border-border bg-muted/40 p-1.5 sm:grid sm:grid-cols-3 sm:overflow-visible lg:grid-cols-6">
+          {TABS.map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={activeTab === id}
+              onClick={() => setActiveTab(id)}
+              className={`flex min-w-max items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-w-0 ${
+                activeTab === id
+                  ? "bg-primary text-primary-foreground shadow-sm"
+                  : "text-muted-foreground hover:bg-background hover:text-foreground"
+              }`}
+            >
+              <Icon className="size-4 shrink-0" aria-hidden="true" />
+              <span className="whitespace-nowrap">{label}</span>
+            </button>
+          ))}
+        </div>
+      </nav>
 
       {/* Tab content */}
       <div className="w-full">
