@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server"
 import { getAnniversaryCapabilities, type AnniversaryParticipation } from "@/lib/anniversary"
 import { getAnniversaryContext, jsonError, loadRegionResolver } from "@/lib/anniversary-server"
+import { isNonRegionalLocation } from "@/lib/location-mappings"
 
 export const dynamic = "force-dynamic"
 
@@ -69,7 +70,9 @@ export async function GET() {
         && locationName.toLowerCase().includes("training school")
       const capabilities = getAnniversaryCapabilities(person.role, departmentName, locationName)
       const departmentId = isTrainingSchoolManager ? trainingSchoolId : person.department_id
-      const resolvedRegion = resolveRegion(person.assigned_location_id)
+      const regionName = isNonRegionalLocation(locationName)
+        ? "Greater Accra"
+        : resolveRegion(person.assigned_location_id)?.name || "No regional office"
       const name = `${person.first_name || ""} ${person.last_name || ""}`.trim()
       const employeeId = String(person.employee_id || "")
       const resolvedDepartment = departmentNames.get(departmentId) || departmentName || "No department"
@@ -82,7 +85,7 @@ export async function GET() {
           name,
           role: String(person.role || ""),
           position: String(person.position || ""),
-          region: resolvedRegion?.name || "No regional office",
+          region: regionName,
           department: resolvedDepartment,
           departmentForwarded: forwardedDepartments.has(departmentId),
         })
@@ -95,7 +98,7 @@ export async function GET() {
         employeeId,
         name,
         kind,
-        region: resolvedRegion?.name || "No regional office",
+        region: regionName,
         district: kind === "district" ? locationName || "No district assigned" : "",
         department: resolvedDepartment,
         submitted: submittedAuthors.has(person.id),
