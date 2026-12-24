@@ -47,7 +47,7 @@ alter table public.user_profiles add constraint user_profiles_role_check check (
     'regional_hr_officer','regional_hr_leave_office','regional_leave_office','regional_leave_hr','director_hr',
     'manager_hr','research_manager','deputy_research_manager','research_deputy_manager','deputy_manager_research',
     'loan_committee','committee','chief_driver','district_officer','driver','managing_director',
-    'transport_manager','leave_loan_officer','secretary','anniversary_secretariat','anniversary_committee'
+    'transport_manager','leave_loan_officer','secretary','anniversary_secretariat','anniv_secretariat','anniversary_committee'
   )
 );
 

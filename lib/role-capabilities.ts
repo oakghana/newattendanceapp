@@ -2,6 +2,7 @@ export type AppRole = string
 
 export function normalizeAppRole(role?: string | null): string {
   const normalized = String(role || "staff").toLowerCase().trim().replace(/[\s-]+/g, "_")
+  if (normalized === "anniv_secretariat") return "anniversary_secretariat"
   if (normalized === "administrator") return "admin"
   if (["regional_hr_leave_office", "regional_leave_office", "regional_hr_office", "regional_hr_officer", "regional_leave_hr"].includes(normalized)) return "regional_hr"
   if (normalized === "head_of_department") return "department_head"

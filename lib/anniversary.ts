@@ -25,6 +25,7 @@ export const ANNIVERSARY_ROUTE_ROLES = [
   "managing_director",
   "secretary",
   "anniversary_secretariat",
+  "anniv_secretariat",
   "anniversary_committee",
   "admin",
   "super_admin",

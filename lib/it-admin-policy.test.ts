@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest"
 import { canItAdminCreateRole, isDistrictOfficerLocation } from "./it-admin-policy"
+import { getAnniversaryCapabilities } from "./anniversary"
+import { normalizeAppRole } from "./role-capabilities"
 
 type QueryResult = { data: unknown; error: null }
 
@@ -23,6 +25,11 @@ function makeAdminDb(location: unknown, mappings: unknown[]) {
 }
 
 describe("IT Admin District Officer assignments", () => {
+  it("normalizes the shorter Secretariat storage alias to the Secretariat capability", () => {
+    expect(normalizeAppRole("anniv_secretariat")).toBe("anniversary_secretariat")
+    expect(getAnniversaryCapabilities("anniv_secretariat").isSecretariat).toBe(true)
+  })
+
   it("allows District Officer as an IT Admin role", () => {
     expect(canItAdminCreateRole("district_officer")).toBe(true)
     expect(canItAdminCreateRole("admin")).toBe(false)

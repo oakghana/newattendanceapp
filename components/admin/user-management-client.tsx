@@ -358,7 +358,7 @@ export default function UserManagementClient({
                     {currentUserRole === "admin" && (
                       <>
                         <SelectItem value="anniversary_committee">COCOBOD Anniversary Committee</SelectItem>
-                        <SelectItem value="anniversary_secretariat">80th Anniversary Secretariat</SelectItem>
+                        <SelectItem value="anniv_secretariat">80th Anniversary Secretariat</SelectItem>
                         <SelectItem value="managing_director">Managing Director</SelectItem>
                         <SelectItem value="secretary">Secretary</SelectItem>
                       </>
