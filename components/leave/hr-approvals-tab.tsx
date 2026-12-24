@@ -118,11 +118,19 @@ interface LeaveRequest {
   hr_approved_days?: number | null
   hr_approval_note?: string | null
   hr_office_reviewer_id?: string | null
+  hr_approver_id?: string | null
   hr_approver_name?: string | null
+  workflow_route?: string | null
+  assigned_hr_executive?: {
+    id: string
+    first_name: string | null
+    last_name: string | null
+    position: string | null
+    role: string | null
+  } | null
   hr_signature_data_url?: string | null
   hr_signature_text?: string | null
   regional_manager_name?: string | null
-  workflow_route?: string | null
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -1065,6 +1073,9 @@ function HrApprovalCard({
     : 'Unknown Staff'
   const dept = req.user?.departments?.name || ''
   const position = req.user?.position || ''
+  const assignedHrApprover = req.assigned_hr_executive
+    ? `${req.assigned_hr_executive.first_name || ""} ${req.assigned_hr_executive.last_name || ""}`.trim() || req.hr_approver_name || "Assigned HR approver"
+    : req.hr_approver_name || (req.hr_approver_id ? "Assigned HR approver" : "Unassigned")
   const leaveType = leaveTypeLabel(req.leave_type_key)
   const yearsOfService = calcYearsOfService(req.user)
 
@@ -1099,6 +1110,7 @@ function HrApprovalCard({
               <p className="font-bold text-base text-slate-800 uppercase tracking-wide">{staffName}</p>
               <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
                 <span className="text-xs text-slate-500">{dept}{position ? ` · ${position}` : ''} · {leaveType}</span>
+                <span className="text-xs font-medium text-indigo-700">Assigned HR approver: {assignedHrApprover}</span>
                 {yearsOfService !== '—' && (
                   <span className="flex items-center gap-1 text-xs text-indigo-600 font-medium">
                     <Clock className="h-3 w-3" />{yearsOfService} service

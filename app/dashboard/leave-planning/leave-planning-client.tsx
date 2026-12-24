@@ -1538,6 +1538,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
 
   // ── HR Approve sub-tab ���───────────────────────────────────────────��──
   const [hrApproveSubTab, setHrApproveSubTab] = useState<"pending" | "approved" | "deferments" | "recalls">("pending")
+  const [hrApprovalQueueView, setHrApprovalQueueView] = useState<"all" | "annual">("all")
 
   // ── HR Executive Deferment / Recall ──────────────────────────────────
   const [hrExecDeferRecallData, setHrExecDeferRecallData] = useState<{ deferments: any[]; recalls: any[] }>({ deferments: [], recalls: [] })
@@ -2641,6 +2642,18 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
     }
     return rows
   }, [hrApproverQueue, hrApproverLocationFilter, hrApproverDeptFilter])
+
+  const nonRegionalApprovalRows: any[] = useMemo(() => {
+    const rows = Array.isArray(hrApproverData?.requests) ? hrApproverData.requests : []
+    return rows.filter((request: any) => String(request?.workflow_route || "legacy").toLowerCase() !== "regional")
+  }, [hrApproverData])
+  const annualNonregionalApprovalRows: any[] = useMemo(
+    () => nonRegionalApprovalRows.filter((request: any) => ["annual", "annual_leave"].includes(String(request?.leave_type_key || "").toLowerCase().replace(/[\s-]+/g, "_"))),
+    [nonRegionalApprovalRows],
+  )
+  const hrApprovalQueueRows: any[] = hrApprovalQueueView === "all"
+    ? nonRegionalApprovalRows
+    : annualNonregionalApprovalRows
 
   // Unique location and department options derived from all loaded request data
   const allLeaveLocations: string[] = useMemo(() => {
@@ -4133,7 +4146,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
             adjustment_breakdown: {
               ...(request?.adjustment_breakdown && typeof request.adjustment_breakdown === "object" ? request.adjustment_breakdown : {}),
               outstanding_days: Number(officeOutstandingDays[requestId] || 0),
-              public_holiday_days: isAnnualLeave ? 0 : legacyHolidayAdjustment,
+              public_holiday_days: isAnnualLeave ? 0 : annualHolidayDeducted,
               public_holiday_days_added: annualHolidayDaysAdded,
               prior_leave_days: Number(officePriorDays[requestId] || 0),
               travelling_days: Number(officeTravelDays[requestId] || 0),
@@ -4249,7 +4262,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
           adjusted_end_date: adjEnd,
           adjustment_reason: rsn,
           outstanding_leave_days_added: Number(officeOutstandingDays[requestId] || 0),
-          holiday_days_deducted: isAnnualLeave ? 0 : legacyHolidayAdjustment,
+          holiday_days_deducted: isAnnualLeave ? 0 : annualHolidayDeducted,
           public_holiday_days_added: annualHolidayDaysAdded,
           travelling_days_added: Number(officeTravelDays[requestId] || 0),
           prior_leave_days_deducted: Number(officePriorDays[requestId] || 0),
@@ -6834,7 +6847,7 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                                 <p className="text-[10px] font-semibold text-amber-900 uppercase tracking-wide mb-1">Entitlement Reference <span className="font-normal normal-case text-amber-700">(for guidance only — use HR-saved values below)</span></p>
                                 <p className="text-xs text-amber-900">
                                   <span className="font-medium">Senior:</span> 36 + 2 travel = 38 &nbsp;|&nbsp;
-                                  <span className="font-medium">Junior:</span> 1–3 yr: 26 · 4–5 yr: 30 · 6–10 yr: 34 · 11+ yr: 38
+                                  <span className="font-medium">Junior:</span> 1–3 yr: 26 · 4��5 yr: 30 · 6–10 yr: 34 · 11+ yr: 38
                                 </p>
                               </div>
                             )}
@@ -7550,7 +7563,13 @@ export function LeavePlanningClient({ profile, annualEntitlement = { annualLeave
                             const effectiveDays = req.adjusted_days || req.requested_days
                             const assignedTo = req.assigned_hr_executive
                               ? fmtName(req.assigned_hr_executive)
-                              : req.hr_executive_name || null
+                              : req.hr_approver_name || (req.status === "hod_approved" || req.status === "manager_confirmed"
+                                  ? "Awaiting HR Office forwarding"
+                                  : req.hr_approver_id
+                                    ? "Assigned — profile unavailable"
+                                    : req.status === "hr_office_forwarded"
+                                      ? "Forwarded — no assignee recorded"
+                                      : null)
                             return (
                               <div key={req.id} className="rounded-xl border border-slate-200 bg-white overflow-hidden">
                                 {/* Card header */}
@@ -7977,19 +7996,36 @@ bodyLabel="Memo body"
 
           {/* HR Approval Queue Table */}
           {(isHrApprover || isAdmin) && activeTab === "hr-approval-queue" && <div>
-            <div className="mb-4 p-4 bg-amber-50 border border-amber-200 rounded-lg">
-              <p className="text-sm font-semibold text-amber-900 flex items-center gap-2">
-                <span className="text-lg">📋</span> HR Approval Queue
-              </p>
-              <p className="text-xs text-amber-800 mt-2">All leave requests forwarded by HR Leave Office awaiting your approval. Use the Action column to approve or reject each request.</p>
+            <div className="mb-4 flex flex-col gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <p className="text-sm font-semibold text-amber-900">HR Approval Queue</p>
+                  <p className="mt-1 text-xs text-amber-800">
+                    Review forwarded requests and see which HR approver each request is assigned to.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2" role="group" aria-label="HR request view">
+                  <Button size="sm" variant={hrApprovalQueueView === "all" ? "default" : "outline"} onClick={() => setHrApprovalQueueView("all")}>
+                    All nonregional ({nonRegionalApprovalRows.length})
+                  </Button>
+                  <Button size="sm" variant={hrApprovalQueueView === "annual" ? "default" : "outline"} onClick={() => setHrApprovalQueueView("annual")}>
+                    Annual nonregional ({annualNonregionalApprovalRows.length})
+                  </Button>
+                </div>
+              </div>
+              {hrApprovalQueueView === "annual" && (
+                <p className="text-xs leading-relaxed text-amber-900">
+                  Includes HOD-approved annual requests awaiting HR Leave Office forwarding, plus forwarded and decided requests. Requests not yet forwarded will show as awaiting assignment.
+                </p>
+              )}
             </div>
             {hrApproverLoading ? (
               <div className="text-center py-8 text-slate-500"><span className="animate-spin inline-block">⏳</span> Loading requests...</div>
-            ) : !hrApproverData || !Array.isArray(hrApproverData.requests) || hrApproverData.requests.length === 0 ? (
+            ) : hrApprovalQueueRows.length === 0 ? (
               <div className="text-center py-16 text-slate-500 bg-white rounded-xl border border-slate-200">
                 <ShieldCheck className="w-10 h-10 mx-auto mb-3 text-slate-300" />
-                <p className="font-medium">No requests awaiting HR approval</p>
-                <p className="text-xs mt-1">All leave requests have been processed or are pending other approvals.</p>
+                <p className="font-medium">{hrApprovalQueueView === "annual" ? "No nonregional annual requests are in this view" : "No nonregional requests are in this view"}</p>
+                <p className="text-xs mt-1">Requests appear here once they enter an HR Leave Office or HR approver stage.</p>
               </div>
             ) : (
               <div className="rounded-lg border border-slate-200 bg-white overflow-hidden">
@@ -7999,6 +8035,7 @@ bodyLabel="Memo body"
                       <tr>
                         <th className="px-4 py-3 text-left font-semibold text-slate-700">Staff Name</th>
                         <th className="px-4 py-3 text-left font-semibold text-slate-700">Department</th>
+                        <th className="px-4 py-3 text-left font-semibold text-slate-700">Assigned HR Approver</th>
                         <th className="px-4 py-3 text-left font-semibold text-slate-700">Leave Type</th>
                         <th className="px-4 py-3 text-left font-semibold text-slate-700">Dates</th>
                         <th className="px-4 py-3 text-center font-semibold text-slate-700">Days</th>
@@ -8007,9 +8044,15 @@ bodyLabel="Memo body"
                       </tr>
                     </thead>
                     <tbody>
-                      {hrApproverData.requests.map((req: any) => {
+                      {hrApprovalQueueRows.map((req: any) => {
                         const staffName = `${req.user?.first_name || ""} ${req.user?.last_name || ""}`.trim()
                         const deptName = req.user?.departments?.name || "—"
+                        const assignedProfile = req.assigned_hr_executive
+                        const assignedName = assignedProfile
+                          ? fmtName(assignedProfile)
+                          : req.hr_approver_name || (req.status === "hod_approved" || req.status === "manager_confirmed"
+                              ? "Awaiting HR Leave Office forwarding"
+                              : req.hr_approver_id ? "Assigned — profile unavailable" : "Unassigned")
                         const leaveType = req.leave_type_key || "—"
                         const startDate = req.adjusted_start_date || req.preferred_start_date
                         const endDate = req.adjusted_end_date || req.preferred_end_date
@@ -8020,6 +8063,10 @@ bodyLabel="Memo body"
                           <tr key={req.id} className="border-b border-slate-100 hover:bg-slate-50 transition-colors">
                             <td className="px-4 py-3 font-medium text-slate-900">{staffName}</td>
                             <td className="px-4 py-3 text-slate-700">{deptName}</td>
+                            <td className="px-4 py-3 text-slate-700">
+                              <span>{assignedName}</span>
+                              {assignedProfile?.position && <span className="block text-xs text-slate-500">{assignedProfile.position}</span>}
+                            </td>
                             <td className="px-4 py-3 text-slate-700">{leaveTypeLabelShort(leaveType)}</td>
                             <td className="px-4 py-3 text-slate-700 text-xs">{fmtDate(startDate)} to {fmtDate(endDate)}</td>
                             <td className="px-4 py-3 text-center font-semibold text-slate-900">{days}</td>

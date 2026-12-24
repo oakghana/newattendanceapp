@@ -52,14 +52,15 @@ export async function GET(request: NextRequest) {
       )
     }
 
-    // HR approver roles see ALL requests in eligible statuses (no per-user assignment filter).
-    // This ensures the HR executive can see every request forwarded by the HR Leave Office.
+    // HR approver roles see all eligible nonregional requests, without a per-user assignment filter.
+    // The queue still returns the selected HR approver so managers can identify each assignment.
     const allEligible = [...HR_APPROVE_ELIGIBLE, ...HR_APPROVED_STATUSES]
 
     const leaveApproveSelect = `
         id,
         user_id,
         status,
+        workflow_route,
         leave_type_key,
         preferred_start_date,
         preferred_end_date,
@@ -121,8 +122,10 @@ export async function GET(request: NextRequest) {
       throw requestError
     }
 
+    const hrApproverRequests = (requests || []).filter((row: any) => canNonRegionalPipelineAct(row.workflow_route))
+
     // Fetch user details separately to avoid join issues
-    const userIds = (requests || []).map((r: any) => r.user_id).filter(Boolean)
+    const userIds = hrApproverRequests.map((r: any) => r.user_id).filter(Boolean)
     let usersMap: Record<string, any> = {}
     
     if (userIds.length > 0) {
@@ -136,10 +139,22 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    // Merge user data into requests
-    const enrichedRequests = (requests || []).map((req: any) => ({
+    const assignedApproverIds = [...new Set(hrApproverRequests.map((req: any) => String(req.hr_approver_id || "")).filter(Boolean))]
+    const assignedApproverMap: Record<string, any> = {}
+    if (assignedApproverIds.length > 0) {
+      const { data: assignedApprovers, error: assignedApproversError } = await admin
+        .from("user_profiles")
+        .select("id, first_name, last_name, position, role")
+        .in("id", assignedApproverIds)
+      if (assignedApproversError) throw assignedApproversError
+      for (const approver of assignedApprovers || []) assignedApproverMap[String(approver.id)] = approver
+    }
+
+    // Merge applicant and assigned approver profiles into the queue rows.
+    const enrichedRequests = hrApproverRequests.map((req: any) => ({
       ...req,
       user: usersMap[req.user_id] || null,
+      assigned_hr_executive: req.hr_approver_id ? assignedApproverMap[String(req.hr_approver_id)] || null : null,
     }))
 
     // Include HR executive profile for signature check and signer block
