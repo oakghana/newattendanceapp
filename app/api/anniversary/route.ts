@@ -2,6 +2,7 @@ import { NextResponse } from "next/server"
 import {
   canAccessDepartmentThemeContent,
   isPast,
+  PARTICIPATION_DISABLED_MESSAGE,
   submissionDeadline,
   windowState,
   type AnniversaryDashboard,
@@ -22,7 +23,7 @@ export async function GET() {
   try {
     const context = await getAnniversaryContext()
     if ("error" in context) return context.error
-    const { admin, userId, capabilities, profile } = context
+    const { admin, userId, capabilities, profile, participationDisabled } = context
     const { kind } = capabilities
 
     const [period, resolveRegion] = await Promise.all([loadPeriod(admin), loadRegionResolver(admin)])
@@ -138,9 +139,13 @@ export async function GET() {
     if (kind && !region) {
       personalBlockedReason = "Your work location is not linked to a regional office yet. Please ask an administrator to update it."
     }
-    const departmentBlockedReason = capabilities.departmentHod && !profile.departmentId
+    let departmentBlockedReason = capabilities.departmentHod && !profile.departmentId
       ? "Your profile is not linked to a department yet. Please ask an administrator to update it."
       : null
+    if (participationDisabled) {
+      personalBlockedReason = PARTICIPATION_DISABLED_MESSAGE
+      departmentBlockedReason = PARTICIPATION_DISABLED_MESSAGE
+    }
     const state = kind ? personalState : capabilities.departmentHod ? departmentState : windowState(period, null)
 
     const dashboard: AnniversaryDashboard = {

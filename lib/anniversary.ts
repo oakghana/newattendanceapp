@@ -34,6 +34,8 @@ export const ANNIVERSARY_ROUTE_ROLES = [
 
 export const SUCCESS_MESSAGE = "✅ YOUR ANNIVERSARY THEME HAS BEEN SUBMITTED SUCCESSFULLY!"
 export const SUCCESS_DETAIL = "Thank you for contributing to COCOBOD's 80th Anniversary celebration. 🎉"
+export const PARTICIPATION_DISABLED_MESSAGE =
+  "The 80th Anniversary Secretariat has turned off theme submissions for your account. Please contact the Secretariat if you believe this is a mistake."
 export const CLOSED_TITLE = "THE ANNIVERSARY THEME SUBMISSION PERIOD HAS CLOSED."
 export const CLOSED_DETAIL =
   "Thank you for participating in the COCOBOD 80th Anniversary Theme Submission exercise."
@@ -253,11 +255,12 @@ export interface AnniversaryParticipation {
     id: string
     employeeId: string
     name: string
-    kind: Exclude<AnniversaryKind, "department">
-    region: string
-    district: string
-    department: string
-    submitted: boolean
+  kind: Exclude<AnniversaryKind, "department">
+  region: string
+  district: string
+  department: string
+  submitted: boolean
+  participationDisabled: boolean
   }>
   departmentHeads: Array<{
     id: string
@@ -265,9 +268,10 @@ export interface AnniversaryParticipation {
     name: string
     role: string
     position: string
-    region: string
-    department: string
-    departmentForwarded: boolean
+  region: string
+  department: string
+  departmentForwarded: boolean
+  participationDisabled: boolean
   }>
   departments: Array<{ id: string; name: string; hasHead: boolean; forwarded: boolean }>
   awaitingApproval: string[]

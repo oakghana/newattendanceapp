@@ -65,9 +65,17 @@ export async function getAnniversaryContext() {
     return { error: jsonError("You do not have access to the anniversary theme section.", 403) }
   }
 
+  const { data: exclusion, error: exclusionError } = await admin
+    .from("anniversary_participant_exclusions")
+    .select("user_id")
+    .eq("user_id", user.id)
+    .maybeSingle()
+  if (exclusionError) return { error: jsonError("Your participation status could not be checked.", 500) }
+
   return {
     admin,
     userId: user.id,
+    participationDisabled: Boolean(exclusion),
     capabilities,
     profile: {
       name: `${profile.first_name || ""} ${profile.last_name || ""}`.trim(),

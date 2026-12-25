@@ -13,7 +13,7 @@ export async function GET() {
   try {
     const context = await getAnniversaryContext()
     if ("error" in context) return context.error
-    const { admin, userId, capabilities, profile } = context
+    const { admin, userId, capabilities, profile, participationDisabled } = context
     const { kind } = capabilities
 
     const [period, resolveRegion] = await Promise.all([loadPeriod(admin), loadRegionResolver(admin)])
@@ -26,7 +26,7 @@ export async function GET() {
     let shouldRemind = false
     let departmentOutstanding = false
 
-    if (kind && region && personalState === "open") {
+    if (kind && region && personalState === "open" && !participationDisabled) {
       const { count, error } = await admin
         .from("anniversary_themes")
         .select("id", { count: "exact", head: true })
@@ -37,7 +37,7 @@ export async function GET() {
       shouldRemind = !count
     }
 
-    if (capabilities.departmentHod && profile.departmentId && departmentState === "open") {
+    if (capabilities.departmentHod && profile.departmentId && departmentState === "open" && !participationDisabled) {
       const { count, error } = await admin
         .from("anniversary_themes")
         .select("id", { count: "exact", head: true })

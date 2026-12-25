@@ -1,6 +1,13 @@
 import { NextRequest, NextResponse } from "next/server"
 import { z } from "zod"
-import { canAdminDeleteRegionalTheme, CLOSED_TITLE, windowState, type AnniversaryKind, type ThemeStatus } from "@/lib/anniversary"
+import {
+  canAdminDeleteRegionalTheme,
+  CLOSED_TITLE,
+  PARTICIPATION_DISABLED_MESSAGE,
+  windowState,
+  type AnniversaryKind,
+  type ThemeStatus,
+} from "@/lib/anniversary"
 import {
   auditAnniversary,
   getAnniversaryContext,
@@ -21,6 +28,7 @@ const themeSchema = z.object({
 })
 
 async function requireOpenWindow(context: AnniversaryContext, category: AnniversaryKind) {
+  if (context.participationDisabled) return jsonError(PARTICIPATION_DISABLED_MESSAGE, 403)
   if (category === "department" && !context.capabilities.departmentHod) {
     return jsonError("Your assigned role cannot submit a department theme.", 403)
   }

@@ -33,7 +33,7 @@ export async function GET() {
     if (!context.capabilities.isSecretariat) return jsonError("Secretariat access is required.", 403)
     const { admin } = context
 
-    const [profiles, departments, themes, resolveRegion] = await Promise.all([
+    const [profiles, departments, themes, exclusions, resolveRegion] = await Promise.all([
       admin
         .from("user_profiles")
         .select("id, employee_id, role, first_name, last_name, position, assigned_location_id, department_id, departments(name), geofence_locations!user_profiles_assigned_location_id_fkey(name)")
@@ -44,11 +44,15 @@ export async function GET() {
         .from("anniversary_themes")
         .select("author_id, category, department_id, region_location_id, status")
         .neq("status", "draft"),
+      admin.from("anniversary_participant_exclusions").select("user_id"),
       loadRegionResolver(admin),
     ])
     if (profiles.error) throw profiles.error
     if (departments.error) throw departments.error
     if (themes.error) throw themes.error
+    if (exclusions.error) throw exclusions.error
+
+    const disabledParticipants = new Set((exclusions.data || []).map((row) => String(row.user_id)))
 
     const departmentNames = new Map((departments.data || []).map((row) => [row.id, row.name]))
     const rows = themes.data || []
@@ -88,6 +92,7 @@ export async function GET() {
           region: regionName,
           department: resolvedDepartment,
           departmentForwarded: forwardedDepartments.has(departmentId),
+          participationDisabled: disabledParticipants.has(String(person.id)),
         })
       }
 
@@ -102,6 +107,7 @@ export async function GET() {
         district: kind === "district" ? locationName || "No district assigned" : "",
         department: resolvedDepartment,
         submitted: submittedAuthors.has(person.id),
+        participationDisabled: disabledParticipants.has(String(person.id)),
       })
     }
 

@@ -5,8 +5,10 @@ import useSWR from "swr"
 import { Download } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { Switch } from "@/components/ui/switch"
+import { toast } from "@/hooks/use-toast"
 import { utils, writeFile } from "xlsx"
-import { anniversaryFetcher, type AnniversaryParticipation } from "@/lib/anniversary"
+import { anniversaryFetcher, anniversaryRequest, type AnniversaryParticipation } from "@/lib/anniversary"
 import { EmptyNote } from "./festive"
 
 const KIND_LABELS = { district: "District Officer", regional_hr: "Regional HR", regional_manager: "Regional Manager" }
@@ -53,16 +55,35 @@ function Filter({
 }
 
 export function ParticipationPanel() {
-  const { data, error } = useSWR<AnniversaryParticipation>("/api/anniversary/participation", anniversaryFetcher)
+  const { data, error, mutate } = useSWR<AnniversaryParticipation>("/api/anniversary/participation", anniversaryFetcher)
   const [region, setRegion] = useState("")
   const [department, setDepartment] = useState("")
   const [status, setStatus] = useState("")
   const [search, setSearch] = useState("")
+  const [pendingAccessId, setPendingAccessId] = useState<string | null>(null)
 
   if (error) return <EmptyNote emoji="⚠️">{error.message}</EmptyNote>
   if (!data) return <p role="status" className="py-10 text-center text-muted-foreground">Counting the celebrations... 🎈</p>
 
-  const of = (kind: string) => data.officers.filter((officer) => officer.kind === kind)
+  const setSubmissionAccess = async (participantId: string, name: string, canSubmit: boolean) => {
+    setPendingAccessId(participantId)
+    try {
+      await anniversaryRequest("/api/anniversary/participation/access", "POST", { userId: participantId, disabled: !canSubmit })
+      await mutate()
+      toast({
+        title: canSubmit ? "Theme submissions turned on" : "Theme submissions turned off",
+        description: canSubmit
+          ? `${name} can submit themes again.`
+          : `${name} can no longer add themes and is no longer counted as outstanding.`,
+      })
+    } catch (accessError) {
+      toast({ title: "Could not update access", description: (accessError as Error).message, variant: "destructive" })
+    } finally {
+      setPendingAccessId(null)
+    }
+  }
+
+  const of = (kind: string) => data.officers.filter((officer) => officer.kind === kind && !officer.participationDisabled)
   const done = (kind: string) => of(kind).filter((officer) => officer.submitted).length
   const stats = [
     { emoji: "👥", label: "Eligible District Officers", value: of("district").length },
@@ -75,7 +96,8 @@ export function ParticipationPanel() {
     { emoji: "🗳️", label: "Regional shortlists awaiting approval", value: data.awaitingApproval.length },
   ]
 
-  const matchesStatus = (submitted: boolean) => !status || (status === "Submitted") === submitted
+  const matchesStatus = (submitted: boolean, disabled = false) =>
+    !status || (!disabled && (status === "Submitted") === submitted)
   const normalizedSearch = search.trim().toLowerCase()
   const matchesSearch = (values: Array<string | null | undefined>) =>
     !normalizedSearch || values.some((value) => String(value || "").toLowerCase().includes(normalizedSearch))
@@ -83,8 +105,8 @@ export function ParticipationPanel() {
     (officer) =>
       (!region || displayRegionName(officer.region) === region) &&
       (!department || officer.department === department) &&
-      matchesStatus(officer.submitted) &&
-      matchesSearch([officer.name, officer.employeeId, officer.region, displayRegionName(officer.region), officer.district, officer.department, officer.submitted ? "submitted" : "outstanding"]),
+      matchesStatus(officer.submitted, officer.participationDisabled) &&
+      matchesSearch([officer.name, officer.employeeId, officer.region, displayRegionName(officer.region), officer.district, officer.department, officer.participationDisabled ? "turned off disabled" : officer.submitted ? "submitted" : "outstanding"]),
   )
   const departments = data.departments.filter(
     (item) => (!department || item.name === department) && matchesStatus(item.forwarded),
@@ -94,8 +116,8 @@ export function ParticipationPanel() {
     (head) =>
       (!region || displayRegionName(head.region) === region) &&
       (!department || head.department === department) &&
-      matchesStatus(head.departmentForwarded) &&
-      matchesSearch([head.name, head.employeeId, head.region, displayRegionName(head.region), head.department, head.position, head.departmentForwarded ? "forwarded" : "outstanding"]),
+      matchesStatus(head.departmentForwarded, head.participationDisabled) &&
+      matchesSearch([head.name, head.employeeId, head.region, displayRegionName(head.region), head.department, head.position, head.participationDisabled ? "turned off disabled" : head.departmentForwarded ? "forwarded" : "outstanding"]),
   )
   type ParticipantRow = {
     id: string
@@ -106,6 +128,7 @@ export function ParticipationPanel() {
     department: string
     officerSubmitted: boolean | null
     departmentForwarded: boolean | null
+    participationDisabled: boolean
   }
   const participantRowsById = new Map<string, ParticipantRow>()
   for (const officer of officers) {
@@ -118,6 +141,7 @@ export function ParticipationPanel() {
       department: officer.department,
       officerSubmitted: officer.submitted,
       departmentForwarded: null,
+      participationDisabled: officer.participationDisabled,
     })
   }
   for (const head of departmentHeads) {
@@ -126,6 +150,7 @@ export function ParticipationPanel() {
       if (!existing.employeeId) existing.employeeId = head.employeeId
       existing.department = head.department
       existing.departmentForwarded = head.departmentForwarded
+      existing.participationDisabled = existing.participationDisabled || head.participationDisabled
     } else {
       participantRowsById.set(head.id, {
         id: head.id,
@@ -136,6 +161,7 @@ export function ParticipationPanel() {
         department: head.department,
         officerSubmitted: null,
         departmentForwarded: head.departmentForwarded,
+        participationDisabled: head.participationDisabled,
       })
     }
   }
@@ -143,6 +169,7 @@ export function ParticipationPanel() {
     (a, b) => a.region.localeCompare(b.region) || a.name.localeCompare(b.name),
   )
   const participantStatus = (participant: ParticipantRow) => {
+    if (participant.participationDisabled) return "Submissions turned off"
     const statuses: string[] = []
     if (participant.officerSubmitted !== null) {
       statuses.push(`Theme: ${participant.officerSubmitted ? "Submitted" : "Outstanding"}`)
@@ -167,6 +194,7 @@ export function ParticipationPanel() {
       Department: string
       "Theme Submission": string
       "Department Theme": string
+      "Theme Submissions Allowed": string
     }
     const rowsByProfile = new Map<string, ParticipantExportRow>()
 
@@ -180,8 +208,9 @@ export function ParticipationPanel() {
         Region: officer.region,
         District: officer.district,
         Department: officer.department,
-        "Theme Submission": officer.submitted ? "Submitted" : "Outstanding",
+        "Theme Submission": officer.participationDisabled ? "Turned off" : officer.submitted ? "Submitted" : "Outstanding",
         "Department Theme": "Not applicable",
+        "Theme Submissions Allowed": officer.participationDisabled ? "No" : "Yes",
       })
     }
 
@@ -203,7 +232,8 @@ export function ParticipationPanel() {
           District: "",
           Department: head.department,
           "Theme Submission": "Not applicable",
-          "Department Theme": head.departmentForwarded ? "Forwarded" : "Outstanding",
+          "Department Theme": head.participationDisabled ? "Turned off" : head.departmentForwarded ? "Forwarded" : "Outstanding",
+          "Theme Submissions Allowed": head.participationDisabled ? "No" : "Yes",
         })
       }
     }
@@ -212,7 +242,7 @@ export function ParticipationPanel() {
       (a, b) => a.Region.localeCompare(b.Region) || a.Department.localeCompare(b.Department) || a.Name.localeCompare(b.Name),
     )
     const worksheet = utils.json_to_sheet(rows, {
-      header: ["Staff Number", "Name", "Participant Type", "Portal Role", "Position", "Region", "District", "Department", "Theme Submission", "Department Theme"],
+      header: ["Staff Number", "Name", "Participant Type", "Portal Role", "Position", "Region", "District", "Department", "Theme Submission", "Department Theme", "Theme Submissions Allowed"],
     })
     worksheet["!cols"] = [
       { wch: 16 },
@@ -225,6 +255,7 @@ export function ParticipationPanel() {
       { wch: 28 },
       { wch: 20 },
       { wch: 20 },
+      { wch: 24 },
     ]
     const workbook = utils.book_new()
     utils.book_append_sheet(workbook, worksheet, "Participants")
@@ -281,13 +312,15 @@ export function ParticipationPanel() {
 
       <p className="text-xs text-muted-foreground" aria-live="polite">
         Showing {visibleParticipants.length} of {participants.length} participants
+        {participants.some((participant) => participant.participationDisabled) &&
+          ` · ${participants.filter((participant) => participant.participationDisabled).length} with submissions turned off`}
       </p>
       <div className="max-h-96 overflow-auto rounded-2xl border border-border bg-card">
-        <table className="w-full min-w-[40rem] text-left text-sm">
+        <table className="w-full min-w-[46rem] text-left text-sm">
           <caption className="sr-only">Anniversary participant submission status, filtered by region, department, status and search</caption>
           <thead className="sticky top-0 bg-cocoa text-cream">
             <tr>
-              {["Participant", "Region", "District", "Department", "Status"].map((heading) => (
+              {["Participant", "Region", "District", "Department", "Status", "Can submit"].map((heading) => (
                 <th key={heading} scope="col" className="px-4 py-3 font-semibold">
                   {heading}
                 </th>
@@ -296,12 +329,25 @@ export function ParticipationPanel() {
           </thead>
           <tbody>
             {visibleParticipants.map((participant) => (
-              <tr key={participant.id} className="border-t border-border">
+              <tr key={participant.id} className={participant.participationDisabled ? "border-t border-border text-muted-foreground" : "border-t border-border"}>
                 <td className="px-4 py-2 font-medium">{participant.name}</td>
                 <td className="px-4 py-2">{displayRegionName(participant.region)}</td>
                 <td className="px-4 py-2">{participant.district || "—"}</td>
                 <td className="px-4 py-2">{participant.department}</td>
                 <td className="whitespace-nowrap px-4 py-2">{participantStatus(participant)}</td>
+                <td className="px-4 py-2">
+                  <div className="flex items-center gap-2">
+                    <Switch
+                      checked={!participant.participationDisabled}
+                      disabled={pendingAccessId === participant.id}
+                      onCheckedChange={(canSubmit) => void setSubmissionAccess(participant.id, participant.name, canSubmit)}
+                      aria-label={`Allow ${participant.name} to submit a theme`}
+                    />
+                    <span className="w-6 text-xs font-medium" aria-hidden="true">
+                      {participant.participationDisabled ? "Off" : "On"}
+                    </span>
+                  </div>
+                </td>
               </tr>
             ))}
           </tbody>

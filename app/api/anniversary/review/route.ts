@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
 import { z } from "zod"
-import { canAccessDepartmentThemeContent, isPast } from "@/lib/anniversary"
+import { canAccessDepartmentThemeContent, isPast, PARTICIPATION_DISABLED_MESSAGE } from "@/lib/anniversary"
 import {
   auditAnniversary,
   getAnniversaryContext,
@@ -32,7 +32,7 @@ export async function POST(request: NextRequest) {
   try {
     const context = await getAnniversaryContext()
     if ("error" in context) return context.error
-    const { admin, userId, capabilities, profile } = context
+    const { admin, userId, capabilities, profile, participationDisabled } = context
 
     const parsed = reviewSchema.safeParse(await request.json().catch(() => null))
     if (!parsed.success) return jsonError(parsed.error.issues[0]?.message || "Invalid request.", 400)
@@ -40,6 +40,7 @@ export async function POST(request: NextRequest) {
     const period = await loadPeriod(admin)
 
     if (input.action === "select_department") {
+      if (participationDisabled) return jsonError(PARTICIPATION_DISABLED_MESSAGE, 403)
       if (!capabilities.departmentHod || !profile.departmentId) {
         return jsonError("Only an HOD for this department can select its official theme.", 403)
       }
