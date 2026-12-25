@@ -3,7 +3,7 @@ import { createClient as createSupabaseClient } from "@supabase/supabase-js"
 import { isNonRegionalLocation } from "@/lib/location-mappings"
 import { isHodExemptRole } from "@/lib/hr-workflow"
 import { resolveOwnedLocationIdsForRegionalOffice } from "@/lib/regional-manager-scope"
-import { canItAdminCreateRole, canUpdateStaffByITAdmin, getEffectiveItAdminScope, resolveItAdminRegionId } from "@/lib/it-admin-policy"
+import { canItAdminCreateRole, canUpdateStaffByITAdmin, getEffectiveItAdminScope, IT_ADMIN_CREATABLE_ROLES, isDistrictOfficerLocation, resolveItAdminRegionId } from "@/lib/it-admin-policy"
 
 function createJsonResponse(data: any, status = 200) {
   return new NextResponse(JSON.stringify(data), {
@@ -447,19 +447,13 @@ export async function POST(request: NextRequest) {
 
   const normalizedIncomingRole = String(role || "").trim().toLowerCase().replace(/[\s-]+/g, "_")
   if (normalizedIncomingRole === "district_officer") {
-  if (!assigned_location_id) return createJsonResponse({ success: false, error: "District Officers must be assigned to a district location" }, 400)
-  const { data: assignedLocation } = await adminSupabase.from("geofence_locations").select("name, location_type, district_id").eq("id", assigned_location_id).maybeSingle()
-  const locationName = String(assignedLocation?.name || "").toLowerCase()
-  const locationType = String(assignedLocation?.location_type || "").toLowerCase().replace(/[\s-]+/g, "_")
-  const isDistrictLocation = Boolean(
-    assignedLocation?.district_id ||
-    locationType === "district" ||
-    locationType.includes("district") ||
-    locationName.includes("district"),
-  )
-  if (!assignedLocation || !isDistrictLocation) {
-  return createJsonResponse({ success: false, error: "District Officers can only be assigned to district locations" }, 400)
-  }
+    if (!assigned_location_id) {
+      return createJsonResponse({ success: false, error: "District Officers must be assigned to a district location." }, 400)
+    }
+    const isDistrictLocation = await isDistrictOfficerLocation(adminSupabase, assigned_location_id)
+    if (!isDistrictLocation) {
+      return createJsonResponse({ success: false, error: "District Officers can only be assigned to district offices or locations mapped as district offices." }, 400)
+    }
   }
 
     if (role === "regional_manager") {
@@ -478,18 +472,28 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    if (isItAdmin) {
-      const allowedForItAdmin = ["staff", "contract", "intern", "nsp", "regional_manager", "district_officer", "driver", "chief_driver"]
-      if (!allowedForItAdmin.includes(role)) {
-        console.error("[v0] Staff API - IT-Admin attempted to create disallowed role:", role)
-        return createJsonResponse(
-          {
-            success: false,
-            error: "IT-Admin users cannot create this role",
-            details: `IT-Admin may only create the following roles: ${allowedForItAdmin.join(", ")}`,
-          },
-          403,
-        )
+    if (isItAdmin && !canItAdminCreateRole(normalizedIncomingRole)) {
+      console.error("[v0] Staff API - IT-Admin attempted to create disallowed role:", role)
+      return createJsonResponse(
+        {
+          success: false,
+          error: "IT Admin cannot create this role",
+          details: `IT Admin may only create the following roles: ${IT_ADMIN_CREATABLE_ROLES.join(", ")}`,
+        },
+        403,
+      )
+    }
+
+    if (isItAdmin && normalizedIncomingRole === "department_head" && assigned_location_id) {
+      const { data: assignedLocation } = await adminSupabase
+        .from("geofence_locations")
+        .select("name, location_type, district_id")
+        .eq("id", assigned_location_id)
+        .maybeSingle()
+      const locationName = String(assignedLocation?.name || "").toLowerCase()
+      const locationType = String(assignedLocation?.location_type || "").toLowerCase().replace(/[\s-]+/g, "_")
+      if (!assignedLocation || assignedLocation.district_id || locationType.includes("regional") || locationType.includes("district") || /regional|district/.test(locationName)) {
+        return createJsonResponse({ success: false, error: "IT Admins cannot assign Department Head at a regional or district location." }, 403)
       }
     }
 

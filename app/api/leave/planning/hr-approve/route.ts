@@ -1,41 +1,18 @@
 import { NextRequest, NextResponse } from "next/server"
-import { notifyLeaveHrApproved, notifyLeaveHrRejected } from "@/lib/workflow-emails"
+import { notifyLeaveHrApproved } from "@/lib/workflow-emails"
 import { createAdminClient, createClient } from "@/lib/supabase/server"
-import { isHrApproverRole, buildHologramCode } from "@/lib/leave-planning"
+import { isHrApproverRole, buildHologramCode, resolveAnnualLeaveAdviceYear } from "@/lib/leave-planning"
+import { normalizeAnnualLeaveMemoContent } from "@/lib/annual-leave-memo-content"
 import { canNonRegionalPipelineAct } from "@/lib/hr-workflow"
 import { renderTemplate } from "@/lib/leave-templates"
 import { createLeaveResumptionTrackingForLeaveRequest } from "@/lib/leave-resumption-service"
 import { isManagerLeaveCategory } from "@/lib/leave-memo-access"
+import { getAdditionalLeaveMemoCc, getPermanentLeaveMemoCc } from "@/lib/leave-memo-cc"
 import crypto from "crypto"
 
 // Statuses the HR approver sees in their queue (pending action or already actioned)
 const HR_APPROVE_ELIGIBLE = ["hr_office_forwarded", "manager_confirmed", "hod_approved"] as const
 const HR_APPROVED_STATUSES = ["hr_approved", "hr_rejected"] as const
-
-const MANDATORY_LEAVE_MEMO_CC = [
-  "Managing Director",
-  "Deputy Director-HR",
-  "Deputy Director - Finance",
-  "Audit Manager",
-]
-
-function normalizeCcRecipient(value: string) {
-  return String(value || "").toLowerCase().replace(/\s+/g, " ").trim()
-}
-
-function buildLeaveMemoCc(value?: string | null) {
-  const seen = new Set<string>()
-  return [...MANDATORY_LEAVE_MEMO_CC, ...String(value || "").split(/[\r\n,]+/)]
-    .map((line) => line.trim())
-    .filter((line) => {
-      if (!line) return false
-      const key = normalizeCcRecipient(line)
-      if (seen.has(key)) return false
-      seen.add(key)
-      return true
-    })
-    .join("\n")
-}
 
 export async function GET(request: NextRequest) {
   try {
@@ -75,14 +52,15 @@ export async function GET(request: NextRequest) {
       )
     }
 
-    // HR approver roles see ALL requests in eligible statuses (no per-user assignment filter).
-    // This ensures the HR executive can see every request forwarded by the HR Leave Office.
+    // HR approver roles see all eligible nonregional requests, without a per-user assignment filter.
+    // The queue still returns the selected HR approver so managers can identify each assignment.
     const allEligible = [...HR_APPROVE_ELIGIBLE, ...HR_APPROVED_STATUSES]
 
     const leaveApproveSelect = `
         id,
         user_id,
         status,
+        workflow_route,
         leave_type_key,
         preferred_start_date,
         preferred_end_date,
@@ -91,6 +69,12 @@ export async function GET(request: NextRequest) {
         requested_days,
         adjusted_days,
         original_requested_days,
+        entitlement_days,
+        outstanding_leave_days_added,
+        holiday_days_deducted,
+        prior_leave_days_deducted,
+        adjustment_breakdown,
+        memo_reference,
         reason,
         adjustment_reason,
         travelling_days_added,
@@ -98,6 +82,8 @@ export async function GET(request: NextRequest) {
         memo_draft_subject,
         memo_draft_body,
         memo_draft_cc,
+        memo_subject,
+        memo_body,
         memo_office_subject,
         memo_office_body,
         memo_office_cc,
@@ -136,14 +122,16 @@ export async function GET(request: NextRequest) {
       throw requestError
     }
 
+    const hrApproverRequests = (requests || []).filter((row: any) => canNonRegionalPipelineAct(row.workflow_route))
+
     // Fetch user details separately to avoid join issues
-    const userIds = (requests || []).map((r: any) => r.user_id).filter(Boolean)
+    const userIds = hrApproverRequests.map((r: any) => r.user_id).filter(Boolean)
     let usersMap: Record<string, any> = {}
     
     if (userIds.length > 0) {
       const { data: users, error: usersError } = await admin
         .from("user_profiles")
-        .select("id, first_name, last_name, employee_id, position, email, department_id, hire_date, date_of_appointment, years_of_service, departments(id, name, code)")
+        .select("id, first_name, last_name, employee_id, position, email, department_id, staff_category, hire_date, date_of_appointment, years_of_service, departments(id, name, code)")
         .in("id", userIds)
       
       if (!usersError && users) {
@@ -151,10 +139,22 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    // Merge user data into requests
-    const enrichedRequests = (requests || []).map((req: any) => ({
+    const assignedApproverIds = [...new Set(hrApproverRequests.map((req: any) => String(req.hr_approver_id || "")).filter(Boolean))]
+    const assignedApproverMap: Record<string, any> = {}
+    if (assignedApproverIds.length > 0) {
+      const { data: assignedApprovers, error: assignedApproversError } = await admin
+        .from("user_profiles")
+        .select("id, first_name, last_name, position, role")
+        .in("id", assignedApproverIds)
+      if (assignedApproversError) throw assignedApproversError
+      for (const approver of assignedApprovers || []) assignedApproverMap[String(approver.id)] = approver
+    }
+
+    // Merge applicant and assigned approver profiles into the queue rows.
+    const enrichedRequests = hrApproverRequests.map((req: any) => ({
       ...req,
       user: usersMap[req.user_id] || null,
+      assigned_hr_executive: req.hr_approver_id ? assignedApproverMap[String(req.hr_approver_id)] || null : null,
     }))
 
     // Include HR executive profile for signature check and signer block
@@ -454,6 +454,11 @@ export async function POST(request: NextRequest) {
   const effectiveStart = String(hr_approved_start_date || (leaveRequest as any).adjusted_start_date || (leaveRequest as any).preferred_start_date || "")
   const effectiveEnd = String(hr_approved_end_date || (leaveRequest as any).adjusted_end_date || (leaveRequest as any).preferred_end_date || "")
   const effectiveDays = Number(hr_approved_days ?? (leaveRequest as any).adjusted_days ?? (leaveRequest as any).requested_days ?? 0)
+  const leaveTypeKey = String((leaveRequest as any).leave_type_key || "annual").toLowerCase()
+  const isAnnualMemo = ["annual", "annual_leave"].includes(leaveTypeKey)
+  const annualMemoYear = isAnnualMemo
+    ? resolveAnnualLeaveAdviceYear(effectiveStart, (leaveRequest as any).leave_year_period)
+    : ""
     const approvedMonths = Number((leaveRequest as any).approved_months || Math.max(1, Math.round(effectiveDays / 30)))
     const returnDate = new Date(effectiveEnd)
     if (!Number.isNaN(returnDate.getTime())) {
@@ -497,90 +502,112 @@ export async function POST(request: NextRequest) {
     }
 
     const approvalTemplate = await fetchTemplate(admin, getApprovalTemplateKey(String((leaveRequest as any).leave_type_key || "annual")))
-    const rejectionTemplate = await fetchTemplate(admin, "leave_rejection")
-
     const fallbackApprovalSubject = approvalTemplate?.subject_template
       ? renderTemplate(String(approvalTemplate.subject_template), templateData)
       : null
     const fallbackApprovalBody = approvalTemplate?.body_template
       ? renderTemplate(String(approvalTemplate.body_template), templateData)
       : null
-    const fallbackRejectionSubject = rejectionTemplate?.subject_template
-      ? renderTemplate(String(rejectionTemplate.subject_template), templateData)
-      : null
-    const fallbackRejectionBody = rejectionTemplate?.body_template
-      ? renderTemplate(String(rejectionTemplate.body_template), templateData)
-      : null
     const providedSubject = memo_draft_subject ? String(memo_draft_subject).trim() : ""
     const providedBody = memo_draft_body ? String(memo_draft_body).trim() : ""
-    const providedCc = memo_draft_cc ? String(memo_draft_cc).trim() : ""
-
     const rawResolvedSubject = providedSubject
-      || String((leaveRequest as any).memo_draft_subject || "").trim()
-      || fallbackApprovalSubject
-    const leaveTypeKey = String((leaveRequest as any).leave_type_key || "annual").toLowerCase()
-    const resolvedSubject = leaveTypeKey === "annual"
-      ? rawResolvedSubject
-      : `RE: ${leaveTypeLabel(leaveTypeKey).toUpperCase()} LEAVE`
+      || String((leaveRequest as any).memo_draft_subject || (leaveRequest as any).memo_subject || "").trim()
+      || (!isAnnualMemo ? fallbackApprovalSubject : null)
+      || ""
+    const rawResolvedBody = providedBody
+      || String((leaveRequest as any).memo_draft_body || (leaveRequest as any).memo_body || "").trim()
+      || (!isAnnualMemo ? fallbackApprovalBody : null)
+      || ""
+    const normalizedAnnualMemo = isAnnualMemo
+      ? normalizeAnnualLeaveMemoContent(annualMemoYear, rawResolvedSubject, rawResolvedBody)
+      : null
+    const resolvedSubject = normalizedAnnualMemo?.subject
+      || rawResolvedSubject
+      || `RE: ${leaveTypeLabel(leaveTypeKey).toUpperCase()} LEAVE`
+    const resolvedBody = normalizedAnnualMemo?.body || rawResolvedBody
 
-    const resolvedBody = providedBody
-      || String((leaveRequest as any).memo_draft_body || "").trim()
-      || fallbackApprovalBody
+    const { data: ccSettingsRow, error: ccSettingsError } = await admin
+      .from("system_settings")
+      .select("settings")
+      .eq("id", 1)
+      .maybeSingle()
+    if (ccSettingsError) return NextResponse.json({ error: "Unable to load the permanent memo CC list." }, { status: 500 })
+    const permanentCc = getPermanentLeaveMemoCc(ccSettingsRow?.settings)
+    const hasMemoDraftCc = Object.prototype.hasOwnProperty.call(body, "memo_draft_cc")
+    const ccSource = hasMemoDraftCc ? memo_draft_cc : (leaveRequest as any).memo_draft_cc
+    const resolvedCc = getAdditionalLeaveMemoCc(ccSource, permanentCc).join("\n")
 
-    const resolvedCc = buildLeaveMemoCc(providedCc || String((leaveRequest as any).memo_draft_cc || "").trim())
-
-    const rawResolvedRejectSubject = memo_draft_subject
-      ? String(memo_draft_subject).trim()
-      : String((leaveRequest as any).memo_draft_subject || "").trim() || fallbackRejectionSubject
-    const resolvedRejectSubject = leaveTypeKey === "annual"
-      ? rawResolvedRejectSubject
-      : `RE: ${leaveTypeLabel(leaveTypeKey).toUpperCase()} LEAVE`
-
-    const resolvedRejectBody = memo_draft_body
-      ? String(memo_draft_body).trim()
-      : String((leaveRequest as any).memo_draft_body || "").trim() || fallbackRejectionBody
-
-    const resolvedRejectCc = buildLeaveMemoCc(
-      memo_draft_cc !== undefined && memo_draft_cc !== null
-        ? String(memo_draft_cc).trim()
-        : String((leaveRequest as any).memo_draft_cc || "").trim(),
-    )
+    const resolvedRejectSubject = resolvedSubject
+    const resolvedRejectBody = resolvedBody
+    const resolvedRejectCc = resolvedCc
 
     if (action === "reject") {
-      await admin
+      const correctionNote = String(note || "").trim()
+      if (!correctionNote || correctionNote.length > 2000) {
+        return NextResponse.json({ error: "Enter a correction note (up to 2,000 characters) before returning this memo." }, { status: 400 })
+      }
+      const { data: returnedRequest, error: returnError } = await admin
         .from("leave_plan_requests")
         .update({
-          status: "hr_rejected",
+          status: "pending_hr_leave_processing",
+          workflow_stage: "hr_leave_office_correction",
           hr_approver_id: user.id,
           hr_approver_name: approverName,
-          hr_approved_at: now,
+          hr_approved_at: null,
           hr_approval_note: note || null,
           ...memoDraftPatch,
           memo_draft_subject: resolvedRejectSubject,
           memo_draft_body: resolvedRejectBody,
           memo_draft_cc: resolvedRejectCc,
+          memo_subject: resolvedRejectSubject,
+          memo_body: resolvedRejectBody,
           updated_at: now,
         })
         .eq("id", leave_plan_request_id)
+        .eq("status", currentStatus)
+        .select("id")
+        .maybeSingle()
+      if (returnError) throw returnError
+      if (!returnedRequest) return NextResponse.json({ error: "Another HR Executive already acted on this request. Refresh the queue." }, { status: 409 })
 
-      // In-app notification
-      await admin.from("staff_notifications").insert({
-        recipient_id: (leaveRequest as any).user_id,
-        type: "leave_plan_hr_rejected",
-        title: "Leave Request Not Approved",
-        message: `Your leave request has been rejected by HR. ${note ? `Reason: ${note}` : ""}`,
-        data: { leave_plan_request_id, action: "reject", note: note || null },
+      const correctionRecipients = Array.from(new Set([
+        String((leaveRequest as any).hr_office_reviewer_id || ""),
+        String((leaveRequest as any).user_id || ""),
+      ].filter(Boolean)))
+      if (correctionRecipients.length) {
+        const { error: correctionNotificationError } = await admin.from("staff_notifications").insert(
+          correctionRecipients.map((recipientId) => ({
+            recipient_id: recipientId,
+            sender_id: user.id,
+            sender_role: role,
+            sender_label: "HR Executive",
+            notification_type: "leave_memo_returned_for_correction",
+            message: recipientId === String((leaveRequest as any).user_id || "")
+              ? `Your leave memo was returned to HR Leave Office for corrections. No final decision has been made. ${note ? `Reason: ${note}` : ""}`
+              : `${staffName}'s leave memo was returned for HR Leave Office corrections. ${note ? `Reason: ${note}` : ""}`,
+            action_url: "/dashboard/leave-management",
+            data: { leave_plan_request_id, action: "return_for_correction", note: note || null },
+            is_read: false,
+          })),
+        )
+        if (correctionNotificationError) console.warn("[hr-approve] correction notification failed:", correctionNotificationError.message)
+      }
+
+      const { error: correctionAuditError } = await admin.from("leave_workflow_audit_events").insert({
+        request_id: leave_plan_request_id,
+        actor_user_id: user.id,
+        event_type: "hr_executive_returned_memo_for_correction",
+        from_status: currentStatus,
+        to_status: "pending_hr_leave_processing",
+        metadata: { approver_name: approverName, note: note || null, returned_to_user_id: (leaveRequest as any).hr_office_reviewer_id || null },
       })
+      if (correctionAuditError) console.warn("[hr-approve] correction audit failed:", correctionAuditError.message)
 
-      // Email notification
-      void Promise.resolve(notifyLeaveHrRejected(admin, {
-        staffUserId: (leaveRequest as any).user_id,
-        staffName: "Staff Member",
-        approverName,
-        note: note || "",
-      })).catch(() => {})
-
-      return NextResponse.json({ success: true, message: "Leave request rejected." })
+      return NextResponse.json({
+        success: true,
+        status: "pending_hr_leave_processing",
+        message: "Memo returned to HR Leave Office for corrections.",
+      })
     }
 
     // === APPROVE ===
@@ -617,6 +644,8 @@ export async function POST(request: NextRequest) {
       memo_draft_subject: resolvedSubject,
       memo_draft_body: resolvedBody,
       memo_draft_cc: resolvedCc,
+      memo_subject: resolvedSubject,
+      memo_body: resolvedBody,
       memo_token: memoToken,
       memo_generated_at: now,
       hr_signature_mode: resolvedSigMode,
@@ -632,14 +661,20 @@ export async function POST(request: NextRequest) {
     if (hr_approved_end_date) updatePayload.adjusted_end_date = String(hr_approved_end_date).slice(0, 10)
     if (hr_approved_days !== null && hr_approved_days !== undefined) updatePayload.adjusted_days = Number(hr_approved_days)
 
-    const { error: approveError } = await admin
+    const { data: approvedRequest, error: approveError } = await admin
       .from("leave_plan_requests")
       .update(updatePayload)
       .eq("id", leave_plan_request_id)
+      .eq("status", currentStatus)
+      .select("id")
+      .maybeSingle()
 
     if (approveError) {
       console.error("[hr-approve] approve update error:", approveError)
       throw approveError
+    }
+    if (!approvedRequest) {
+      return NextResponse.json({ error: "Another HR Executive already acted on this request. Refresh the queue." }, { status: 409 })
     }
 
     if (requiresMdApproval) {

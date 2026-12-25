@@ -65,9 +65,11 @@ describe("annual leave calculation", () => {
     expect(result.endDate.toISOString().slice(0, 10)).toBe("2026-09-01")
   })
 
-  it("extracts legacy enjoyed-day deductions from adjustment text", () => {
+  it("extracts prior leave but never treats public holidays as spent entitlement", () => {
     expect(extractAlreadyEnjoyedDays("4 given during Christmas holidays")).toBe(4)
     expect(extractAlreadyEnjoyedDays("4 days already enjoyed deducted")).toBe(4)
+    expect(extractAlreadyEnjoyedDays("2 public holiday day(s) deducted")).toBeNull()
+    expect(extractAlreadyEnjoyedDays("2 public holiday day(s) added; 3 days prior leave enjoyed deducted")).toBe(3)
     expect(extractAlreadyEnjoyedDays("No prior leave")).toBeNull()
   })
 
@@ -101,6 +103,52 @@ describe("annual leave calculation", () => {
     expect(result.grantedDays).toBe(24)
   })
 
+  it("grants 38 days for 36 core days plus two travelling days", () => {
+    const breakdown = calculateAnnualLeaveMemoBreakdown({
+      baseEntitlementDays: 36,
+      daysAlreadyEnjoyed: 0,
+      outstandingDays: 0,
+      travellingDays: 2,
+    })
+
+    expect(breakdown.grantedDays).toBe(38)
+  })
+
+  it("keeps Senior entitlement at 36 plus travel and adds a holiday to reach 39", () => {
+    const seniorEntitlement = resolveEntitlementFromProfile({ staff_category: "senior" })
+    expect(seniorEntitlement.annualLeaveDays).toBe(36)
+    expect(seniorEntitlement.travelDays).toBe(2)
+    const breakdown = calculateAnnualLeaveMemoBreakdown({
+      baseEntitlementDays: seniorEntitlement.annualLeaveDays,
+      daysAlreadyEnjoyed: 0,
+      outstandingDays: 0,
+      travellingDays: seniorEntitlement.travelDays,
+    })
+    const dates = calculateAnnualLeaveMemoDates({
+      startDate: "2027-01-04",
+      entitlementDays: 36,
+      grantedDays: breakdown.grantedDays,
+      travellingDays: 2,
+      holidayDates: ["2027-01-07"],
+    })
+
+    expect(dates.grantedDays).toBe(39)
+    expect(dates.publicHolidayDays).toBe(1)
+    expect(dates.endDate.toISOString().slice(0, 10)).toBe("2027-02-25")
+    expect(dates.resumptionDate.toISOString().slice(0, 10)).toBe("2027-02-26")
+    expect(getNextWorkingDay("2027-01-06", ["2027-01-07"]).toISOString().slice(0, 10)).toBe("2027-01-08")
+
+    const alreadyInclusive = calculateAnnualLeaveMemoDates({
+      startDate: "2027-01-05",
+      entitlementDays: 39,
+      grantedDays: 39,
+      holidayDates: ["2027-01-07"],
+      grantedDaysIncludesPublicHolidays: true,
+    })
+    expect(alreadyInclusive.grantedDays).toBe(39)
+    expect(alreadyInclusive.endDate.toISOString().slice(0, 10)).toBe("2027-02-26")
+  })
+
   it("uses the agreed 36 minus 1 plus 4 plus 2 annual breakdown", () => {
     const breakdown = calculateAnnualLeaveMemoBreakdown({
       baseEntitlementDays: 36,
@@ -126,13 +174,13 @@ describe("annual leave calculation", () => {
 
   it("reproduces the manually-verified 36/4/0/2 memo end-to-end (download-memo route logic)", () => {
     // Mirrors the exact field precedence used in app/api/leave/download-memo/route.ts
-    // for a staff member with no outstanding days — matches the signed paper memo
-    // (36 base, 4 already enjoyed, 2 travel days => 34 granted, 3 Aug -> 17 Sep, resume 18 Sep).
+    // A legacy holiday deduction value is ignored; this matches the signed paper memo
+    // (36 base, 4 prior days, 2 travel days => 34 granted, 3 Aug -> 17 Sep, resume 18 Sep).
     const req = {
       preferred_start_date: "2026-08-03",
       leave_type_key: "annual",
       prior_leave_days_deducted: 4,
-      holiday_days_deducted: null,
+      holiday_days_deducted: 2,
       outstanding_leave_days_added: 0,
       travelling_days_added: 2,
     } as any
@@ -141,7 +189,7 @@ describe("annual leave calculation", () => {
     const travelDays = resolvedEntitlement.travelDays ?? Number(req.travelling_days_added || 2)
     const breakdown = calculateAnnualLeaveMemoBreakdown({
       baseEntitlementDays: resolvedEntitlement.annualLeaveDays,
-      daysAlreadyEnjoyed: Number(req.prior_leave_days_deducted || 0) + Number(req.holiday_days_deducted || 0),
+      daysAlreadyEnjoyed: Number(req.prior_leave_days_deducted || 0),
       outstandingDays,
       travellingDays: travelDays || 2,
     })

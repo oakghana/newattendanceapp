@@ -10,6 +10,7 @@ import {
   normalizeRole,
 } from "@/lib/loan-workflow"
 import { createMemoToken } from "@/lib/secure-memo"
+import { isHrExecutiveRole } from "@/lib/role-capabilities"
 
 export const runtime = "nodejs"
 
@@ -71,6 +72,7 @@ export async function POST(request: NextRequest) {
       role === "admin" ||
       role === "managing_director" ||
       role === "secretary" ||
+      isHrExecutiveRole(role) ||
       ["hr_records", "hr_records_officer", "hr_records_manager"].includes(role) ||
       ["regional_hr_leave_office", "regional_hr", "regional_leave_office"].includes(role) ||
       role === "it-admin" ||

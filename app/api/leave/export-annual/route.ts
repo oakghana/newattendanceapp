@@ -2,6 +2,7 @@ import { createClient as createServerClient } from "@/lib/supabase/server"
 import { createAdminClient } from "@/lib/supabase/server"
 import * as XLSX from "xlsx"
 import { NextRequest, NextResponse } from "next/server"
+import { getNonRegionalAccountsDepartmentStaff, isAccountsExecutiveDepartmentHead } from "@/lib/hr-workflow"
 
 const HR_ROLES = new Set([
   "hr_officer",
@@ -33,15 +34,23 @@ export async function GET(request: NextRequest) {
     const admin = await createAdminClient()
     const { data: actor, error: actorError } = await admin
       .from("user_profiles")
-      .select("id, role, department_id, assigned_location_id")
+      .select("id, role, department_id, assigned_location_id, region_id, departments(name, code), geofence_locations!user_profiles_assigned_location_id_fkey(name)")
       .eq("id", user.id)
       .single()
 
     if (actorError || !actor) return NextResponse.json({ error: "Staff profile not found" }, { status: 403 })
 
     const role = normalizeRole(actor.role)
-    if (!HR_ROLES.has(role) && !SCOPED_ROLES.has(role)) {
-      return NextResponse.json({ error: "Only HOD, RM, and HR Leave Center users can export annual leave" }, { status: 403 })
+    const actorDepartment = Array.isArray((actor as any).departments) ? (actor as any).departments[0] : (actor as any).departments
+    const actorLocation = Array.isArray((actor as any).geofence_locations) ? (actor as any).geofence_locations[0] : (actor as any).geofence_locations
+    const isAccountsExecutiveHod = isAccountsExecutiveDepartmentHead({
+      role,
+      departmentName: actorDepartment?.name,
+      departmentCode: actorDepartment?.code,
+      locationName: actorLocation?.name,
+    })
+    if (!HR_ROLES.has(role) && !SCOPED_ROLES.has(role) && !isAccountsExecutiveHod) {
+      return NextResponse.json({ error: "Only HOD, RM, HR Leave Center users, or eligible Accounts Executives can export annual leave." }, { status: 403 })
     }
 
     const searchParams = request.nextUrl.searchParams
@@ -49,42 +58,72 @@ export async function GET(request: NextRequest) {
     const requestedDepartment = searchParams.get("department_id") || ""
     const status = searchParams.get("status") || ""
     const leaveYear = searchParams.get("leave_year") || ""
+    let scopedUserIds: string[] | null = null
+    let scopedLocationIds = new Set<string>()
 
-    if (SCOPED_ROLES.has(role)) {
-      if (role === "department_head" && String(actor.department_id || "") === "") {
-        return NextResponse.json({ error: "Your profile has no assigned department for export scoping" }, { status: 403 })
+    if (role === "department_head") {
+      if (!actor.department_id) return NextResponse.json({ error: "Your profile has no assigned department for export scoping." }, { status: 403 })
+      if (requestedDepartment && requestedDepartment !== String(actor.department_id)) {
+        return NextResponse.json({ error: "HOD exports are limited to the assigned department." }, { status: 403 })
       }
-      if (role === "regional_manager" && String(actor.assigned_location_id || "") === "") {
-        return NextResponse.json({ error: "Your profile has no assigned location for export scoping" }, { status: 403 })
+      const { data, error } = await admin.from("user_profiles").select("id, assigned_location_id").eq("department_id", actor.department_id).or("is_active.is.null,is_active.eq.true")
+      if (error) return NextResponse.json({ error: "Department staff could not be loaded for export." }, { status: 500 })
+      scopedUserIds = (data || []).map((profile: any) => String(profile.id)).filter(Boolean)
+      scopedLocationIds = new Set((data || []).map((profile: any) => String(profile.assigned_location_id || "")).filter(Boolean))
+    } else if (role === "regional_manager") {
+      if (!actor.assigned_location_id) return NextResponse.json({ error: "Your profile has no assigned location for export scoping." }, { status: 403 })
+      if (requestedLocation && requestedLocation !== String(actor.assigned_location_id)) {
+        return NextResponse.json({ error: "RM exports are limited to the assigned location." }, { status: 403 })
       }
-      if (role === "department_head" && requestedDepartment && requestedDepartment !== String(actor.department_id || "")) {
-        return NextResponse.json({ error: "HOD exports are limited to the assigned department" }, { status: 403 })
+      const { data, error } = await admin.from("user_profiles").select("id, assigned_location_id").eq("assigned_location_id", actor.assigned_location_id).or("is_active.is.null,is_active.eq.true")
+      if (error) return NextResponse.json({ error: "Location staff could not be loaded for export." }, { status: 500 })
+      scopedUserIds = (data || []).map((profile: any) => String(profile.id)).filter(Boolean)
+      scopedLocationIds = new Set((data || []).map((profile: any) => String(profile.assigned_location_id || "")).filter(Boolean))
+    } else if (isAccountsExecutiveHod) {
+      if (!actor.department_id) return NextResponse.json({ error: "Your profile has no assigned Accounts department for export scoping." }, { status: 403 })
+      if (requestedDepartment && requestedDepartment !== String(actor.department_id)) {
+        return NextResponse.json({ error: "Accounts Executive exports are limited to the Accounts department." }, { status: 403 })
       }
-      if (role === "regional_manager" && requestedLocation && requestedLocation !== String(actor.assigned_location_id || "")) {
-        return NextResponse.json({ error: "RM exports are limited to the assigned location" }, { status: 403 })
+      const departmentStaff = await getNonRegionalAccountsDepartmentStaff(admin, actor.department_id)
+      scopedUserIds = [...new Set(departmentStaff.map((profile: any) => String(profile.id)).filter(Boolean))]
+      scopedLocationIds = new Set(departmentStaff.map((profile: any) => String(profile.assigned_location_id || "")).filter(Boolean))
+      if (requestedLocation && !scopedLocationIds.has(requestedLocation)) {
+        return NextResponse.json({ error: "Accounts Executive exports are limited to nonregional Accounts locations." }, { status: 403 })
       }
     }
 
-    let query = admin
-      .from("leave_plan_requests")
-      .select("id, user_id, leave_type_key, preferred_start_date, preferred_end_date, adjusted_start_date, adjusted_end_date, requested_days, adjusted_days, entitlement_days, travelling_days_added, status, reason, created_at, submitted_at, hod_reviewed_at, hr_approved_at")
-      .eq("leave_type_key", "annual")
-      .order("submitted_at", { ascending: false })
-
-    if (status) query = query.eq("status", status)
-    if (role === "department_head") query = query.eq("department_id", actor.department_id)
-    if (role === "regional_manager") query = query.eq("assigned_location_id", actor.assigned_location_id)
-    if (leaveYear) {
-      query = query.gte("preferred_start_date", `${leaveYear}-01-01`).lt("preferred_start_date", `${Number(leaveYear) + 1}-01-01`)
+    const requestPageSize = 500
+    const requests: any[] = []
+    let requestError: any = null
+    if (scopedUserIds === null || scopedUserIds.length > 0) {
+      for (let offset = 0; ; offset += requestPageSize) {
+        let query = admin
+          .from("leave_plan_requests")
+          .select("id, user_id, leave_type_key, preferred_start_date, preferred_end_date, adjusted_start_date, adjusted_end_date, requested_days, adjusted_days, entitlement_days, travelling_days_added, status, reason, created_at, submitted_at, hod_reviewed_at, hr_approved_at")
+          .in("leave_type_key", ["annual", "annual_leave", "annual leave"])
+          .or("is_archived.is.null,is_archived.eq.false")
+          .order("submitted_at", { ascending: false })
+          .order("id", { ascending: true })
+          .range(offset, offset + requestPageSize - 1)
+        if (scopedUserIds !== null) query = query.in("user_id", scopedUserIds)
+        if (status) query = query.eq("status", status)
+        if (leaveYear) query = query.gte("preferred_start_date", `${leaveYear}-01-01`).lt("preferred_start_date", `${Number(leaveYear) + 1}-01-01`)
+        const { data, error } = await query
+        if (error) {
+          requestError = error
+          break
+        }
+        const batch = data || []
+        requests.push(...batch)
+        if (batch.length < requestPageSize) break
+      }
     }
-
-    const { data: requests, error: requestError } = await query
     if (requestError) {
       console.error("[v0] Annual export request query failed:", requestError)
       return NextResponse.json({ error: "Annual leave records could not be loaded. Check the leave request schema and assigned scope." }, { status: 500 })
     }
 
-    const userIds = [...new Set((requests || []).map((item: any) => item.user_id).filter(Boolean))]
+    const userIds = [...new Set(requests.map((item: any) => item.user_id).filter(Boolean))]
     if (userIds.length === 0) {
       const empty = XLSX.utils.book_new()
       XLSX.utils.book_append_sheet(empty, XLSX.utils.aoa_to_sheet([["No annual leave requests matched the selected filters."]]), "Annual Leave")
@@ -92,21 +131,36 @@ export async function GET(request: NextRequest) {
       return new NextResponse(buffer, { headers: { "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "Content-Disposition": `attachment; filename="Annual_Leave_Export_${new Date().toISOString().slice(0, 10)}.xlsx"` } })
     }
 
-    const { data: profiles, error: profileError } = await admin
-      .from("user_profiles")
-      .select("id, first_name, last_name, employee_id, email, phone, position, department_id, assigned_location_id, departments(name, code), geofence_locations!user_profiles_assigned_location_id_fkey(name, address)")
-      .in("id", userIds)
+    const profiles: any[] = []
+    let profileError: any = null
+    const profileBatchSize = 150
+    for (let offset = 0; offset < userIds.length; offset += profileBatchSize) {
+      const profileBatchIds = userIds.slice(offset, offset + profileBatchSize)
+      const { data: profileBatch, error } = await admin
+        .from("user_profiles")
+        .select("id, first_name, last_name, employee_id, email, phone, position, department_id, assigned_location_id, departments(name, code), geofence_locations!user_profiles_assigned_location_id_fkey(name, address)")
+        .in("id", profileBatchIds)
+      if (error) {
+        profileError = error
+        break
+      }
+      profiles.push(...(profileBatch || []))
+    }
     if (profileError) {
       console.error("[v0] Annual export profile query failed:", profileError)
       return NextResponse.json({ error: "Staff profile details could not be loaded for the annual leave export." }, { status: 500 })
     }
 
-    const profileMap = new Map((profiles || []).map((profile: any) => [String(profile.id), profile]))
-    const allowedRequests = (requests || []).filter((item: any) => {
+    const profileMap = new Map(profiles.map((profile: any) => [String(profile.id), profile]))
+    const allowedRequests = requests.filter((item: any) => {
       const profile = profileMap.get(String(item.user_id))
       if (!profile) return false
       if (role === "department_head") return String(profile.department_id || "") === String(actor.department_id || "")
       if (role === "regional_manager") return String(profile.assigned_location_id || "") === String(actor.assigned_location_id || "")
+      if (role === "accounts_executive") {
+        if (!scopedUserIds?.includes(String(item.user_id))) return false
+        if (String(profile.department_id || "") !== String(actor.department_id || "")) return false
+      }
       if (requestedDepartment && String(profile.department_id || "") !== requestedDepartment) return false
       if (requestedLocation && String(profile.assigned_location_id || "") !== requestedLocation) return false
       return true

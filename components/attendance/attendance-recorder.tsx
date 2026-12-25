@@ -56,8 +56,15 @@ import {
 } from "@/lib/security"
 import { DEFAULT_RUNTIME_FLAGS, type RuntimeFlags } from "@/lib/runtime-flags"
 import { clearLocationCache as clearFastLocationCache } from "@/lib/geolocation-fast"
+import { ANNIVERSARY_CHECK_IN_EVENT } from "@/lib/anniversary"
 
 const DEVICE_SHARING_WARNING_STORAGE_KEY = "qcc_pending_device_sharing_warning"
+
+function notifyAnniversaryCheckIn() {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(ANNIVERSARY_CHECK_IN_EVENT))
+  }
+}
 
 interface GeofenceLocation {
   id: string
@@ -533,6 +540,7 @@ export function AttendanceRecorder({
     setAutoCheckInFailureCount(0)
     setShowLocationCodeDialog(false)
     await fetchTodayAttendance()
+    notifyAnniversaryCheckIn()
     setFlashMessage({
       message: "Manual check-in recorded successfully.",
       type: "success",
@@ -693,6 +701,7 @@ export function AttendanceRecorder({
       }
 
       setSuccess("✓ Checked in successfully with QR code!")
+      notifyAnniversaryCheckIn()
       console.log("[v0] QR check-in successful")
 
       // mutate() // Assuming mutate is a function from SWR or similar, not defined here, so commented out.
@@ -2784,6 +2793,7 @@ export function AttendanceRecorder({
       // Refresh attendance data
       await fetchTodayAttendance()
       await promptAnnualLeaveAfterCheckIn()
+      window.setTimeout(notifyAnniversaryCheckIn, 900)
 
       // Clear attendance cache
       clearAttendanceCache()

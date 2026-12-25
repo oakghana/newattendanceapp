@@ -2,6 +2,7 @@ import { updateSession, updateSessionWithUser } from "@/lib/supabase/middleware"
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 import { createServerClient } from "@supabase/ssr";
+import { ANNIVERSARY_PATH, ANNIVERSARY_ROUTE_ROLES } from "@/lib/anniversary";
 
 // Every authenticated role in the system. Used for pages that are universal
 // staff self-service surfaces (apply for leave, apply for a loan, check
@@ -67,6 +68,9 @@ const PROTECTED_ROUTES: Record<string, string[]> = {
 
   // Staff Dashboard root — all roles
   "/dashboard": ALL_STAFF_ROLES,
+
+  // 80th Anniversary Theme — authorised roles only
+  [ANNIVERSARY_PATH]: ANNIVERSARY_ROUTE_ROLES,
   
   // Transport Management — role checks are repeated in each page for defense in depth
   "/dashboard/transport": ["admin", "administrator", "it-admin", "it_admin", "driver", "chief_driver", "regional_chief_driver", "district_officer", "staff", "contract", "audit_staff", "loan_office", "hr_loan_office", "accounts_loan_office", "accounts", "accounts_executive", "transport_manager", "regional_hr", "regional_hr_office", "regional_hr_officer", "regional_hr_leave_office", "regional_leave_office", "regional_manager", "hr_records", "hr_records_officer", "hr_records_manager", "department_head", "managing_director", "director_hr", "manager_hr", "hr", "hr_officer", "hr_leave_office", "leave_loan_officer", "hr_executive", "hr_executive_officer", "secretary", "committee", "loan_committee"],

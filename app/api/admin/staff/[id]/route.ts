@@ -4,7 +4,7 @@ import { type NextRequest, NextResponse } from "next/server"
 import { isNonRegionalLocation } from "@/lib/location-mappings"
 import { isHodExemptRole } from "@/lib/hr-workflow"
 import { resolveOwnedLocationIdsForRegionalOffice } from "@/lib/regional-manager-scope"
-import { canUpdateStaffByITAdmin, canViewStaffByITAdmin, getEffectiveItAdminScope, normalizeItAdminScope, resolveItAdminRegionId } from "@/lib/it-admin-policy"
+import { canItAdminCreateRole, canUpdateStaffByITAdmin, canViewStaffByITAdmin, getEffectiveItAdminScope, IT_ADMIN_CREATABLE_ROLES, isDistrictOfficerLocation, normalizeItAdminScope, resolveItAdminRegionId } from "@/lib/it-admin-policy"
 
 export async function GET(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
@@ -276,16 +276,18 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
       return NextResponse.json({ error: isLeaveLoanOfficer ? "Only administrators can assign the Leave & Loan Officer role" : "Only administrators can assign the Regional HR Leave Office role" }, { status: 403 })
     }
 
-    const allowedRolesForItAdmin = ["staff", "contract", "intern", "nsp", "regional_manager", "district_officer", "driver", "chief_driver"]
     const normalizedIncomingRole = String(role || "").trim().toLowerCase().replace(/[-\s]+/g, "_")
     const normalizedExistingRole = String(targetProfile.role || "").trim().toLowerCase().replace(/[-\s]+/g, "_")
     const isUnchangedRole = Boolean(role) && normalizedIncomingRole === normalizedExistingRole
-    if (isItAdmin && role && !allowedRolesForItAdmin.includes(normalizedIncomingRole) && !isUnchangedRole) {
+    if (isItAdmin && user.id === id && role !== undefined && !isUnchangedRole) {
+      return NextResponse.json({ error: "IT Admins cannot change their own role. Select another staff member within your scope." }, { status: 403 })
+    }
+    if (isItAdmin && role && !canItAdminCreateRole(normalizedIncomingRole) && !isUnchangedRole) {
       console.error("[v0] Staff API PUT - IT-Admin tried to assign restricted role:", role)
       return NextResponse.json(
         {
-          error: "IT-Admin users cannot assign this role",
-          details: `IT-Admin may only assign the following roles: ${allowedRolesForItAdmin.join(", ")}`,
+          error: "IT Admin cannot assign this role",
+          details: `IT Admin may only assign the following roles: ${IT_ADMIN_CREATABLE_ROLES.join(", ")}`,
         },
         { status: 403 },
       )
@@ -293,20 +295,16 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
 
     const normalizedMergedRole = String(mergedRole || "").trim().toLowerCase().replace(/[\s-]+/g, "_")
     if (normalizedMergedRole === "district_officer") {
-      if (!mergedAssignedLocationId || mergedAssignedLocationId === "none") return NextResponse.json({ error: "District Officers must be assigned to a district location" }, { status: 400 })
-      const { data: districtLocation } = await adminSupabase.from("geofence_locations").select("name, location_type, district_id").eq("id", mergedAssignedLocationId).maybeSingle()
-      const locationName = String(districtLocation?.name || "").toLowerCase()
-      const locationType = String(districtLocation?.location_type || "").toLowerCase().replace(/[\s-]+/g, "_")
-      const isDistrictLocation = Boolean(
-        districtLocation?.district_id ||
-        locationType === "district" ||
-        locationType.includes("district") ||
-        locationName.includes("district"),
-      )
-      if (!districtLocation || !isDistrictLocation) return NextResponse.json({ error: "District Officers can only be assigned to district locations" }, { status: 400 })
+      if (!mergedAssignedLocationId || mergedAssignedLocationId === "none") {
+        return NextResponse.json({ error: "District Officers must be assigned to a district location." }, { status: 400 })
+      }
+      const isDistrictLocation = await isDistrictOfficerLocation(adminSupabase, mergedAssignedLocationId)
+      if (!isDistrictLocation) {
+        return NextResponse.json({ error: "District Officers can only be assigned to district offices or locations mapped as district offices." }, { status: 400 })
+      }
     }
 
-    if (isItAdmin && role === "department_head" && mergedAssignedLocationId && mergedAssignedLocationId !== "none") {
+    if (isItAdmin && normalizedIncomingRole === "department_head" && mergedAssignedLocationId && mergedAssignedLocationId !== "none") {
       const { data: assignedLocation } = await adminSupabase
         .from("geofence_locations")
         .select("name, location_type, parent_location_id, district_id")
@@ -314,21 +312,31 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
         .maybeSingle()
       const locationName = String(assignedLocation?.name || "").toLowerCase()
       const locationType = String(assignedLocation?.location_type || "").toLowerCase()
-      const isRegionalOrDistrict = locationType === "regional" || locationType === "district" || /regional|district/.test(locationName)
+      const isRegionalOrDistrict = Boolean(assignedLocation?.district_id) || locationType.includes("regional") || locationType.includes("district") || /regional|district/.test(locationName)
       if (isRegionalOrDistrict) {
         return NextResponse.json({ error: "IT-Admin cannot assign Department Head to staff in a regional office or district location." }, { status: 403 })
       }
     }
 
     const roleIsChanging = role !== undefined && String(role).trim().toLowerCase() !== String(targetProfile.role || "").trim().toLowerCase()
-    if (roleIsChanging && (role === "admin" || role === "regional_manager") && !isAdministrator) {
-      console.error("[v0] Staff API PUT - Non-admin tried to assign admin or regional_manager role")
-      return NextResponse.json(
-        {
-          error: "Only administrators can assign Admin or Regional Manager roles",
-        },
-        { status: 403 },
-      )
+    if (roleIsChanging && normalizedIncomingRole === "admin" && !isAdministrator) {
+      return NextResponse.json({ error: "Only administrators can assign Admin roles." }, { status: 403 })
+    }
+    if (roleIsChanging && normalizedIncomingRole === "regional_manager" && !isAdministrator && !isItAdmin) {
+      return NextResponse.json({ error: "Only Administrators and scoped IT Admins can assign Regional Manager roles." }, { status: 403 })
+    }
+    if (normalizedMergedRole === "regional_manager" && (roleIsChanging || assigned_location_id !== undefined)) {
+      if (!mergedAssignedLocationId || mergedAssignedLocationId === "none") {
+        return NextResponse.json({ error: "Regional Managers must be assigned to a regional location." }, { status: 400 })
+      }
+      const { data: regionalLocation } = await adminSupabase
+        .from("geofence_locations")
+        .select("name")
+        .eq("id", mergedAssignedLocationId)
+        .maybeSingle()
+      if (!regionalLocation || isNonRegionalLocation(regionalLocation.name)) {
+        return NextResponse.json({ error: "Regional Managers can only be assigned to regional locations." }, { status: 400 })
+      }
     }
 
     let locationId = null

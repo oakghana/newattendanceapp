@@ -6,6 +6,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Clock, Calendar, AlertCircle, User, CheckCircle2, Download } from 'lucide-react'
+import { resolveAnnualLeaveAdviceYear } from '@/lib/leave-planning'
 
 export interface RequestDetailsModalProps {
   open: boolean
@@ -108,9 +109,13 @@ function buildRefNo(req: LeaveRequest): string {
 }
 
 function buildYearLabel(req: LeaveRequest): string {
-  if (req.leave_year_period) return req.leave_year_period.split('/')[0] || req.leave_year_period
   const start = req.adjusted_start_date || req.start_date || req.preferred_start_date
-  return start ? new Date(start).getFullYear().toString() : new Date().getFullYear().toString()
+  const leaveType = String(req.leave_type_key || req.leave_type || '').toLowerCase().replace(/[\s-]+/g, '_')
+  if (leaveType === 'annual' || leaveType === 'annual_leave') {
+    return resolveAnnualLeaveAdviceYear(start, req.leave_year_period)
+  }
+  if (req.leave_year_period) return req.leave_year_period.split('/')[0] || req.leave_year_period
+  return start ? String(start).match(/^(\d{4})/)?.[1] || new Date(start).getFullYear().toString() : new Date().getFullYear().toString()
 }
 
 // ── PDF Download for a single approved leave ──────────────────────────────────

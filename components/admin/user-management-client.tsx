@@ -347,6 +347,8 @@ export default function UserManagementClient({
                     <SelectItem value="staff">Staff</SelectItem>
                     <SelectItem value="department_head">Department Head</SelectItem>
                     <SelectItem value="regional_manager">Regional Manager</SelectItem>
+                    <SelectItem value="research_manager">Research Manager</SelectItem>
+                    <SelectItem value="deputy_research_manager">Deputy Research Manager</SelectItem>
                     <SelectItem value="regional_hr">Regional HR Officer</SelectItem>
                     <SelectItem value="admin">Admin</SelectItem>
                     <SelectItem value="nsp">NSP</SelectItem>
@@ -355,6 +357,8 @@ export default function UserManagementClient({
                     {/* Managing Director and Secretary — only visible to Admin role */}
                     {currentUserRole === "admin" && (
                       <>
+                        <SelectItem value="anniversary_committee">COCOBOD Anniversary Committee</SelectItem>
+                        <SelectItem value="anniv_secretariat">80th Anniversary Secretariat</SelectItem>
                         <SelectItem value="managing_director">Managing Director</SelectItem>
                         <SelectItem value="secretary">Secretary</SelectItem>
                       </>

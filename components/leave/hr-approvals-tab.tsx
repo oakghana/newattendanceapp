@@ -1,6 +1,8 @@
 'use client'
 
 import React, { useState, useEffect, useCallback, useRef } from 'react'
+import useSWR from 'swr'
+import { DEFAULT_PERMANENT_LEAVE_MEMO_CC, buildLeaveMemoCcList, getAdditionalLeaveMemoCc as getAdditionalCcRecipients } from '@/lib/leave-memo-cc'
 import { Card, CardContent } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -16,6 +18,7 @@ import {
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogTitle,
 } from '@/components/ui/dialog'
 import {
@@ -25,8 +28,31 @@ import {
 } from 'lucide-react'
 import { useToast } from '@/hooks/use-toast'
 import { TrackedMemoEditor } from '@/components/memo/tracked-memo-editor'
+import { resolveAnnualLeaveAdviceYear } from '@/lib/leave-planning'
+import { isInterimLeaveMemoContent, normalizeAnnualLeaveMemoContent, syncAnnualLeaveMemoDates } from '@/lib/annual-leave-memo-content'
+import { normalizeMemoThrough, type MemoThroughFields } from '@/lib/leave-memo-through'
+import { calculateAnnualLeaveMemoBreakdown, calculateAnnualLeaveMemoDates, extractAlreadyEnjoyedDays, getNextWorkingDay } from '@/lib/annual-leave-calculator'
+import { resolveEntitlementFromProfile } from '@/lib/annual-leave-entitlement'
+import { formatDateDDMMYYYY } from '@/lib/date-utils'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
+
+interface MemoTableDraft {
+  entitled_label: string
+  granted_days: string
+  start_date: string
+  end_date: string
+  remarks: string
+}
+
+interface MemoTableSavePayload {
+  entitled_label: string
+  granted_days: number
+  start_date: string
+  end_date: string
+  remarks: string
+  manual_granted_days_override?: boolean
+}
 
 interface LeaveRequest {
   id: string
@@ -47,6 +73,19 @@ interface LeaveRequest {
   memo_draft_subject?: string | null
   memo_draft_body?: string | null
   memo_draft_cc?: string | null
+  memo_subject?: string | null
+  memo_body?: string | null
+  memo_reference?: string | null
+  reference_number?: string | null
+  adjustment_breakdown?: {
+    memo_through?: Partial<MemoThroughFields> | null
+    outstanding_days?: number | null
+    public_holiday_days?: number | null
+    prior_leave_days?: number | null
+    travelling_days?: number | null
+    regional_manager_memo_table?: Partial<MemoTableSavePayload & { entitled_days: number; source_start_date: string; source_end_date: string; source_granted_days: number }> | null
+    office_memo_table?: Partial<MemoTableSavePayload & { source_start_date: string; source_end_date: string; source_granted_days: number }> | null
+  } | null
   memo_office_subject?: string | null
   memo_office_body?: string | null
   memo_office_cc?: string | null
@@ -64,8 +103,34 @@ interface LeaveRequest {
     hire_date?: string | null
     date_of_appointment?: string | null
     years_of_service?: number | null
+    staff_category?: string | null
+    rank?: string | null
     departments?: { id: string; name: string; code?: string }
   } | null
+  entitlement_days?: number | null
+  leave_entitlement_days?: number | null
+  outstanding_leave_days_added?: number | null
+  outstanding_leave_days?: number | null
+  holiday_days_deducted?: number | null
+  prior_leave_days_deducted?: number | null
+  hr_approved_start_date?: string | null
+  hr_approved_end_date?: string | null
+  hr_approved_days?: number | null
+  hr_approval_note?: string | null
+  hr_office_reviewer_id?: string | null
+  hr_approver_id?: string | null
+  hr_approver_name?: string | null
+  workflow_route?: string | null
+  assigned_hr_executive?: {
+    id: string
+    first_name: string | null
+    last_name: string | null
+    position: string | null
+    role: string | null
+  } | null
+  hr_signature_data_url?: string | null
+  hr_signature_text?: string | null
+  regional_manager_name?: string | null
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -75,6 +140,12 @@ const fmtDate = (d?: string | null) => {
   const dt = new Date(d)
   if (isNaN(dt.getTime())) return d
   return dt.toLocaleDateString('en-GH', { day: '2-digit', month: 'short', year: 'numeric' })
+}
+
+function isValidPreviewDate(value: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const date = new Date(`${value}T00:00:00.000Z`)
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value
 }
 
 const fmtDateLong = (d?: string | null) => {
@@ -125,17 +196,9 @@ const calcYearsOfService = (user: LeaveRequest['user']): string => {
   return m > 0 ? `${y} yr ${m} mo` : `${y} yr${y !== 1 ? 's' : ''}`
 }
 
-/** Build the "QCC/HRD/AL/2026/XXXX" ref number */
-const buildRefNo = (req: LeaveRequest) => {
-  const year = new Date().getFullYear()
-  const shortId = (req.id || '').replace(/-/g, '').slice(0, 6).toUpperCase()
-  const typeCode = req.leave_type_key === 'annual' ? 'AL'
-    : req.leave_type_key === 'sick' ? 'SL'
-    : req.leave_type_key === 'maternity' ? 'ML'
-    : req.leave_type_key === 'paternity' ? 'PL'
-    : 'LL'
-  return `QCC/HRD/${typeCode}/${year}/${shortId}`
-}
+/** Use HR Records' official reference, or show that it is still pending. */
+const buildRefNo = (req: LeaveRequest) =>
+  String(req.memo_reference || req.reference_number || "").trim() || "Pending HR Records reference"
 
 /** Year portion from leave_year_period, e.g. "2025/2026" → "2025" */
 const leaveYear = (period?: string | null) => {
@@ -143,38 +206,29 @@ const leaveYear = (period?: string | null) => {
   return period.split('/')[0] || period
 }
 
-const MANDATORY_LEAVE_MEMO_CC = [
-  'Managing Director',
-  'Deputy Director-HR',
-  'Deputy Director - Finance',
-  'Audit Manager',
-]
-
-const MANDATORY_LEAVE_MEMO_CC_TEXT = MANDATORY_LEAVE_MEMO_CC.join('\n')
-
-const normalizeCcRecipient = (value: string) => String(value || '').toLowerCase().replace(/\s+/g, ' ').trim()
-
-const getAdditionalLeaveMemoCc = (value?: string | null) => {
-  const mandatory = new Set(MANDATORY_LEAVE_MEMO_CC.map(normalizeCcRecipient))
-  return String(value || '')
-    .split(/[\r\n,]+/)
-    .map((line) => line.trim())
-    .filter((line) => line && !mandatory.has(normalizeCcRecipient(line)))
-    .join('\n')
+const leaveAdviceYear = (req: LeaveRequest) => {
+  const leaveType = String(req.leave_type_key || '').toLowerCase().replace(/[\s-]+/g, '_')
+  if (leaveType === 'annual' || leaveType === 'annual_leave') {
+    return resolveAnnualLeaveAdviceYear(req.adjusted_start_date || req.preferred_start_date, req.leave_year_period)
+  }
+  return leaveYear(req.leave_year_period)
 }
 
-const buildLeaveMemoCc = (value?: string | null) => {
-  const seen = new Set<string>()
-  return [...MANDATORY_LEAVE_MEMO_CC, ...String(value || '').split(/[\r\n,]+/)]
-    .map((line) => line.trim())
-    .filter((line) => {
-      if (!line) return false
-      const key = normalizeCcRecipient(line)
-      if (seen.has(key)) return false
-      seen.add(key)
-      return true
-    })
-    .join('\n')
+const MANDATORY_LEAVE_MEMO_CC = [...DEFAULT_PERMANENT_LEAVE_MEMO_CC]
+
+const getAdditionalLeaveMemoCc = (value?: string | null, permanentCc: readonly string[] = MANDATORY_LEAVE_MEMO_CC) =>
+  getAdditionalCcRecipients(value, permanentCc).join('\n')
+
+const buildLeaveMemoCc = (value?: string | null, permanentCc: readonly string[] = MANDATORY_LEAVE_MEMO_CC) =>
+  buildLeaveMemoCcList(value, permanentCc).join('\n')
+
+type LeaveMemoCcSettingsResponse = { permanentCc: string[] }
+
+async function fetchLeaveMemoCcSettings(url: string): Promise<LeaveMemoCcSettingsResponse> {
+  const response = await fetch(url, { cache: 'no-store' })
+  const result = await response.json().catch(() => ({}))
+  if (!response.ok) throw new Error(result.error || 'Unable to load the permanent CC list.')
+  return result as LeaveMemoCcSettingsResponse
 }
 
 const splitMemoParagraphs = (value?: string | null) =>
@@ -353,7 +407,7 @@ function InlineSignaturePanel({ onSaved }: {
 
 // ── QCC Memo Preview Modal ────────────────────────────────────────────────────
 
-function QccMemoPreviewModal({
+export function QccMemoPreviewModal({
   open,
   onClose,
   req,
@@ -365,6 +419,16 @@ function QccMemoPreviewModal({
   memoSubject,
   memoBody,
   memoCc,
+  memoThrough,
+  previewDescription,
+  permanentCcRecipients,
+  canEditDraft = false,
+  canEditThrough = false,
+  onSaveDraft,
+  draftSaving = false,
+  editReasonRequired = false,
+  editButtonLabel = "Edit memo",
+  saveButtonLabel = "Save draft",
 }: {
   open: boolean
   onClose: () => void
@@ -377,7 +441,25 @@ function QccMemoPreviewModal({
   memoSubject?: string | null
   memoBody?: string | null
   memoCc?: string | null
+  memoThrough?: Partial<MemoThroughFields> | null
+  previewDescription?: string
+  permanentCcRecipients: string[]
+  canEditDraft?: boolean
+  canEditThrough?: boolean
+  onSaveDraft?: (draft: { subject: string; body: string; table?: MemoTableSavePayload; changeReason?: string; through?: MemoThroughFields }) => Promise<boolean>
+  draftSaving?: boolean
+  editReasonRequired?: boolean
+  editButtonLabel?: string
+  saveButtonLabel?: string
 }) {
+  const [editingDraft, setEditingDraft] = useState(false)
+  const [draftSubject, setDraftSubject] = useState("")
+  const [draftBody, setDraftBody] = useState("")
+  const [draftMemoTable, setDraftMemoTable] = useState<MemoTableDraft | null>(null)
+  const [draftChangeReason, setDraftChangeReason] = useState("")
+  const [draftThrough, setDraftThrough] = useState<MemoThroughFields | null>(null)
+  const [savingDraft, setSavingDraft] = useState(false)
+
   // Resolve the best available signature: inline drawn > stored profile
   const resolvedSigDataUrl = signatureDataUrl || storedSignatureDataUrl || null
   const staffName = req.user
@@ -387,52 +469,368 @@ function QccMemoPreviewModal({
   const position = req.user?.position || ''
   const dept = req.user?.departments?.name || ''
   const leaveType = leaveTypeUpper(req.leave_type_key)
-  const yearLabel = leaveYear(req.leave_year_period)
-
-  const startDate = req.adjusted_start_date || req.preferred_start_date
-  const endDate = req.adjusted_end_date || req.preferred_end_date
-  const grantedDays = req.adjusted_days ?? req.requested_days
-  const travelDays = req.travelling_days_added ?? 0
-  const origDaysForModal = req.original_requested_days ?? (grantedDays - travelDays)
-  const wasAdjusted = travelDays > 0 || (req.adjusted_days != null && req.adjusted_days !== req.requested_days)
-  const entitledDays = origDaysForModal
-  const entitledLabel = travelDays > 0
-    ? `${entitledDays} plus ${travelDays} travelling day${travelDays !== 1 ? 's' : ''}`
-    : String(entitledDays)
-
-  // Return to work = day after end date
-  const endDt = endDate ? new Date(endDate) : null
-  let resumeDate = 'N/A'
-  if (endDt && !isNaN(endDt.getTime())) {
-    endDt.setDate(endDt.getDate() + 1)
-    resumeDate = fmtDateOrdinal(endDt.toISOString())
+  const isAnnualMemo = ['annual', 'annual_leave'].includes(String(req.leave_type_key || '').toLowerCase().replace(/[\s-]+/g, '_'))
+  const { data: holidayResponse } = useSWR<{ holidays?: Array<{ holiday_date: string }> }>(
+    open && isAnnualMemo ? "/api/leave/holidays" : null,
+    async (url: string) => {
+      const response = await fetch(url, { cache: "no-store" })
+      if (!response.ok) throw new Error("Could not load public holidays")
+      return response.json()
+    },
+    { revalidateOnFocus: false, shouldRetryOnError: false },
+  )
+  const holidayDates = (holidayResponse?.holidays || []).map((holiday) => String(holiday.holiday_date).slice(0, 10))
+  const startDate = String(req.hr_approved_start_date || req.adjusted_start_date || req.preferred_start_date || '')
+  const profileEntitlement = req.user ? resolveEntitlementFromProfile(req.user).annualLeaveDays : 0
+  const baseEntitlement = Math.max(0, Number(profileEntitlement || req.entitlement_days || req.leave_entitlement_days || req.requested_days || 0))
+  const priorDays = Math.max(0, Number(req.prior_leave_days_deducted ?? req.adjustment_breakdown?.prior_leave_days ?? 0))
+  const hasStoredPriorDeductions = req.prior_leave_days_deducted != null || req.adjustment_breakdown?.prior_leave_days != null
+  const daysAlreadyEnjoyed = hasStoredPriorDeductions
+    ? priorDays
+    : Math.max(0, extractAlreadyEnjoyedDays(req.adjustment_reason || req.memo_draft_body) || 0)
+  const outstandingDays = Math.max(0, Number(req.outstanding_leave_days_added ?? req.outstanding_leave_days ?? req.adjustment_breakdown?.outstanding_days ?? 0))
+  const travelDays = Math.max(0, Number(req.travelling_days_added ?? req.adjustment_breakdown?.travelling_days ?? 2))
+  const annualBreakdown = isAnnualMemo
+    ? calculateAnnualLeaveMemoBreakdown({ baseEntitlementDays: baseEntitlement, daysAlreadyEnjoyed, outstandingDays, travellingDays: travelDays })
+    : null
+  const annualMemoDates = annualBreakdown
+    ? calculateAnnualLeaveMemoDates({
+        startDate,
+        entitlementDays: annualBreakdown.baseEntitlementDays + annualBreakdown.outstandingDays,
+        grantedDays: annualBreakdown.grantedDays,
+        travellingDays: annualBreakdown.travellingDays,
+        holidayDates,
+      })
+    : null
+  const holidayDays = annualMemoDates?.publicHolidayDays || 0
+  const throughDefaults: MemoThroughFields = {
+    title: dept ? `${dept} HEAD` : 'DEPARTMENT HEAD',
+    organization: 'QUALITY CONTROL COMPANY LIMITED',
+    office: dept || 'HEAD OFFICE',
   }
-
-  const remarks = travelDays > 0
-    ? `${travelDays} travelling day(s) added`
-    : req.adjustment_reason || '—'
-
+  const savedThrough = normalizeMemoThrough(memoThrough || req.adjustment_breakdown?.memo_through, throughDefaults)
+  const resolvedThrough = editingDraft && canEditThrough && draftThrough ? draftThrough : savedThrough
+  const isThroughValid = !(editingDraft && canEditThrough && draftThrough) || (
+    draftThrough.title.trim().length > 0 && draftThrough.title.length <= 120
+    && draftThrough.organization.trim().length > 0 && draftThrough.organization.length <= 160
+    && draftThrough.office.trim().length > 0 && draftThrough.office.length <= 120
+  )
+  const computedEndDate = annualMemoDates?.endDate.toISOString().slice(0, 10) || ''
+  const savedEndDate = String(req.hr_approved_end_date || req.adjusted_end_date || '').slice(0, 10)
+  const savedEndMatchesCurrentGrant = Boolean(annualMemoDates)
+    && Number(req.hr_approved_days ?? req.adjusted_days ?? req.requested_days ?? 0) === Number(annualMemoDates?.grantedDays)
+    && savedEndDate === computedEndDate
+  const endDate = isAnnualMemo
+    ? (savedEndMatchesCurrentGrant ? savedEndDate : computedEndDate)
+    : (savedEndDate || req.preferred_end_date || '')
+  const displayedBaseEntitlement = annualBreakdown
+    ? annualBreakdown.baseEntitlementDays + annualBreakdown.daysAlreadyEnjoyed
+    : baseEntitlement
+  const entitledLabel = isAnnualMemo
+    ? [
+        `${displayedBaseEntitlement} day${displayedBaseEntitlement === 1 ? '' : 's'}`,
+        outstandingDays > 0 ? `${outstandingDays} outstanding day${outstandingDays === 1 ? '' : 's'}` : '',
+        travelDays > 0 ? `${travelDays} travelling day${travelDays === 1 ? '' : 's'}` : '',
+        holidayDays > 0 ? `${holidayDays} public holiday day${holidayDays === 1 ? '' : 's'}` : '',
+      ].filter(Boolean).join(' plus ')
+    : String(req.entitlement_days || req.requested_days || 0)
+  const remarksParts = [
+    holidayDays > 0 ? `${holidayDays} public holiday day(s) added to the granted total` : '',
+    priorDays > 0 ? `${priorDays} day(s) given/already enjoyed deducted` : '',
+    travelDays > 0 ? `${travelDays} travelling day(s) added` : '',
+    outstandingDays > 0 ? `${outstandingDays} outstanding day(s) added to entitlement` : '',
+  ].filter(Boolean)
+  const remarks = isAnnualMemo ? Array.from(new Set(remarksParts)).join('; ') || 'No day adjustment applied' : req.adjustment_reason || '—'
+  const savedRegionalTable = req.adjustment_breakdown?.regional_manager_memo_table
+  const savedOfficeTable = req.adjustment_breakdown?.office_memo_table || (savedRegionalTable ? {
+    entitled_label: `${Number(savedRegionalTable.entitled_days || 0)} days`,
+    granted_days: savedRegionalTable.granted_days,
+    start_date: savedRegionalTable.start_date,
+    end_date: savedRegionalTable.end_date,
+    remarks: savedRegionalTable.remarks || '',
+    source_start_date: savedRegionalTable.source_start_date || savedRegionalTable.start_date,
+    source_end_date: savedRegionalTable.source_end_date || savedRegionalTable.end_date,
+    source_granted_days: savedRegionalTable.source_granted_days ?? savedRegionalTable.granted_days,
+    manual_granted_days_override: savedRegionalTable.manual_granted_days_override === true,
+  } : null)
+  const requestStart = String(req.hr_approved_start_date || req.adjusted_start_date || req.preferred_start_date || '').slice(0, 10)
+  const requestEnd = String(req.hr_approved_end_date || req.adjusted_end_date || req.preferred_end_date || '').slice(0, 10)
+  const requestGrantedDays = Math.max(0, Number(req.hr_approved_days || req.adjusted_days || req.requested_days || 0))
+  const savedOfficeTableIsCurrent = Boolean(savedOfficeTable)
+    && String(savedOfficeTable?.source_start_date || '').slice(0, 10) === requestStart
+    && String(savedOfficeTable?.source_end_date || '').slice(0, 10) === requestEnd
+    && Number(savedOfficeTable?.source_granted_days) === requestGrantedDays
+    && Number(savedOfficeTable?.granted_days) === requestGrantedDays
+    && (savedOfficeTable?.manual_granted_days_override === true
+      || (Number(savedOfficeTable?.granted_days) === Number(annualMemoDates?.grantedDays)
+        && String(savedOfficeTable?.end_date || '').slice(0, 10) === computedEndDate))
+  const grantedDays = isAnnualMemo
+    ? Math.max(0, Number(savedOfficeTableIsCurrent ? savedOfficeTable?.granted_days : annualMemoDates?.grantedDays ?? req.requested_days ?? 0))
+    : Number(req.adjusted_days ?? req.requested_days ?? 0)
+  const memoTableDefaults: MemoTableDraft = {
+    entitled_label: String(savedOfficeTableIsCurrent ? savedOfficeTable?.entitled_label ?? entitledLabel : entitledLabel),
+    granted_days: String(savedOfficeTableIsCurrent ? savedOfficeTable?.granted_days ?? grantedDays : grantedDays),
+    start_date: String(savedOfficeTableIsCurrent ? savedOfficeTable?.start_date ?? startDate : startDate).slice(0, 10),
+    end_date: String(savedOfficeTableIsCurrent ? savedOfficeTable?.end_date ?? endDate : endDate).slice(0, 10),
+    remarks: String(savedOfficeTableIsCurrent ? savedOfficeTable?.remarks ?? remarks : remarks),
+  }
+  const activeMemoTable = editingDraft && draftMemoTable ? draftMemoTable : memoTableDefaults
+  const tableStartDate = String(activeMemoTable.start_date).slice(0, 10)
+  const tableEndDate = String(activeMemoTable.end_date).slice(0, 10)
+  const tableGrantedDays = Number(activeMemoTable.granted_days)
+  const manualGrantedDaysOverride = isAnnualMemo && tableGrantedDays !== Number(annualMemoDates?.grantedDays || 0)
+  const requiredReasonLength = manualGrantedDaysOverride ? 10 : 5
+  const tableEntitledLabel = String(activeMemoTable.entitled_label)
+  const tableRemarks = String(activeMemoTable.remarks)
+  const previewYearLabel = isAnnualMemo ? resolveAnnualLeaveAdviceYear(tableStartDate, req.leave_year_period) : leaveAdviceYear(req)
+  const previewResumeDateIso = !isValidPreviewDate(tableEndDate)
+    ? ""
+    : isAnnualMemo
+      ? getNextWorkingDay(tableEndDate, holidayDates).toISOString().slice(0, 10)
+      : new Date(new Date(tableEndDate).setDate(new Date(tableEndDate).getDate() + 1)).toISOString().slice(0, 10)
+  const previewResumeDate = previewResumeDateIso ? formatDateDDMMYYYY(previewResumeDateIso) : 'N/A'
+  const isMemoTableValid = !isAnnualMemo || (
+    tableEntitledLabel.trim().length > 0
+    && tableEntitledLabel.length <= 160
+    && Number.isInteger(tableGrantedDays) && tableGrantedDays >= 1 && tableGrantedDays <= 365
+    && isValidPreviewDate(tableStartDate)
+    && isValidPreviewDate(tableEndDate)
+    && tableEndDate >= tableStartDate
+    && tableRemarks.length <= 1000
+  )
+  const sourceSubject = editingDraft
+    ? draftSubject
+    : String(memoSubject || req.memo_draft_subject || req.memo_subject || '').trim()
+  const sourceBody = editingDraft
+    ? draftBody
+    : String(memoBody || req.memo_draft_body || req.memo_body || '').trim()
+  const containsInterimNotice = isInterimLeaveMemoContent(sourceSubject, sourceBody)
+  const safePreviewSubject = containsInterimNotice ? "" : sourceSubject
+  const safePreviewBody = containsInterimNotice ? "" : sourceBody
+  const annualContent = isAnnualMemo
+    ? normalizeAnnualLeaveMemoContent(previewYearLabel, safePreviewSubject, safePreviewBody)
+    : null
   const refNo = buildRefNo(req)
-  const today = fmtDateOrdinal(new Date().toISOString())
+  const today = formatDateDDMMYYYY(new Date())
   const serial = `${staffSerial.replace(/\s/g, '')}`.toUpperCase() || 'S/N'
-  const previewSubject = String(memoSubject || req.memo_draft_subject || '').trim() || `${leaveType} LEAVE ADVICE FOR ${yearLabel}`
-  const previewParagraphs = splitMemoParagraphs(memoBody || req.memo_draft_body)
-  const hasEditedBody = previewParagraphs.length > 0
-  const previewCc = buildLeaveMemoCc(memoCc || req.memo_draft_cc)
+  const normalizedLeaveType = String(req.leave_type_key || "").toLowerCase().replace(/[\s-]+/g, "_")
+  const defaultPreviewSubject: Record<string, string> = {
+    annual: `ANNUAL LEAVE ADVICE FOR ${previewYearLabel}`,
+    annual_leave: `ANNUAL LEAVE ADVICE FOR ${previewYearLabel}`,
+    casual: "RE: CASUAL LEAVE",
+    sick: "RE: SICK LEAVE",
+    maternity: "RE: MATERNITY LEAVE",
+    paternity: "RE: PATERNITY LEAVE",
+    study: "RE: STUDY LEAVE",
+    compassionate: "RE: COMPASSIONATE LEAVE",
+    part_leave: "RE: PART LEAVE",
+    no_pay: "RE: LEAVE WITHOUT PAY",
+    leave_of_absence: "RE: LEAVE OF ABSENCE",
+  }
+  const previewSubject = annualContent?.subject || safePreviewSubject || defaultPreviewSubject[normalizedLeaveType] || `RE: ${leaveType} LEAVE`
+  const normalizedPreviewBody = annualContent?.body || safePreviewBody
+  const synchronizedAnnualBody = isAnnualMemo
+    ? syncAnnualLeaveMemoDates(normalizedPreviewBody, {
+        leave_start_date: formatDateDDMMYYYY(tableStartDate),
+        leave_end_date: formatDateDDMMYYYY(tableEndDate),
+        return_to_work_date: previewResumeDate,
+        approved_days: tableGrantedDays,
+      })
+    : normalizedPreviewBody
+  const previewBodyForSave = isAnnualMemo ? synchronizedAnnualBody : normalizedPreviewBody
+  const previewParagraphs = splitMemoParagraphs(synchronizedAnnualBody)
+  const previewBodyText = previewParagraphs.join("\n").toLowerCase()
+  const hasResumeLine = /resume\s+(?:duty\s+)?on/i.test(previewBodyText)
+  const hasVacationClosing = /pleasant and relaxing vacation/i.test(previewBodyText)
+  const previewCc = buildLeaveMemoCc(memoCc, permanentCcRecipients)
     .split('\n')
     .filter(Boolean)
 
+  const beginEditingDraft = () => {
+    setDraftSubject(previewSubject)
+    setDraftBody(previewBodyForSave)
+    setDraftMemoTable({ ...memoTableDefaults })
+    setDraftThrough({ ...savedThrough })
+    setDraftChangeReason("")
+    setEditingDraft(true)
+  }
+
+  const saveEditedDraft = async () => {
+    if (!onSaveDraft || !isMemoTableValid || !isThroughValid || (editReasonRequired && draftChangeReason.trim().length < requiredReasonLength)) return
+    setSavingDraft(true)
+    try {
+      const saved = await onSaveDraft({
+        subject: previewSubject,
+        body: previewBodyForSave,
+        ...(editReasonRequired ? { changeReason: draftChangeReason.trim() } : {}),
+        ...(canEditThrough && draftThrough ? {
+          through: {
+            title: draftThrough.title.trim(),
+            organization: draftThrough.organization.trim(),
+            office: draftThrough.office.trim(),
+          },
+        } : {}),
+        ...(isAnnualMemo ? {
+          table: {
+            entitled_label: tableEntitledLabel.trim(),
+            granted_days: tableGrantedDays,
+            start_date: tableStartDate,
+            end_date: tableEndDate,
+            remarks: tableRemarks.trim(),
+            manual_granted_days_override: tableGrantedDays !== Number(annualBreakdown?.grantedDays || 0),
+          },
+        } : {}),
+      })
+      if (saved) setEditingDraft(false)
+    } finally {
+      setSavingDraft(false)
+    }
+  }
+  const closePreview = () => {
+    setEditingDraft(false)
+    onClose()
+  }
+
   return (
-    <Dialog open={open} onOpenChange={v => !v && onClose()}>
+    <Dialog open={open} onOpenChange={(value) => { if (!value) closePreview() }}>
       <DialogContent className="max-w-3xl max-h-[94vh] overflow-y-auto p-0 bg-white">
         {/* Chrome top bar */}
         <div className="flex items-center justify-between px-5 py-3 border-b border-slate-200 bg-slate-50 sticky top-0 z-10">
           <div>
-            <DialogTitle className="text-sm font-semibold text-slate-800">Memo Preview</DialogTitle>
-            <p className="text-xs text-slate-500">Official QCC/COCOBOD leave advice — review before approving</p>
+            <DialogTitle className="text-sm font-semibold text-slate-800">Final Leave Memo Preview</DialogTitle>
+            <DialogDescription className="text-xs text-slate-500">{previewDescription || "Official QCC/COCOBOD leave advice — review before approving"}</DialogDescription>
           </div>
-          <button onClick={onClose} className="text-slate-400 hover:text-slate-700 text-xl leading-none font-light">&times;</button>
+          <button type="button" aria-label="Close memo preview" onClick={closePreview} className="text-slate-400 hover:text-slate-700 text-xl leading-none font-light">&times;</button>
         </div>
+
+        {editingDraft && canEditDraft && (
+          <div className="grid gap-3 border-b border-slate-200 bg-slate-50 px-5 py-4">
+            <div className="space-y-1">
+              <label htmlFor={`memo-preview-subject-${req.id}`} className="text-xs font-semibold text-slate-700">Memo subject</label>
+              <Input
+                id={`memo-preview-subject-${req.id}`}
+                value={draftSubject}
+                onChange={(event) => setDraftSubject(event.target.value)}
+                maxLength={200}
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor={`memo-preview-body-${req.id}`} className="text-xs font-semibold text-slate-700">Memo body</label>
+              <Textarea
+                id={`memo-preview-body-${req.id}`}
+                value={draftBody}
+                onChange={(event) => setDraftBody(event.target.value)}
+                rows={7}
+                maxLength={20000}
+                className="resize-y bg-white"
+              />
+            </div>
+            {canEditThrough && draftThrough && (
+              <fieldset className="grid gap-3 rounded-lg border border-slate-200 bg-white p-3 sm:grid-cols-3">
+                <legend className="px-1 text-xs font-semibold text-slate-700">THRO (through) section</legend>
+                <div className="space-y-1">
+                  <label htmlFor={`memo-through-title-${req.id}`} className="text-xs font-medium text-slate-600">Title</label>
+                  <Input
+                    id={`memo-through-title-${req.id}`}
+                    value={draftThrough.title}
+                    maxLength={120}
+                    aria-invalid={draftThrough.title.trim().length === 0}
+                    onChange={(event) => setDraftThrough((current) => ({ ...(current || savedThrough), title: event.target.value }))}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor={`memo-through-organization-${req.id}`} className="text-xs font-medium text-slate-600">Organization</label>
+                  <Input
+                    id={`memo-through-organization-${req.id}`}
+                    value={draftThrough.organization}
+                    maxLength={160}
+                    aria-invalid={draftThrough.organization.trim().length === 0}
+                    onChange={(event) => setDraftThrough((current) => ({ ...(current || savedThrough), organization: event.target.value }))}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor={`memo-through-office-${req.id}`} className="text-xs font-medium text-slate-600">Office / region</label>
+                  <Input
+                    id={`memo-through-office-${req.id}`}
+                    value={draftThrough.office}
+                    maxLength={120}
+                    aria-invalid={draftThrough.office.trim().length === 0}
+                    onChange={(event) => setDraftThrough((current) => ({ ...(current || savedThrough), office: event.target.value }))}
+                  />
+                </div>
+              </fieldset>
+            )}
+            {isAnnualMemo && (
+              <fieldset className="grid gap-3 rounded-lg border border-slate-200 bg-white p-3 sm:grid-cols-2">
+                <legend className="px-1 text-xs font-semibold text-slate-700">Annual leave table fields</legend>
+                <div className="space-y-1">
+                  <label htmlFor={`memo-table-entitled-${req.id}`} className="text-xs font-medium text-slate-600">Number of Days Entitled</label>
+                  <Input
+                    id={`memo-table-entitled-${req.id}`}
+                    value={draftMemoTable?.entitled_label ?? memoTableDefaults.entitled_label}
+                    maxLength={160}
+                    onChange={(event) => setDraftMemoTable((current) => ({ ...(current || memoTableDefaults), entitled_label: event.target.value }))}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor={`memo-table-granted-${req.id}`} className="text-xs font-medium text-slate-600">Number of Days Granted</label>
+                  <Input
+                    id={`memo-table-granted-${req.id}`}
+                    type="number"
+                    min={1}
+                    max={365}
+                    step={1}
+                    value={draftMemoTable?.granted_days ?? memoTableDefaults.granted_days}
+                    onChange={(event) => setDraftMemoTable((current) => ({ ...(current || memoTableDefaults), granted_days: event.target.value }))}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor={`memo-table-start-${req.id}`} className="text-xs font-medium text-slate-600">From</label>
+                  <Input
+                    id={`memo-table-start-${req.id}`}
+                    type="date"
+                    value={draftMemoTable?.start_date ?? memoTableDefaults.start_date}
+                    onChange={(event) => setDraftMemoTable((current) => ({ ...(current || memoTableDefaults), start_date: event.target.value }))}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor={`memo-table-end-${req.id}`} className="text-xs font-medium text-slate-600">To</label>
+                  <Input
+                    id={`memo-table-end-${req.id}`}
+                    type="date"
+                    value={draftMemoTable?.end_date ?? memoTableDefaults.end_date}
+                    onChange={(event) => setDraftMemoTable((current) => ({ ...(current || memoTableDefaults), end_date: event.target.value }))}
+                  />
+                </div>
+                <div className="space-y-1 sm:col-span-2">
+                  <label htmlFor={`memo-table-remarks-${req.id}`} className="text-xs font-medium text-slate-600">Remarks</label>
+                  <Textarea
+                    id={`memo-table-remarks-${req.id}`}
+                    value={draftMemoTable?.remarks ?? memoTableDefaults.remarks}
+                    rows={2}
+                    maxLength={1000}
+                    onChange={(event) => setDraftMemoTable((current) => ({ ...(current || memoTableDefaults), remarks: event.target.value }))}
+                  />
+                </div>
+              </fieldset>
+            )}
+            {editReasonRequired && (
+              <div className="space-y-1">
+                <label htmlFor={`memo-amendment-reason-${req.id}`} className="text-xs font-semibold text-slate-700">Reason for approved memo amendment</label>
+                <Textarea
+                  id={`memo-amendment-reason-${req.id}`}
+                  value={draftChangeReason}
+                  onChange={(event) => setDraftChangeReason(event.target.value)}
+                  rows={2}
+                  maxLength={1000}
+                  aria-required="true"
+                  placeholder={manualGrantedDaysOverride ? "Explain the manual granted-day exception (at least 10 characters)." : "Record why this approved memo is being amended."}
+                />
+                <p className="text-xs text-muted-foreground">{manualGrantedDaysOverride ? "Manual granted-day overrides require a longer reason." : "Enter at least 5 characters."}</p>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* ── A4 Document ───────────────────────────────────────────────── */}
         <div className="px-10 py-7 font-sans text-[12.5px] text-slate-900 leading-[1.6] bg-white">
@@ -440,7 +838,6 @@ function QccMemoPreviewModal({
           {/* ── Letterhead ─────────────────────────────────────────────── */}
           <div className="flex items-start justify-between">
             {/* Logo left */}
-            {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src="/logos/qcc-logo.png"
               alt="QCC Logo"
@@ -485,10 +882,10 @@ function QccMemoPreviewModal({
           <div className="mt-3 text-[12px]">
             <p>
               <span className="font-bold">THRO:</span>
-              <span className="font-semibold ml-2 uppercase">{dept ? `${dept} HEAD` : 'DEPARTMENT HEAD'}</span>
+              <span className="font-semibold ml-2 uppercase">{resolvedThrough.title}</span>
             </p>
-            <p className="ml-12 font-semibold uppercase">QUALITY CONTROL COMPANY LIMITED</p>
-            <p className="ml-12 uppercase text-slate-600">{dept}</p>
+            <p className="ml-12 font-semibold uppercase">{resolvedThrough.organization}</p>
+            <p className="ml-12 uppercase text-slate-600">{resolvedThrough.office}</p>
           </div>
 
           {/* Subject — bold + underline, green */}
@@ -500,22 +897,13 @@ function QccMemoPreviewModal({
 
           {/* Body */}
           <div className="mt-4 space-y-3 text-[12.5px]">
-            {hasEditedBody ? previewParagraphs.map((paragraph, index) => (
+            {previewParagraphs.map((paragraph, index) => (
               <p key={`memo-paragraph-${index}`} className="whitespace-pre-wrap">{paragraph}</p>
-            )) : (
-              <>
-                <p>
-                  In accordance with COCOBOD&apos;s vacation leave policy, we wish to inform you that approval has been
-                  granted for you to proceed on your {leaveTypeLabel(req.leave_type_key).toLowerCase()} leave in respect
-                  of the year January to December {yearLabel}.
-                </p>
-                <p>Your leave details are shown below.</p>
-              </>
-            )}
+            ))}
           </div>
 
           {/* Leave details table */}
-          {!hasEditedBody && <div className="mt-4 border border-slate-300 rounded overflow-hidden text-[12px]">
+          {isAnnualMemo && <div className="mt-4 border border-slate-300 rounded overflow-hidden text-[12px]">
             <table className="w-full border-collapse">
               <thead>
                 <tr className="border-b border-slate-300 bg-slate-50">
@@ -532,15 +920,15 @@ function QccMemoPreviewModal({
               </thead>
               <tbody>
                 <tr className="border-b border-slate-200">
-                  <td className="px-3 py-2 border-r border-slate-200">{entitledLabel}</td>
-                  <td className="px-3 py-2 border-r border-slate-200 font-semibold">{grantedDays}</td>
-                  <td className="px-3 py-2 border-r border-slate-200">{fmtDateOrdinal(startDate)}</td>
-                  <td className="px-3 py-2 border-r border-slate-200">{fmtDateOrdinal(endDate)}</td>
-                  <td className="px-3 py-2 text-slate-600">{remarks}</td>
+                  <td className="px-3 py-2 border-r border-slate-200">{tableEntitledLabel}</td>
+                  <td className="px-3 py-2 border-r border-slate-200 font-semibold">{tableGrantedDays || "—"}</td>
+                  <td className="px-3 py-2 border-r border-slate-200">{formatDateDDMMYYYY(tableStartDate)}</td>
+                  <td className="px-3 py-2 border-r border-slate-200">{formatDateDDMMYYYY(tableEndDate)}</td>
+                  <td className="px-3 py-2 text-slate-600">{tableRemarks}</td>
                 </tr>
                 <tr className="bg-slate-50/60">
                   <td className="px-3 py-1.5 border-r border-slate-200" />
-                  <td className="px-3 py-1.5 border-r border-slate-200 font-bold">{grantedDays}</td>
+                  <td className="px-3 py-1.5 border-r border-slate-200 font-bold">{tableGrantedDays || "—"}</td>
                   <td colSpan={3} className="px-3 py-1.5" />
                 </tr>
               </tbody>
@@ -548,18 +936,10 @@ function QccMemoPreviewModal({
           </div>}
 
           {/* Resume duty */}
-          {!hasEditedBody && <div className="mt-4 text-[12.5px]">
-            <p>You are to resume duty on <span className="font-semibold">{resumeDate}</span>.</p>
-            <p className="mt-2">We wish you a pleasant and relaxing vacation.</p>
+          {isAnnualMemo && (!hasResumeLine || !hasVacationClosing) && <div className="mt-4 text-[12.5px]">
+            {!hasResumeLine && <p>You are to resume duty on <span className="font-semibold">{previewResumeDate}</span>.</p>}
+            {!hasVacationClosing && <p className="mt-2">We wish you a pleasant and relaxing vacation.</p>}
           </div>}
-
-          {/* Adjustment line if applicable */}
-          {!hasEditedBody && wasAdjusted && (
-            <div className="mt-1 text-[12px] text-slate-600">
-              <p>Adjustment Details: {grantedDays} working days approved</p>
-            </div>
-          )}
-
 
 
           {/* Signature block */}
@@ -567,8 +947,7 @@ function QccMemoPreviewModal({
             {/* Signature image or typed name */}
             <div className="min-h-[48px] flex items-end mb-1">
               {resolvedSigDataUrl ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
+                  <img
                   src={resolvedSigDataUrl}
                   alt="HR Signature"
                   className="max-h-12 max-w-[180px] object-contain"
@@ -602,8 +981,23 @@ function QccMemoPreviewModal({
         </div>
 
         {/* Modal footer */}
-        <div className="px-6 pb-5 pt-3 flex justify-end border-t border-slate-100 bg-slate-50 sticky bottom-0">
-          <Button size="sm" variant="outline" onClick={onClose} className="text-sm">Close Preview</Button>
+        <div className="px-6 pb-5 pt-3 flex flex-wrap items-center justify-end gap-2 border-t border-slate-100 bg-slate-50 sticky bottom-0">
+          {canEditDraft && !editingDraft && (
+            <Button type="button" size="sm" variant="outline" onClick={beginEditingDraft} className="mr-auto">
+              {editButtonLabel}
+            </Button>
+          )}
+          {canEditDraft && editingDraft && (
+            <>
+              <Button type="button" size="sm" variant="outline" onClick={() => setEditingDraft(false)} disabled={savingDraft || draftSaving}>
+                Cancel edit
+              </Button>
+              <Button type="button" size="sm" onClick={() => void saveEditedDraft()} disabled={savingDraft || draftSaving || !draftSubject.trim() || !draftBody.trim() || !isMemoTableValid || !isThroughValid || (editReasonRequired && draftChangeReason.trim().length < requiredReasonLength)}>
+                {savingDraft || draftSaving ? "Saving…" : saveButtonLabel}
+              </Button>
+            </>
+          )}
+          <Button size="sm" variant="outline" onClick={closePreview} className="text-sm">Close Preview</Button>
         </div>
       </DialogContent>
     </Dialog>
@@ -625,6 +1019,7 @@ function HrApprovalCard({
   onInlineSigSaved,
   signerName,
   signerPosition,
+  permanentCcRecipients,
 }: {
   req: LeaveRequest
   expanded: boolean
@@ -638,15 +1033,34 @@ function HrApprovalCard({
   onInlineSigSaved: (dataUrl: string | null, text: string | null, mode: string) => void
   signerName: string
   signerPosition: string
+  permanentCcRecipients: string[]
 }) {
   const [note, setNote] = useState('')
   const [previewOpen, setPreviewOpen] = useState(false)
-  const [memoSubject, setMemoSubject] = useState(req.memo_draft_subject || '')
-  const [memoBody, setMemoBody] = useState(req.memo_draft_body || '')
-  const [memoCc, setMemoCc] = useState(getAdditionalLeaveMemoCc(req.memo_draft_cc || ''))
-  const originalSubject = req.memo_office_subject || req.memo_draft_subject || ''
-  const originalBody = req.memo_office_body || req.memo_draft_body || ''
-  const originalCc = getAdditionalLeaveMemoCc(req.memo_office_cc || req.memo_draft_cc || '')
+  const isAnnualRequest = ['annual', 'annual_leave'].includes(String(req.leave_type_key || '').toLowerCase().replace(/[\s-]+/g, '_'))
+  const annualMemoYear = isAnnualRequest ? leaveAdviceYear(req) : ''
+  const draftSubjectSource = String(req.memo_draft_subject || req.memo_subject || '')
+  const draftBodySource = String(req.memo_draft_body || req.memo_body || '')
+  const draftIsInterim = isInterimLeaveMemoContent(draftSubjectSource, draftBodySource)
+  const safeDraftSubject = draftIsInterim ? '' : draftSubjectSource
+  const safeDraftBody = draftIsInterim ? '' : draftBodySource
+  const officeSubjectSource = String(req.memo_office_subject || req.memo_draft_subject || req.memo_subject || '')
+  const officeBodySource = String(req.memo_office_body || req.memo_draft_body || req.memo_body || '')
+  const officeDraftIsInterim = isInterimLeaveMemoContent(officeSubjectSource, officeBodySource)
+  const safeOfficeSubject = officeDraftIsInterim ? '' : officeSubjectSource
+  const safeOfficeBody = officeDraftIsInterim ? '' : officeBodySource
+  const normalizedAnnualDraft = isAnnualRequest
+    ? normalizeAnnualLeaveMemoContent(annualMemoYear, safeDraftSubject, safeDraftBody)
+    : null
+  const normalizedOfficeDraft = isAnnualRequest
+    ? normalizeAnnualLeaveMemoContent(annualMemoYear, safeOfficeSubject, safeOfficeBody)
+    : null
+  const [memoSubject, setMemoSubject] = useState(normalizedAnnualDraft?.subject || safeDraftSubject)
+  const [memoBody, setMemoBody] = useState(normalizedAnnualDraft?.body || safeDraftBody)
+  const [memoCc, setMemoCc] = useState(getAdditionalLeaveMemoCc(req.memo_draft_cc || '', permanentCcRecipients))
+  const originalSubject = normalizedOfficeDraft?.subject || safeOfficeSubject
+  const originalBody = normalizedOfficeDraft?.body || safeOfficeBody
+  const originalCc = getAdditionalLeaveMemoCc(req.memo_office_cc || req.memo_draft_cc || '', permanentCcRecipients)
   
   // HR executive date override state
   const [overrideMode, setOverrideMode] = useState(false)
@@ -659,6 +1073,9 @@ function HrApprovalCard({
     : 'Unknown Staff'
   const dept = req.user?.departments?.name || ''
   const position = req.user?.position || ''
+  const assignedHrApprover = req.assigned_hr_executive
+    ? `${req.assigned_hr_executive.first_name || ""} ${req.assigned_hr_executive.last_name || ""}`.trim() || req.hr_approver_name || "Assigned HR approver"
+    : req.hr_approver_name || (req.hr_approver_id ? "Assigned HR approver" : "Unassigned")
   const leaveType = leaveTypeLabel(req.leave_type_key)
   const yearsOfService = calcYearsOfService(req.user)
 
@@ -674,6 +1091,14 @@ function HrApprovalCard({
   const sigReady = hasStoredSignature || (inlineSig && (inlineSig.dataUrl || inlineSig.text))
   const previewSigDataUrl = storedSignatureDataUrl || inlineSig?.dataUrl || null
   const previewSigText = inlineSig?.text || null
+  const memoPreviewRequest = overrideMode
+    ? {
+        ...req,
+        adjusted_start_date: hrStartDate || req.adjusted_start_date || req.preferred_start_date,
+        adjusted_end_date: hrEndDate || req.adjusted_end_date || req.preferred_end_date,
+        adjusted_days: hrDays ? Number(hrDays) : req.adjusted_days,
+      }
+    : req
 
   return (
     <>
@@ -685,6 +1110,7 @@ function HrApprovalCard({
               <p className="font-bold text-base text-slate-800 uppercase tracking-wide">{staffName}</p>
               <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
                 <span className="text-xs text-slate-500">{dept}{position ? ` · ${position}` : ''} · {leaveType}</span>
+                <span className="text-xs font-medium text-indigo-700">Assigned HR approver: {assignedHrApprover}</span>
                 {yearsOfService !== '—' && (
                   <span className="flex items-center gap-1 text-xs text-indigo-600 font-medium">
                     <Clock className="h-3 w-3" />{yearsOfService} service
@@ -851,9 +1277,9 @@ function HrApprovalCard({
               onBodyChange={setMemoBody}
               onCcChange={setMemoCc}
               showCc
-              fixedCcRecipients={MANDATORY_LEAVE_MEMO_CC}
-              bodyLabel="Leave information"
-              bodyPlaceholder="Edit the leave information before signing."
+              fixedCcRecipients={permanentCcRecipients}
+              bodyLabel="Memo body"
+              bodyPlaceholder="Edit the final memo body before signing."
               ccLabel="Additional CC"
               ccPlaceholder="Add any other people to copy"
               bodyRows={7}
@@ -862,12 +1288,12 @@ function HrApprovalCard({
             {/* Approval note */}
             <div>
               <label className="text-xs font-semibold text-slate-600 block mb-1">
-                Note <span className="font-normal text-slate-400">(required for rejection)</span>
+                HR Office correction note <span className="font-normal text-slate-400">(required to return)</span>
               </label>
               <Textarea
                 value={note}
                 onChange={e => setNote(e.target.value)}
-                placeholder="Add a note..."
+                placeholder="Explain what HR Leave Office should correct before resubmitting."
                 className="text-sm h-20 resize-none"
               />
             </div>
@@ -893,7 +1319,7 @@ function HrApprovalCard({
                 onClick={() => onReject(note)}
               >
                 {processing ? <Loader2 className="h-3 w-3 animate-spin" /> : <XCircle className="h-3 w-3" />}
-                Reject
+                Return to HR Office
               </Button>
               <Button
                 size="sm"
@@ -914,7 +1340,7 @@ function HrApprovalCard({
                         hr_approved_days: hrDays ? Number(hrDays) : null
                       })
                     : null
-                  onApprove(note, dateOverride, memoSubject, memoBody, buildLeaveMemoCc(memoCc))
+                  onApprove(note, dateOverride, memoSubject, memoBody, getAdditionalLeaveMemoCc(memoCc, permanentCcRecipients))
                 }}
               >
                 {processing ? <Loader2 className="h-3 w-3 animate-spin" /> : <CheckCircle2 className="h-3 w-3" />}
@@ -929,7 +1355,7 @@ function HrApprovalCard({
       <QccMemoPreviewModal
         open={previewOpen}
         onClose={() => setPreviewOpen(false)}
-        req={req}
+        req={memoPreviewRequest}
         signerName={signerName}
         signerPosition={signerPosition}
         signatureDataUrl={previewSigDataUrl}
@@ -938,7 +1364,9 @@ function HrApprovalCard({
         memoSubject={memoSubject}
         memoBody={memoBody}
         memoCc={memoCc}
-      />
+        memoThrough={req.adjustment_breakdown?.memo_through}
+        permanentCcRecipients={permanentCcRecipients}
+/>
     </>
   )
 }
@@ -947,6 +1375,14 @@ function HrApprovalCard({
 
 export function HrApprovalsTab() {
   const { toast } = useToast()
+  const { data: memoCcSettings } = useSWR<LeaveMemoCcSettingsResponse>(
+    "/api/leave/memo-cc-settings",
+    fetchLeaveMemoCcSettings,
+    { revalidateOnFocus: false, shouldRetryOnError: false },
+  )
+  const permanentCcRecipients = Array.isArray(memoCcSettings?.permanentCc)
+    ? memoCcSettings.permanentCc
+    : MANDATORY_LEAVE_MEMO_CC
 
   const [requests, setRequests] = useState<LeaveRequest[]>([])
   const [loading, setLoading] = useState(true)
@@ -1123,7 +1559,7 @@ export function HrApprovalsTab() {
         note: note || undefined,
         memo_draft_subject: subject || undefined,
         memo_draft_body: body || undefined,
-        memo_draft_cc: cc || undefined,
+        memo_draft_cc: cc ?? undefined,
         hr_signature_mode: inlineSig?.mode || undefined,
         hr_signature_text: inlineSig?.text || undefined,
         hr_signature_data_url: inlineSig?.dataUrl || undefined,
@@ -1179,10 +1615,10 @@ export function HrApprovalsTab() {
     }
   }
 
-  // ── Reject ────────────────────────────────────────────────────────────────
+  // ── Reject ──────────────���─────────────────────────────────────────────────
   const handleReject = async (reqId: string, note: string) => {
     if (!note.trim()) {
-      toast({ title: 'Note required', description: 'Please enter a reason before rejecting.', variant: 'destructive' })
+      toast({ title: 'Correction note required', description: 'Explain what the HR Leave Office must correct before resubmitting.', variant: 'destructive' })
       return
     }
     try {
@@ -1202,10 +1638,10 @@ export function HrApprovalsTab() {
             variant: 'destructive',
           })
         } else {
-          throw new Error(data.error || 'Rejection failed')
+          throw new Error(data.error || 'Could not return this memo for correction')
         }
       } else {
-        toast({ title: 'Leave Rejected', description: data.message || 'Request rejected.' })
+        toast({ title: 'Memo returned to HR Office', description: data.message || 'The memo is back in the HR Leave Office queue for corrections.' })
         setExpandedId(null)
         fetchRequests()
       }
@@ -1347,9 +1783,10 @@ export function HrApprovalsTab() {
                 if (!dataUrl && !text) { setInlineSig(null); return }
                 setInlineSig({ dataUrl, text, mode })
               }}
-              signerName={signerName}
-              signerPosition={signerPosition}
-            />
+  signerName={signerName}
+  signerPosition={signerPosition}
+  permanentCcRecipients={permanentCcRecipients}
+/>
           ))}
         </div>
       )}

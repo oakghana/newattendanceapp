@@ -28,6 +28,7 @@ export const HR_OFFICE_DATE_EDIT_STATUSES: string[] = [
   "pending_hr_leave_processing",
   "manager_confirmed",
   "hr_office_forwarded",
+  "hr_rejected",
 ]
 
 /** Regional annual leave: Regional HR may change dates until the Regional Manager approves. */

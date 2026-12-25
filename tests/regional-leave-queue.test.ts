@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 import {
   getSavedRegionalReference,
   isRegionalAnnualApprovedReview,
+  isRegionalAnnualAwaitingHrReference,
   isRegionalAnnualMissingReferenceReview,
   isRegionalAnnualReadyForApproval,
   isRegionalManagerApprovalStageOpen,
@@ -92,6 +93,33 @@ describe("regional annual leave queue stages", () => {
     }
 
     expect(isRegionalAnnualMissingReferenceReview(request)).toBe(true)
+    expect(isRegionalAnnualReadyForApproval(request)).toBe(false)
+  })
+
+  it("surfaces annual requests awaiting Regional HR reference without making them ready", () => {
+    const request = {
+      leave_type_key: "annual",
+      workflow_route: "regional",
+      status: "pending_regional_hr_review",
+      workflow_stage: "regional_hr_review",
+      memo_reference: null,
+    }
+
+    expect(isRegionalAnnualAwaitingHrReference(request)).toBe(true)
+    expect(isRegionalAnnualMissingReferenceReview(request)).toBe(false)
+    expect(isRegionalAnnualReadyForApproval(request)).toBe(false)
+  })
+
+  it("does not surface HR-stage requests when a reference is already recorded", () => {
+    const request = {
+      leave_type_key: "annual",
+      workflow_route: "regional",
+      status: "pending_regional_hr_review",
+      workflow_stage: "regional_hr_review",
+      memo_reference: "REG-2027-019",
+    }
+
+    expect(isRegionalAnnualAwaitingHrReference(request)).toBe(false)
     expect(isRegionalAnnualReadyForApproval(request)).toBe(false)
   })
 

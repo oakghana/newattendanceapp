@@ -59,6 +59,10 @@ export async function GET(request: NextRequest) {
       workflow_route,
       workflow_stage,
       hod_decision,
+      hod_reviewer_name,
+      hr_office_reviewer_id,
+      hr_office_reviewer_name,
+      hr_office_reviewed_at,
       staff_category,
       created_at,
       submitted_at,
@@ -154,8 +158,9 @@ export async function GET(request: NextRequest) {
     const hrSignatureRegistryMap: Record<string, string> = {}
 
     if (hrApproverIds.length > 0) {
-      // Primary: user_profiles for name, position, current signature
-      const { data: hrUsers } = await supabase
+      // Resolve only approvers already assigned on the caller-visible request rows;
+      // session RLS can otherwise hide the name needed to display the assignment.
+      const { data: hrUsers } = await admin
         .from("user_profiles")
         .select("id, first_name, last_name, position, signature_data_url")
         .in("id", hrApproverIds)

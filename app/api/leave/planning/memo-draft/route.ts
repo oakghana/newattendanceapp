@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server"
 import { createAdminClient, createClient } from "@/lib/supabase/server"
 import { isAnnualLeave } from "@/lib/hr-workflow"
-import { calculateAnnualLeaveMemoDates } from "@/lib/annual-leave-calculator"
+import { calculateAnnualLeaveMemoBreakdown, calculateAnnualLeaveMemoDates, extractAlreadyEnjoyedDays } from "@/lib/annual-leave-calculator"
+import { resolveEntitlementFromProfile } from "@/lib/annual-leave-entitlement"
 import { validateMemoThrough } from "@/lib/leave-memo-through"
 import {
   getSavedRegionalReference,
@@ -88,7 +89,7 @@ export async function POST(request: Request) {
 
     const { data: leaveRequest, error: leaveError } = await admin
       .from("leave_plan_requests")
-      .select("id, user_id, workflow_route, workflow_stage, leave_type_key, status, hod_decision, is_archived, memo_reference, regional_manager_approved_at, preferred_start_date, preferred_end_date, adjusted_start_date, adjusted_end_date, adjustment_breakdown")
+      .select("id, user_id, workflow_route, workflow_stage, leave_type_key, status, hod_decision, is_archived, memo_reference, regional_manager_approved_at, preferred_start_date, preferred_end_date, adjusted_start_date, adjusted_end_date, requested_days, adjusted_days, entitlement_days, outstanding_leave_days_added, holiday_days_deducted, prior_leave_days_deducted, travelling_days_added, adjustment_reason, memo_draft_body, adjustment_breakdown")
       .eq("id", requestId)
       .maybeSingle()
     if (leaveError) return NextResponse.json({ error: "Unable to load the leave request." }, { status: 500 })
@@ -109,13 +110,18 @@ export async function POST(request: Request) {
     if (!isValidIsoDate(sourceStartDate) || !isValidIsoDate(sourceEndDate) || sourceEndDate < sourceStartDate) {
       return NextResponse.json({ error: "The saved leave period is invalid. Ask Regional HR to correct the dates before editing the memo." }, { status: 409 })
     }
+    const { data: holidayRows } = await admin.from("ghana_public_holidays").select("holiday_date")
+    const holidayDates = (holidayRows || []).map((row: any) => String(row.holiday_date).slice(0, 10))
     const memoTableEndDate = calculateAnnualLeaveMemoDates({
       startDate: sourceStartDate,
       entitlementDays: memoTableEntitledDays,
       grantedDays: memoTableGrantedDays,
       daysAlreadyEnjoyed: 0,
       travellingDays: 0,
+      holidayDates,
+      grantedDaysIncludesPublicHolidays: true,
     }).endDate.toISOString().slice(0, 10)
+    const publicHolidayDaysAdded = countPublicHolidayDaysInRange(sourceStartDate, memoTableEndDate, holidayDates)
     const managerMemoTable = {
       entitled_days: memoTableEntitledDays,
       granted_days: memoTableGrantedDays,
@@ -124,15 +130,42 @@ export async function POST(request: Request) {
       end_date: memoTableEndDate,
       source_start_date: sourceStartDate,
       source_end_date: sourceEndDate,
+      source_granted_days: memoTableGrantedDays,
+      manual_granted_days_override: memoTable.manual_granted_days_override === true,
       saved_at: new Date().toISOString(),
     }
 
     const { data: staffProfile, error: staffProfileError } = await admin
       .from("user_profiles")
-      .select("assigned_location_id, region_id")
+      .select("assigned_location_id, region_id, staff_category, date_of_appointment, hire_date, years_of_service, position, annual_leave_days")
       .eq("id", leaveRequest.user_id)
       .maybeSingle()
     if (staffProfileError || !staffProfile) return NextResponse.json({ error: "Staff location could not be verified." }, { status: 404 })
+
+    const existingBreakdown = leaveRequest.adjustment_breakdown && typeof leaveRequest.adjustment_breakdown === "object" && !Array.isArray(leaveRequest.adjustment_breakdown)
+      ? leaveRequest.adjustment_breakdown as Record<string, unknown>
+      : {}
+    const priorDays = Math.max(0, Number(leaveRequest.prior_leave_days_deducted ?? existingBreakdown.prior_leave_days ?? 0))
+    const hasStoredPriorDays = leaveRequest.prior_leave_days_deducted != null || existingBreakdown.prior_leave_days != null
+    const daysAlreadyEnjoyed = hasStoredPriorDays
+      ? priorDays
+      : Math.max(0, Number(extractAlreadyEnjoyedDays(leaveRequest.adjustment_reason || leaveRequest.memo_draft_body) || 0))
+    const outstandingDays = Math.max(0, Number(leaveRequest.outstanding_leave_days_added ?? existingBreakdown.outstanding_days ?? 0))
+    const travellingDays = Math.max(0, Number(leaveRequest.travelling_days_added ?? existingBreakdown.travelling_days ?? 2))
+    const profileEntitlement = resolveEntitlementFromProfile(staffProfile).annualLeaveDays
+    const baseEntitlement = Math.max(0, Number(profileEntitlement || leaveRequest.entitlement_days || leaveRequest.requested_days || 0))
+    const expectedGrantedDays = calculateAnnualLeaveMemoBreakdown({
+      baseEntitlementDays: baseEntitlement,
+      daysAlreadyEnjoyed,
+      outstandingDays,
+      travellingDays,
+    }).grantedDays + publicHolidayDaysAdded
+    if (memoTable.manual_granted_days_override !== true && memoTableGrantedDays !== expectedGrantedDays) {
+      return NextResponse.json({ error: `Granted days must match the annual calculation (${expectedGrantedDays}) unless the Regional Manager records a manual override.` }, { status: 400 })
+    }
+    if (memoTable.manual_granted_days_override === true && memoTableRemarks.length < 10) {
+      return NextResponse.json({ error: "Manual granted-day overrides require explanatory remarks of at least 10 characters." }, { status: 400 })
+    }
 
     const ownedLocationIds = await resolveOwnedLocationIdsForRegionalManager(
       admin,
@@ -170,6 +203,8 @@ export async function POST(request: Request) {
       : currentBreakdown.memo_through || null
     const nextBreakdown = {
       ...currentBreakdown,
+      public_holiday_days: 0,
+      public_holiday_days_added: publicHolidayDaysAdded,
       regional_manager_memo_table: managerMemoTable,
       ...(memoThroughRecord ? { memo_through: memoThroughRecord } : {}),
     }
@@ -177,6 +212,7 @@ export async function POST(request: Request) {
       .from("leave_plan_requests")
       .update({
         adjustment_breakdown: nextBreakdown,
+        holiday_days_deducted: 0,
         memo_draft_subject: memoSubject,
         memo_draft_body: memoBody,
         memo_draft_cc: memoCc || null,

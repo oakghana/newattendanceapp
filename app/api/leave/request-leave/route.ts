@@ -228,7 +228,9 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    const returnToWorkDate = computeReturnToWorkDate(end_date, [], leaveTypeKey)
+    const { data: publicHolidayRows } = await admin.from("ghana_public_holidays").select("holiday_date")
+    const publicHolidayDates = (publicHolidayRows || []).map((holiday: any) => String(holiday.holiday_date).slice(0, 10))
+    const returnToWorkDate = computeReturnToWorkDate(end_date, publicHolidayDates, leaveTypeKey)
 
     // Annual leave uses the staff-specific entitlement plus travel days.
     // Travel days are included in the allowed total but remain separately tracked.

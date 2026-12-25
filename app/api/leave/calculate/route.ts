@@ -93,18 +93,23 @@ export async function POST(request: NextRequest) {
       holidayRecords.map((h) => [h.holiday_date, h.holiday_name])
     );
 
-    const isCalendarDayLeave = ["maternity", "paternity"].includes(String(leaveType).toLowerCase())
+    const normalizedLeaveType = String(leaveType).toLowerCase().replace(/[\s-]+/g, "_")
+    const isAnnualLeave = ["annual", "annual_leave"].includes(normalizedLeaveType)
+    const isCalendarDayLeave = ["maternity", "paternity"].includes(normalizedLeaveType)
 
-    // Maternity and paternity leave use inclusive calendar days. Other leave
-    // types continue to count working days and skip weekends/holidays.
+    // Maternity and paternity leave use inclusive calendar days. Working-day
+    // leave date ranges continue to skip weekends and public holidays.
     const endDate = isCalendarDayLeave
       ? addDays(start, entitlementDays - 1)
       : calculateEndDateFromStartAndDays(start, entitlementDays, holidays).endDate
-    const actualLeaveDays = entitlementDays;
-
     // Get full breakdown: total calendar days, weekend count, holiday count
     const calculated = calculateLeaveDuration(start, endDate, holidays);
-    const summary = generateCalculationSummary(calculated);
+    const actualLeaveDays = isAnnualLeave
+      ? calculated.businessDays + calculated.holidayDays
+      : entitlementDays;
+    const summary = isAnnualLeave
+      ? `${calculated.businessDays} annual leave day(s) + ${calculated.holidayDays} public holiday day(s) added = ${actualLeaveDays} total day(s)`
+      : generateCalculationSummary(calculated);
 
     // Identify which holidays fall within the leave period (for display)
     const holidaySet = new Map<string, string>();

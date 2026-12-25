@@ -17,9 +17,9 @@ import {
   resolveEntitlementFromProfile,
   buildAnnualLeaveEntitlementSummary,
 } from "@/lib/annual-leave-entitlement"
-import { isHodExemptRole, resolveRegionalHrOffice, resolveSelfLeaveRoute, routeLeave } from "@/lib/hr-workflow"
+import { getNonRegionalAccountsDepartmentStaff, isAccountsExecutiveDepartmentHead, isHodExemptRole, resolveRegionalHrOffice, resolveSelfLeaveRoute, routeLeave } from "@/lib/hr-workflow"
 import { resolveOwnedLocationIdsForRegionalManager, resolveOwnedLocationIdsForRegionalOffice } from "@/lib/regional-manager-scope"
-import { isRegionalAnnualReadyForApproval, isRegionalManagerApprovalStageOpen, isRegionalManagerForwardedRequest } from "@/lib/regional-leave-queue"
+import { isRegionalAnnualAwaitingHrReference, isRegionalManagerApprovalStageOpen, isRegionalManagerForwardedRequest } from "@/lib/regional-leave-queue"
 import { hasAssignedReviewer, REVIEWER_LINKAGE_REQUIRED_MESSAGE } from "@/lib/reviewer-linkage"
 import { isManagerLeaveCategory } from "@/lib/leave-memo-access"
 import { isAnnualLeaveDeadlinePassed, isAnnualLeaveSubmissionAllowed, isTargetAnnualLeaveSubmission, readAnnualLeaveWindowSettings } from "@/lib/annual-leave-window"
@@ -322,13 +322,24 @@ async function resolveManagerReviewers(admin: any, userId: string, departmentId:
 
   const { data: reviewers } = await admin
     .from("user_profiles")
-    .select("id, role, department_id")
+    .select("id, role, department_id, departments(name, code), assigned_location_id, geofence_locations!user_profiles_assigned_location_id_fkey(name)")
     .in("role", HOD_ROLES)
     .eq("is_active", true)
 
-  return (reviewers || []).filter((r: any) => {
-    return HOD_ROLES.includes(normalizeRoleValue(r.role)) && Boolean(r.department_id && departmentId && r.department_id === departmentId)
-  }).map((r: any) => ({ id: String(r.id), role: String(r.role || "") }))
+  return (reviewers || []).filter((reviewer: any) => {
+    const reviewerRole = normalizeRoleValue(reviewer.role)
+    if (!HOD_ROLES.includes(reviewerRole) || !reviewer.department_id || !departmentId || reviewer.department_id !== departmentId) return false
+    if (reviewerRole !== "accounts_executive") return true
+    const department = Array.isArray(reviewer.departments) ? reviewer.departments[0] : reviewer.departments
+    const locations = reviewer.geofence_locations
+    const location = Array.isArray(locations) ? locations[0] : locations
+    return isAccountsExecutiveDepartmentHead({
+      role: reviewer.role,
+      departmentName: department?.name,
+      departmentCode: department?.code,
+      locationName: location?.name,
+    })
+  }).map((reviewer: any) => ({ id: String(reviewer.id), role: String(reviewer.role || "") }))
 }
 
 async function syncManagerReviews(admin: any, leavePlanRequestId: string, reviewers: Array<{ id: string; role: string }>) {
@@ -866,16 +877,18 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
     }
 
-    const profile = await getOrCreateProfile(admin, user, "id, role, department_id, departments(name, code), assigned_location_id, region_id")
+    const profile = await getOrCreateProfile(admin, user, "id, role, department_id, departments(name, code), assigned_location_id, region_id, geofence_locations!user_profiles_assigned_location_id_fkey(name)")
 
     const role = normalizeRoleValue(profile.role)
     const departmentName = (profile as any)?.departments?.name || null
     const departmentCode = (profile as any)?.departments?.code || null
     const isAdmin = role === "admin" || role === "administrator"
     const isRegionalHr = isRegionalHrOfficerRole(role)
-    const isHrOffice = isHrLeaveOfficeRole(role) || isRegionalHr || isAdmin
-    const isHrApprover = isHrApproverRole(role, departmentName, departmentCode)
-    const isHr = isHrOffice || isHrApprover || isHrPlanningRole(role, departmentName, departmentCode)
+  const isHrOffice = isHrLeaveOfficeRole(role) || isRegionalHr || isAdmin
+  const isHrApprover = isHrApproverRole(role, departmentName, departmentCode)
+  const profileLocation = Array.isArray((profile as any).geofence_locations) ? (profile as any).geofence_locations[0] : (profile as any).geofence_locations
+  const isAccountsExecutiveHod = isAccountsExecutiveDepartmentHead({ role, departmentName, departmentCode, locationName: profileLocation?.name })
+  const isHr = isHrOffice || isHrApprover || isHrPlanningRole(role, departmentName, departmentCode)
 
     // Resolve HOD linkage early so HR users who are also linked as HODs can
     // receive the separate HOD review queue as well as their HR Office queue.
@@ -891,7 +904,8 @@ export async function GET(request: NextRequest) {
     .eq("id", user.id)
     .maybeSingle()
   const isLinkedHodEarly =
-    ["department_head", "hr_executive"].includes(normalizeRoleValue(earlyHodProfile?.role)) && linkedStaffIds.length > 0
+    (["department_head", "hr_executive"].includes(normalizeRoleValue(earlyHodProfile?.role)) && linkedStaffIds.length > 0)
+    || isAccountsExecutiveHod
 
     // ── HR Leave Office mode: sees HOD-approved requests, can adjust & forward ─
     // HR Leave Office users must always retain their office queue even when they
@@ -904,8 +918,8 @@ export async function GET(request: NextRequest) {
         .select(`
           *,
           user:user_profiles!leave_plan_requests_user_id_fkey (
-            id, first_name, last_name, employee_id, position,
-            departments(name, code),
+            id, first_name, last_name, employee_id, position, staff_category, hod_id,
+            date_of_appointment, hire_date, years_of_service, departments(name, code),
             assigned_location_id, region_id,
             geofence_locations!user_profiles_assigned_location_id_fkey(name, address)
           )
@@ -983,6 +997,19 @@ export async function GET(request: NextRequest) {
           )
           requests = fallbackResult.data || []
           reqError = fallbackResult.error
+          if (!reqError && requests.length > 0) {
+            const fallbackUserIds = Array.from(new Set(requests.map((row: any) => String(row.user_id || "")).filter(Boolean)))
+            if (fallbackUserIds.length > 0) {
+              const { data: fallbackProfiles, error: fallbackProfilesError } = await admin
+                .from("user_profiles")
+                .select("id, first_name, last_name, employee_id, position, staff_category, date_of_appointment, hire_date, years_of_service, hod_id, departments(name, code)")
+                .in("id", fallbackUserIds)
+              if (!fallbackProfilesError && fallbackProfiles) {
+                const fallbackProfilesById = Object.fromEntries(fallbackProfiles.map((profile: any) => [String(profile.id), profile]))
+                requests = requests.map((row: any) => ({ ...row, user: fallbackProfilesById[String(row.user_id || "")] || null }))
+              }
+            }
+          }
         } catch (fallbackError) {
           reqError = fallbackError
         }
@@ -1028,6 +1055,33 @@ export async function GET(request: NextRequest) {
         if (isSchemaIssue(reqError)) return buildDegradedModeResponse("hr_office", getSchemaIssueMessage(reqError))
         throw reqError
       }
+
+      const officeRequests = requests || []
+      const mainHodIds = Array.from(new Set(officeRequests
+        .filter((row: any) => (HR_OFFICE_PENDING_STATUSES as string[]).includes(String(row?.status || "")) || String(row?.status || "") === "hr_office_forwarded")
+        .map((row: any) => String(row?.hod_reviewer_id || row?.hod_user_id || row?.user?.hod_id || ""))
+        .filter(Boolean)))
+      const mainHodProfilesById: Record<string, any> = {}
+      if (mainHodIds.length > 0) {
+        try {
+          const mainHodChunks = await Promise.all(
+            chunkArray(mainHodIds, 150).map((ids) =>
+              admin.from("user_profiles").select("id, first_name, last_name, position, departments(name, code), assigned_location_id, region_id, geofence_locations!user_profiles_assigned_location_id_fkey(name, address)").in("id", ids),
+            ),
+          )
+          const mainHodError = mainHodChunks.find((chunk) => chunk.error)?.error
+          if (mainHodError) throw mainHodError
+          for (const hod of mainHodChunks.flatMap((chunk) => chunk.data || [])) {
+            mainHodProfilesById[String(hod.id)] = hod
+          }
+        } catch (hodProfileError) {
+          console.warn("[leave-planning] Unable to load primary HOD profiles for memo THRO defaults:", hodProfileError)
+        }
+      }
+      requests = officeRequests.map((row: any) => {
+        const mainHodId = String(row?.hod_reviewer_id || row?.hod_user_id || row?.user?.hod_id || "")
+        return { ...row, primary_hod: mainHodProfilesById[mainHodId] || null }
+      })
 
       const { data: myRequests } = await admin
         .from("leave_plan_requests")
@@ -1514,7 +1568,7 @@ export async function GET(request: NextRequest) {
               )
             `)
             .eq("workflow_route", "regional")
-            .or("status.eq.pending_regional_manager_approval,workflow_stage.eq.pending_regional_manager_approval,status.eq.approved,status.eq.regional_manager_approved,status.eq.regional_rejected,status.eq.manager_rejected,status.eq.hod_changes_requested,status.eq.hod_rejected,regional_manager_approved_at.not.is.null")
+            .or("status.eq.pending_regional_manager_approval,workflow_stage.eq.pending_regional_manager_approval,status.eq.pending_regional_hr_review,status.eq.pending_regional_hr_office_review,status.eq.regional_hr_office_review,workflow_stage.eq.regional_hr_review,workflow_stage.eq.pending_regional_hr_office_review,status.eq.approved,status.eq.regional_manager_approved,status.eq.regional_rejected,status.eq.manager_rejected,status.eq.hod_changes_requested,status.eq.hod_rejected,regional_manager_approved_at.not.is.null")
             .eq("is_archived", false)
 
           const ownedLocationIds = regionalManagerOwnedLocationIds
@@ -1544,7 +1598,9 @@ export async function GET(request: NextRequest) {
           if (regionalPendingError) throw regionalPendingError
           const existingIds = new Set(nonArchivedReviews.map((row: any) => String(row?.leave_plan_request?.id || "")))
           const recoveredReviews = (regionalPending || [])
-            .filter((request: any) => isRegionalManagerForwardedRequest(request) && !existingIds.has(String(request.id)))
+            .filter((request: any) => (
+              isRegionalManagerForwardedRequest(request) || isRegionalAnnualAwaitingHrReference(request)
+            ) && !existingIds.has(String(request.id)))
             .map((request: any) => {
               const status = String(request.status || "").toLowerCase().replace(/[-\s]+/g, "_")
               const storedDecision = String(request.hod_decision || "").toLowerCase()
@@ -1580,7 +1636,12 @@ export async function GET(request: NextRequest) {
             .eq("hod_user_id", user.id)
             .limit(5000)
           if (linkedHodError) throw linkedHodError
-          const linkedLegacyStaffIds = [...new Set((linkedHodRows || []).map((row: any) => String(row?.staff_user_id || "")).filter(Boolean))]
+          const linkedLegacyStaffIdSet = new Set((linkedHodRows || []).map((row: any) => String(row?.staff_user_id || "")).filter(Boolean))
+          if (isAccountsExecutiveHod) {
+            const accountsDepartmentStaff = await getNonRegionalAccountsDepartmentStaff(admin, (profile as any).department_id, user.id)
+            for (const staff of accountsDepartmentStaff) linkedLegacyStaffIdSet.add(String(staff.id))
+          }
+          const linkedLegacyStaffIds = Array.from(linkedLegacyStaffIdSet)
 
           if (linkedLegacyStaffIds.length > 0) {
             const { data: linkedPendingRequests, error: linkedRequestsError } = await admin

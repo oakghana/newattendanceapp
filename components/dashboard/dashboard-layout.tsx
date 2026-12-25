@@ -10,6 +10,7 @@ import { PWAUpdateNotification } from "@/components/ui/pwa-update-notification"
 import { FloatingHomeButton } from "./floating-home-button"
 import { MobileBottomNav } from "./mobile-bottom-nav"
 import { LeaveReminderModal } from "@/components/leave/leave-reminder-modal"
+import { AnniversaryReminder } from "@/components/anniversary/anniversary-reminder"
 import { toast } from "@/hooks/use-toast"
 import { ToastAction } from "@/components/ui/toast"
 import { Button } from "@/components/ui/button"
@@ -277,6 +278,7 @@ function DashboardLayout({ children }: DashboardLayoutProps) {
 
       <PWAUpdateNotification />
       <LeaveReminderModal />
+      <AnniversaryReminder userId={user.id} role={profile.role} departmentName={profile.departments?.name} suppressed={Boolean(priorityCircular)} />
       <OfflineIndicator />
 
       {priorityCircular && (

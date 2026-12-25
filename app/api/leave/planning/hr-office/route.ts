@@ -2,34 +2,20 @@
 import { NextRequest, NextResponse } from "next/server"
 import { notifyLeaveHrOfficeForwarded } from "@/lib/workflow-emails"
 import { createAdminClient, createClient } from "@/lib/supabase/server"
-import { isHrLeaveOfficeRole, isHrApproverRole, HR_OFFICE_PENDING_STATUSES } from "@/lib/leave-planning"
+import { isHrLeaveOfficeRole, isHrApproverRole, HR_OFFICE_PENDING_STATUSES, resolveAnnualLeaveAdviceYear } from "@/lib/leave-planning"
 import { canNonRegionalPipelineAct, canSelfLeavePipelineAct } from "@/lib/hr-workflow"
 import { isAnnualLeaveType } from "@/lib/annual-leave-processing"
+import { calculateAnnualLeaveMemoBreakdown, countPublicHolidayDaysInRange, extractAlreadyEnjoyedDays } from "@/lib/annual-leave-calculator"
+import { resolveEntitlementFromProfile } from "@/lib/annual-leave-entitlement"
 import { validateMemoThrough } from "@/lib/leave-memo-through"
+import { getAdditionalLeaveMemoCc, getPermanentLeaveMemoCc } from "@/lib/leave-memo-cc"
+import { normalizeAnnualLeaveMemoContent } from "@/lib/annual-leave-memo-content"
 
-const MANDATORY_LEAVE_MEMO_CC = [
-  "Managing Director",
-  "Deputy Director-HR",
-  "Deputy Director - Finance",
-  "Audit Manager",
-]
-
-function normalizeCcRecipient(value: string) {
-  return String(value || "").toLowerCase().replace(/\s+/g, " ").trim()
-}
-
-function buildLeaveMemoCc(value?: string | null) {
-  const seen = new Set<string>()
-  return [...MANDATORY_LEAVE_MEMO_CC, ...String(value || "").split(/[\r\n,]+/)]
-    .map((line) => line.trim())
-    .filter((line) => {
-      if (!line) return false
-      const key = normalizeCcRecipient(line)
-      if (seen.has(key)) return false
-      seen.add(key)
-      return true
-    })
-    .join("\n")
+function isValidIsoDate(value: unknown): value is string {
+  const normalized = String(value || "")
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(normalized)) return false
+  const date = new Date(`${normalized}T00:00:00.000Z`)
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === normalized
 }
 
 export async function PATCH(request: NextRequest) {
@@ -157,10 +143,20 @@ export async function POST(request: NextRequest) {
       memo_draft_body,
       memo_draft_cc,
       memo_through,
+      memo_draft_table,
       // Support both field names — client sends forwarded_to_hr_approver_id
       hr_approver_id,
       forwarded_to_hr_approver_id,
     } = body
+    const hasMemoDraftCc = Object.prototype.hasOwnProperty.call(body, "memo_draft_cc")
+    const hasMemoDraftTable = Object.prototype.hasOwnProperty.call(body, "memo_draft_table")
+  const memoDraftTableInput = memo_draft_table && typeof memo_draft_table === "object" && !Array.isArray(memo_draft_table)
+    ? memo_draft_table as Record<string, unknown>
+    : null
+  const clearMemoDraftTable = hasMemoDraftTable && memo_draft_table === null
+  if (hasMemoDraftTable && !memoDraftTableInput && !clearMemoDraftTable) {
+    return NextResponse.json({ error: "Memo table fields must be submitted as an object or null." }, { status: 400 })
+  }
 
     // Resolve the HR executive ID from whichever field was sent
     const resolvedHrApproverId = forwarded_to_hr_approver_id || hr_approver_id || null
@@ -179,7 +175,7 @@ export async function POST(request: NextRequest) {
     // Verify the request exists and is in a state the HR office can process
     const { data: leaveRequest, error: fetchError } = await admin
       .from("leave_plan_requests")
-      .select("id, user_id, status, requested_days, preferred_start_date, preferred_end_date, leave_type_key, entitlement_days, memo_reference, memo_reference_locked, workflow_route, memo_draft_cc, adjustment_breakdown")
+      .select("id, user_id, status, requested_days, preferred_start_date, preferred_end_date, leave_type_key, entitlement_days, outstanding_leave_days_added, holiday_days_deducted, prior_leave_days_deducted, travelling_days_added, adjustment_reason, staff_category, leave_year_period, memo_reference, memo_reference_locked, workflow_route, memo_draft_subject, memo_draft_body, memo_subject, memo_body, memo_draft_cc, adjustment_breakdown")
       .eq("id", leave_plan_request_id)
       .single()
 
@@ -206,6 +202,51 @@ export async function POST(request: NextRequest) {
     // Reason for adjustment is mandatory for annual leave, optional for all other leave types
     const leaveTypeKey = String((leaveRequest as any).leave_type_key || "").toLowerCase()
     const requestIsAnnual = isAnnualLeaveType(leaveTypeKey)
+    const persistedHolidayDays = requestIsAnnual ? 0 : Math.max(0, Number(holiday_days_deducted ?? (leaveRequest as any).holiday_days_deducted ?? 0))
+    const existingAdjustmentBreakdown = (leaveRequest as any).adjustment_breakdown && typeof (leaveRequest as any).adjustment_breakdown === "object" && !Array.isArray((leaveRequest as any).adjustment_breakdown)
+      ? (leaveRequest as any).adjustment_breakdown as Record<string, unknown>
+      : {}
+    let expectedAnnualGrant: number | null = null
+    if (requestIsAnnual) {
+      const { data: annualStaffProfile, error: annualStaffProfileError } = await admin
+        .from("user_profiles")
+        .select("staff_category, position, date_of_appointment, hire_date, years_of_service, annual_leave_days")
+        .eq("id", leaveRequest.user_id)
+        .maybeSingle()
+      if (annualStaffProfileError || !annualStaffProfile) {
+        return NextResponse.json({ error: "Staff entitlement profile could not be verified." }, { status: 404 })
+      }
+      const priorLeaveDays = Math.max(0, Number(prior_leave_days_deducted ?? (leaveRequest as any).prior_leave_days_deducted ?? existingAdjustmentBreakdown.prior_leave_days ?? 0))
+      const hasStoredPriorLeaveDays = prior_leave_days_deducted != null
+        || (leaveRequest as any).prior_leave_days_deducted != null || existingAdjustmentBreakdown.prior_leave_days != null
+      const daysAlreadyEnjoyed = hasStoredPriorLeaveDays
+        ? priorLeaveDays
+        : Math.max(0, Number(extractAlreadyEnjoyedDays(adjustment_reason || (leaveRequest as any).adjustment_reason || memo_draft_body || (leaveRequest as any).memo_draft_body) || 0))
+      const outstandingDays = Math.max(0, Number(outstanding_leave_days_added ?? (leaveRequest as any).outstanding_leave_days_added ?? existingAdjustmentBreakdown.outstanding_days ?? 0))
+      const travellingDays = Math.max(0, Number(travelling_days_added ?? (leaveRequest as any).travelling_days_added ?? existingAdjustmentBreakdown.travelling_days ?? 2))
+      const profileEntitlement = resolveEntitlementFromProfile(annualStaffProfile).annualLeaveDays
+      const baseEntitlementDays = Math.max(0, Number(profileEntitlement || (leaveRequest as any).entitlement_days || (leaveRequest as any).requested_days || 0))
+      expectedAnnualGrant = calculateAnnualLeaveMemoBreakdown({
+        baseEntitlementDays,
+        daysAlreadyEnjoyed,
+        outstandingDays,
+        travellingDays,
+      }).grantedDays
+    }
+    const rawMemoSubject = String(memo_draft_subject || (leaveRequest as any).memo_draft_subject || (leaveRequest as any).memo_subject || "").trim()
+    const rawMemoBody = String(memo_draft_body || (leaveRequest as any).memo_draft_body || (leaveRequest as any).memo_body || "").trim()
+    const annualMemoContent = requestIsAnnual
+      ? normalizeAnnualLeaveMemoContent(
+          resolveAnnualLeaveAdviceYear(adjusted_start_date, (leaveRequest as any).leave_year_period),
+          rawMemoSubject,
+          rawMemoBody,
+        )
+      : null
+    const resolvedMemoSubject = annualMemoContent?.subject || rawMemoSubject
+    const resolvedMemoBody = annualMemoContent?.body || rawMemoBody
+    if (!resolvedMemoSubject || resolvedMemoSubject.length > 200 || !resolvedMemoBody || resolvedMemoBody.length > 20000) {
+      return NextResponse.json({ error: "Memo subject and content are required (max 200 and 20,000 characters)." }, { status: 400 })
+    }
     if (requestIsAnnual && (!adjustment_reason || String(adjustment_reason).trim().length < 5)) {
       return NextResponse.json(
         { error: "A detailed adjustment reason is required for annual leave (this will appear in the memo to staff)." },
@@ -213,32 +254,65 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    // Compute final adjusted days from date range if not explicitly provided
     const startDt = new Date(adjusted_start_date)
     const endDt = new Date(adjusted_end_date)
     if (isNaN(startDt.getTime()) || isNaN(endDt.getTime()) || endDt < startDt) {
       return NextResponse.json({ error: "Adjusted date range is invalid." }, { status: 400 })
     }
-    const computedAdjustedDays =
-      adjusted_days != null
-        ? Number(adjusted_days)
-        : Math.floor((endDt.getTime() - startDt.getTime()) / (1000 * 60 * 60 * 24)) + 1
+    let publicHolidayDates: string[] = []
+    if (requestIsAnnual) {
+      const { data: holidayRows } = await admin.from("ghana_public_holidays").select("holiday_date")
+      publicHolidayDates = (holidayRows || []).map((row: any) => String(row.holiday_date).slice(0, 10))
+    }
+    const publicHolidayDaysAdded = requestIsAnnual
+      ? countPublicHolidayDaysInRange(adjusted_start_date, adjusted_end_date, publicHolidayDates)
+      : 0
+    if (requestIsAnnual && expectedAnnualGrant !== null) expectedAnnualGrant += publicHolidayDaysAdded
+    const manualGrantOverride = memoDraftTableInput?.manual_granted_days_override === true
+    const dateSpanDays = Math.floor((endDt.getTime() - startDt.getTime()) / (1000 * 60 * 60 * 24)) + 1
+    const explicitAdjustedDays = adjusted_days ?? (manualGrantOverride ? memoDraftTableInput?.granted_days : undefined)
+    const computedAdjustedDays = explicitAdjustedDays != null
+      ? Number(explicitAdjustedDays)
+      : requestIsAnnual
+        ? Number(expectedAnnualGrant || 0)
+        : dateSpanDays
+    if (requestIsAnnual && !manualGrantOverride && computedAdjustedDays !== expectedAnnualGrant) {
+      return NextResponse.json({ error: `Granted days must match the annual calculation (${expectedAnnualGrant}) unless the HR Office records a manual override.` }, { status: 400 })
+    }
+    if (manualGrantOverride && String(adjustment_reason || "").trim().length < 10) {
+      return NextResponse.json({ error: "Manual granted-day overrides require an adjustment reason of at least 10 characters." }, { status: 400 })
+    }
 
     if (computedAdjustedDays <= 0) {
       return NextResponse.json({ error: "Adjusted days must be greater than zero." }, { status: 400 })
     }
 
+    if (memoDraftTableInput) {
+      const tableEntitledLabel = String(memoDraftTableInput.entitled_label || "").trim()
+      const tableStart = String(memoDraftTableInput.start_date || "").trim()
+      const tableEnd = String(memoDraftTableInput.end_date || "").trim()
+      const tableGrantedDays = Number(memoDraftTableInput.granted_days)
+      const tableRemarks = String(memoDraftTableInput.remarks || "").trim()
+      if (
+        !tableEntitledLabel || tableEntitledLabel.length > 160 || tableRemarks.length > 1000
+        || !isValidIsoDate(tableStart) || !isValidIsoDate(tableEnd) || tableEnd < tableStart
+        || tableStart !== String(adjusted_start_date).slice(0, 10)
+        || tableEnd !== String(adjusted_end_date).slice(0, 10)
+        || !Number.isInteger(tableGrantedDays) || tableGrantedDays < 1 || tableGrantedDays > 365
+        || tableGrantedDays !== computedAdjustedDays
+      ) {
+        return NextResponse.json({ error: "Memo table fields must match the valid adjusted dates and granted days." }, { status: 400 })
+      }
+    }
+
     const entitlementDays = Number((leaveRequest as any).entitlement_days || 0)
     const trimmedReason = String(adjustment_reason || "").trim()
-    // Only enforce reason length on entitlement overage for annual leave
-    if (requestIsAnnual && entitlementDays > 0 && computedAdjustedDays > entitlementDays && trimmedReason.length < 10) {
+    if (requestIsAnnual && computedAdjustedDays > Number(expectedAnnualGrant || entitlementDays) && trimmedReason.length < 10) {
       return NextResponse.json(
         {
-          error:
-            `Adjusted leave days (${computedAdjustedDays}) exceed recommended entitlement (${entitlementDays}). ` +
-            "Provide a clear reason (minimum 10 characters) for this HR Leave Office extension.",
+          error: `Adjusted leave days (${computedAdjustedDays}) exceed the calculated annual grant (${expectedAnnualGrant}). Provide a clear reason (minimum 10 characters) for this extension.`,
           code: "HR_EXTENSION_REASON_REQUIRED",
-          entitlement_days: entitlementDays,
+          entitlement_days: expectedAnnualGrant,
           adjusted_days: computedAdjustedDays,
         },
         { status: 400 },
@@ -252,7 +326,15 @@ export async function POST(request: NextRequest) {
       .filter(Boolean)
       .join(" ")
       .trim() || "HR Leave Office"
-    const resolvedMemoCc = buildLeaveMemoCc(memo_draft_cc || (leaveRequest as any).memo_draft_cc || "")
+    const { data: ccSettingsRow, error: ccSettingsError } = await admin
+      .from("system_settings")
+      .select("settings")
+      .eq("id", 1)
+      .maybeSingle()
+    if (ccSettingsError) return NextResponse.json({ error: "Unable to load the permanent memo CC list." }, { status: 500 })
+    const permanentCc = getPermanentLeaveMemoCc(ccSettingsRow?.settings)
+    const ccSource = hasMemoDraftCc ? memo_draft_cc : (leaveRequest as any).memo_draft_cc
+    const resolvedMemoCc = getAdditionalLeaveMemoCc(ccSource, permanentCc).join("\n")
     const memoThrough = memo_through == null ? null : validateMemoThrough(memo_through)
     if (memo_through != null && !memoThrough) {
       return NextResponse.json({ error: "Complete all THRO fields and keep each value within the allowed length." }, { status: 400 })
@@ -264,10 +346,42 @@ export async function POST(request: NextRequest) {
     const memoThroughRecord = memoThrough
       ? { ...memoThrough, updated_by: user.id, updated_role: role, updated_at: memoSavedAt }
       : currentBreakdown.memo_through || null
-    const nextBreakdown = {
+    const existingOfficeMemoTable = currentBreakdown.office_memo_table as Record<string, unknown> | undefined
+    const existingOfficeMemoTableIsCurrent = Boolean(existingOfficeMemoTable)
+      && String(existingOfficeMemoTable?.source_start_date || existingOfficeMemoTable?.start_date || "").slice(0, 10) === String(adjusted_start_date).slice(0, 10)
+      && String(existingOfficeMemoTable?.source_end_date || existingOfficeMemoTable?.end_date || "").slice(0, 10) === String(adjusted_end_date).slice(0, 10)
+      && Number(existingOfficeMemoTable?.source_granted_days ?? existingOfficeMemoTable?.granted_days) === computedAdjustedDays
+      && Number((leaveRequest as any).holiday_days_deducted ?? currentBreakdown.public_holiday_days ?? 0) === persistedHolidayDays
+      && Number((leaveRequest as any).prior_leave_days_deducted ?? currentBreakdown.prior_leave_days ?? 0) === Number(prior_leave_days_deducted || 0)
+      && Number((leaveRequest as any).outstanding_leave_days_added ?? currentBreakdown.outstanding_days ?? 0) === Number(outstanding_leave_days_added || 0)
+      && Number((leaveRequest as any).travelling_days_added ?? currentBreakdown.travelling_days ?? 0) === Number(travelling_days_added || 0)
+    const clearSavedOfficeMemoTable = clearMemoDraftTable || Boolean(existingOfficeMemoTable && !existingOfficeMemoTableIsCurrent && !memoDraftTableInput)
+    const officeMemoTable = memoDraftTableInput
+      ? {
+          entitled_label: String(memoDraftTableInput.entitled_label || "").trim(),
+          granted_days: computedAdjustedDays,
+          start_date: String(adjusted_start_date).slice(0, 10),
+          end_date: String(adjusted_end_date).slice(0, 10),
+          remarks: String(memoDraftTableInput.remarks || "").trim(),
+          source_start_date: String(adjusted_start_date).slice(0, 10),
+          source_end_date: String(adjusted_end_date).slice(0, 10),
+          source_granted_days: computedAdjustedDays,
+          manual_granted_days_override: memoDraftTableInput.manual_granted_days_override === true,
+          updated_by: user.id,
+          updated_role: role,
+          updated_at: memoSavedAt,
+        }
+      : clearSavedOfficeMemoTable
+        ? null
+        : existingOfficeMemoTable || null
+    const nextBreakdown: Record<string, unknown> = {
       ...currentBreakdown,
+      public_holiday_days: persistedHolidayDays,
+      public_holiday_days_added: publicHolidayDaysAdded,
+      ...(officeMemoTable ? { office_memo_table: officeMemoTable } : {}),
       ...(memoThroughRecord ? { memo_through: memoThroughRecord } : {}),
     }
+    if (clearSavedOfficeMemoTable) delete nextBreakdown.office_memo_table
 
     const { error: updateError } = await admin
       .from("leave_plan_requests")
@@ -279,7 +393,7 @@ export async function POST(request: NextRequest) {
         adjusted_start_date,
         adjusted_end_date,
         adjustment_reason: trimmedReason,
-        holiday_days_deducted: Number(holiday_days_deducted || 0),
+        holiday_days_deducted: persistedHolidayDays,
         travelling_days_added: Number(travelling_days_added || 0),
         prior_leave_days_deducted: Number(prior_leave_days_deducted || 0),
         adjustment_breakdown: nextBreakdown,
@@ -288,18 +402,31 @@ export async function POST(request: NextRequest) {
         hr_office_reviewed_at: new Date().toISOString(),
         // The official memo reference is HR Records' job alone, entered only
         // after HR Executive approves — HR Leave Office never writes it.
-        memo_draft_subject: memo_draft_subject ? String(memo_draft_subject).trim() : null,
-        memo_draft_body: memo_draft_body ? String(memo_draft_body).trim() : null,
-        // Do not erase CC recipients when HR Office leaves the field unchanged.
+        memo_draft_subject: resolvedMemoSubject,
+        memo_draft_body: resolvedMemoBody,
+        memo_subject: resolvedMemoSubject,
+        memo_body: resolvedMemoBody,
+        // Store additional recipients separately from the shared permanent CC configuration.
         memo_draft_cc: resolvedMemoCc,
-        memo_office_subject: memo_draft_subject ? String(memo_draft_subject).trim() : String((leaveRequest as any).memo_office_subject || "").trim() || null,
-        memo_office_body: memo_draft_body ? String(memo_draft_body).trim() : String((leaveRequest as any).memo_office_body || "").trim() || null,
+        memo_office_subject: resolvedMemoSubject,
+        memo_office_body: resolvedMemoBody,
         memo_office_cc: resolvedMemoCc,
         memo_draft_last_edited_by: user.id,
         memo_draft_last_edited_role: "hr_leave_office",
         memo_draft_last_edited_at: new Date().toISOString(),
         // Store the HR executive selected to receive this forwarded request
         hr_approver_id: resolvedHrApproverId,
+        hr_approver_name: null,
+        hr_approved_at: null,
+        hr_approval_note: null,
+        hr_signature_mode: null,
+        hr_signature_text: null,
+        hr_signature_image_url: null,
+        hr_signature_data_url: null,
+        hr_signature_hologram_code: null,
+        memo_token: null,
+        memo_generated_at: null,
+        workflow_stage: "hr_executive_review",
         // Apply the adjusted dates as the effective dates for HR to finalize
         preferred_start_date: adjusted_start_date,
         preferred_end_date: adjusted_end_date,
@@ -320,20 +447,33 @@ export async function POST(request: NextRequest) {
           adjusted_start_date,
           adjusted_end_date,
           adjustment_reason: trimmedReason,
-          holiday_days_deducted: Number(holiday_days_deducted || 0),
+          holiday_days_deducted: persistedHolidayDays,
           travelling_days_added: Number(travelling_days_added || 0),
           prior_leave_days_deducted: Number(prior_leave_days_deducted || 0),
           adjustment_breakdown: nextBreakdown,
           hr_office_reviewer_id: user.id,
           hr_office_reviewer_name: reviewerName,
           hr_office_reviewed_at: new Date().toISOString(),
-          memo_draft_subject: memo_draft_subject ? String(memo_draft_subject).trim() : null,
-          memo_draft_body: memo_draft_body ? String(memo_draft_body).trim() : null,
+          memo_draft_subject: resolvedMemoSubject,
+          memo_draft_body: resolvedMemoBody,
+          memo_subject: resolvedMemoSubject,
+          memo_body: resolvedMemoBody,
           memo_draft_cc: resolvedMemoCc,
           memo_draft_last_edited_by: user.id,
           memo_draft_last_edited_role: "hr_leave_office",
           memo_draft_last_edited_at: new Date().toISOString(),
           hr_approver_id: resolvedHrApproverId,
+          hr_approver_name: null,
+          hr_approved_at: null,
+          hr_approval_note: null,
+          hr_signature_mode: null,
+          hr_signature_text: null,
+          hr_signature_image_url: null,
+          hr_signature_data_url: null,
+          hr_signature_hologram_code: null,
+          memo_token: null,
+          memo_generated_at: null,
+          workflow_stage: "hr_executive_review",
           preferred_start_date: adjusted_start_date,
           preferred_end_date: adjusted_end_date,
           requested_days: computedAdjustedDays,

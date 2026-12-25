@@ -56,6 +56,15 @@ import {
 } from "lucide-react"
 import Image from "next/image"
 import { canAccessMemoConsole, isAttendanceOnlyRole, normalizeAppRole } from "@/lib/role-capabilities"
+import { ANNIVERSARY_PATH, ANNIVERSARY_ROUTE_ROLES, getAnniversaryCapabilities } from "@/lib/anniversary"
+
+function PartyEmoji({ className }: { className?: string }) {
+  return (
+    <span aria-hidden="true" className={cn("inline-flex items-center justify-center text-sm leading-none", className)}>
+      🎉
+    </span>
+  )
+}
 
 interface SidebarProps {
   user: {
@@ -102,6 +111,13 @@ const navigationItems = [
     href: "/dashboard/overview",
     icon: Home,
     roles: ALL_STAFF_ROLES,
+    category: "main",
+  },
+  {
+    title: "80th Anniversary Theme",
+    href: ANNIVERSARY_PATH,
+    icon: PartyEmoji,
+    roles: ANNIVERSARY_ROUTE_ROLES,
     category: "main",
   },
   {
@@ -535,6 +551,8 @@ function Sidebar({ user, profile, isAssignedHod = false, isCollapsed, setIsColla
   const isOperationalDepartment = departmentCodeLower.includes("operation") || departmentNameLower.includes("operation")
 
   const filteredNavItems = allNavigationItems.filter((item) => {
+  // Decided by role alone, so none of the broader "main" menu fallbacks below can expose it.
+  if (item.href === ANNIVERSARY_PATH) return getAnniversaryCapabilities(profile?.role, profile?.departments?.name).authorised
   if (isLeaveLoanIneligible && ["/dashboard/leave-management", "/dashboard/leave-planning", "/dashboard/loan-app"].includes(item.href)) return false
   if (item.operationalOnly && !isOperationalDepartment && !isAdministratorRole) return false
   if (isChiefDriver && ROLE_RESTRICTED_MAIN_HREFS.has(item.href)) return false

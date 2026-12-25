@@ -20,6 +20,11 @@ import {
 } from '@/components/ui/table'
 import { getDaysOverdue } from '@/lib/resumption-confirmation-helpers'
 import { fetchAllLeaveRequests } from '@/lib/fetch-all-leave-requests'
+import { QccMemoPreviewModal } from './hr-approvals-tab'
+import { DEFAULT_PERMANENT_LEAVE_MEMO_CC } from '@/lib/leave-memo-cc'
+
+type AdminMemoRequest = React.ComponentProps<typeof QccMemoPreviewModal>['req']
+const APPROVED_LEAVE_STATUSES = new Set(['approved', 'hr_approved', 'regional_manager_approved'])
 
 interface LeaveRequest {
   id: string
@@ -46,6 +51,15 @@ interface LeaveRequest {
   end_date?: string
   preferred_start_date?: string
   preferred_end_date?: string
+  adjusted_start_date?: string | null
+  adjusted_end_date?: string | null
+  adjusted_days?: number | null
+  requested_days?: number | null
+  adjustment_breakdown?: Record<string, unknown> | null
+  memo_draft_subject?: string | null
+  memo_draft_body?: string | null
+  memo_subject?: string | null
+  memo_body?: string | null
   status?: string
   hod_review_status?: string
   hod_decision?: string
@@ -65,7 +79,7 @@ interface ConfirmationModalState {
   isSubmitting: boolean
 }
 
-export function AllRequestsViewSection() {
+export function AllRequestsViewSection({ isAdmin = false }: { isAdmin?: boolean }) {
   const { toast } = useToast()
   const [requests, setRequests] = useState<LeaveRequest[]>([])
   const [filteredRequests, setFilteredRequests] = useState<LeaveRequest[]>([])
@@ -79,8 +93,11 @@ export function AllRequestsViewSection() {
     notes: '',
     isSubmitting: false,
   })
-  const [dateEditor, setDateEditor] = useState<{ request: LeaveRequest; startDate: string; endDate: string } | null>(null)
+  const [dateEditor, setDateEditor] = useState<{ request: LeaveRequest; startDate: string; endDate: string; changeReason: string } | null>(null)
   const [savingDates, setSavingDates] = useState(false)
+  const [memoEditorRequest, setMemoEditorRequest] = useState<AdminMemoRequest | null>(null)
+  const [loadingMemoEditorId, setLoadingMemoEditorId] = useState<string | null>(null)
+  const [savingApprovedMemo, setSavingApprovedMemo] = useState(false)
   const [deletingId, setDeletingId] = useState<string | null>(null)
 
   useEffect(() => {
@@ -131,8 +148,9 @@ export function AllRequestsViewSection() {
   const openDateEditor = (request: LeaveRequest) => {
     setDateEditor({
       request,
-      startDate: request.preferred_start_date || request.start_date || '',
-      endDate: request.preferred_end_date || request.end_date || '',
+      startDate: request.adjusted_start_date || request.preferred_start_date || request.start_date || '',
+      endDate: request.adjusted_end_date || request.preferred_end_date || request.end_date || '',
+      changeReason: '',
     })
   }
 
@@ -143,19 +161,109 @@ export function AllRequestsViewSection() {
       const response = await fetch('/api/leave/admin-request', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: dateEditor.request.id, startDate: dateEditor.startDate, endDate: dateEditor.endDate }),
+        body: JSON.stringify({
+          id: dateEditor.request.id,
+          startDate: dateEditor.startDate,
+          endDate: dateEditor.endDate,
+          changeReason: dateEditor.changeReason,
+        }),
       })
       const body = await response.json()
       if (!response.ok) throw new Error(body.error || 'Unable to update leave dates')
+      const updatedRequest = body.request || {}
       setRequests((current) => current.map((item) => item.id === dateEditor.request.id
-        ? { ...item, preferred_start_date: dateEditor.startDate, preferred_end_date: dateEditor.endDate, start_date: dateEditor.startDate, end_date: dateEditor.endDate }
+        ? {
+            ...item,
+            preferred_start_date: updatedRequest.preferred_start_date || dateEditor.startDate,
+            preferred_end_date: updatedRequest.preferred_end_date || dateEditor.endDate,
+            adjusted_start_date: updatedRequest.adjusted_start_date || dateEditor.startDate,
+            adjusted_end_date: updatedRequest.adjusted_end_date || dateEditor.endDate,
+            adjusted_days: updatedRequest.adjusted_days ?? item.adjusted_days,
+            adjustment_breakdown: updatedRequest.adjustment_breakdown ?? item.adjustment_breakdown,
+            start_date: dateEditor.startDate,
+            end_date: dateEditor.endDate,
+          }
         : item))
       setDateEditor(null)
-      toast({ title: 'Leave dates updated', description: 'The staff request now shows the updated annual leave period.' })
+      toast({
+        title: body.documentSyncWarning || body.auditWarning ? 'Leave dates updated with a warning' : 'Leave dates updated',
+        description: body.documentSyncWarning || body.auditWarning || 'The approved leave period and granted-day calculation have been updated.',
+        variant: body.documentSyncWarning || body.auditWarning ? 'destructive' : undefined,
+      })
     } catch (error) {
       toast({ title: 'Update failed', description: error instanceof Error ? error.message : 'Unable to update leave dates', variant: 'destructive' })
     } finally {
       setSavingDates(false)
+    }
+  }
+
+  const openApprovedMemoEditor = async (request: LeaveRequest) => {
+    setLoadingMemoEditorId(request.id)
+    try {
+      const response = await fetch(`/api/leave/admin-request?id=${encodeURIComponent(request.id)}`, { cache: 'no-store' })
+      const result = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(result.error || 'Unable to load the approved memo')
+      setMemoEditorRequest(result.request as AdminMemoRequest)
+    } catch (error) {
+      toast({ title: 'Memo could not be loaded', description: error instanceof Error ? error.message : 'Unable to load the approved memo', variant: 'destructive' })
+    } finally {
+      setLoadingMemoEditorId(null)
+    }
+  }
+
+  const saveApprovedMemoDraft: NonNullable<React.ComponentProps<typeof QccMemoPreviewModal>['onSaveDraft']> = async (draft) => {
+    if (!memoEditorRequest) return false
+    setSavingApprovedMemo(true)
+    try {
+      const startDate = String(draft.table?.start_date || memoEditorRequest.adjusted_start_date || memoEditorRequest.preferred_start_date || '')
+      const endDate = String(draft.table?.end_date || memoEditorRequest.adjusted_end_date || memoEditorRequest.preferred_end_date || '')
+      const response = await fetch('/api/leave/admin-request', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: memoEditorRequest.id,
+          startDate,
+          endDate,
+          grantedDays: draft.table?.granted_days,
+          table: draft.table,
+          memoSubject: draft.subject,
+          memoBody: draft.body,
+          changeReason: draft.changeReason,
+        }),
+      })
+      const result = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(result.error || 'Unable to update the approved memo')
+      const updatedRequest = result.request as AdminMemoRequest
+      setMemoEditorRequest(updatedRequest)
+      setRequests((current) => current.map((item) => item.id === updatedRequest.id
+        ? {
+            ...item,
+            preferred_start_date: updatedRequest.preferred_start_date,
+            preferred_end_date: updatedRequest.preferred_end_date,
+            adjusted_start_date: updatedRequest.adjusted_start_date,
+            adjusted_end_date: updatedRequest.adjusted_end_date,
+            adjusted_days: updatedRequest.adjusted_days,
+            adjustment_breakdown: updatedRequest.adjustment_breakdown as Record<string, unknown> | null,
+            memo_draft_subject: updatedRequest.memo_draft_subject,
+            memo_draft_body: updatedRequest.memo_draft_body,
+            memo_subject: updatedRequest.memo_subject,
+            memo_body: updatedRequest.memo_body,
+            start_date: updatedRequest.adjusted_start_date || updatedRequest.preferred_start_date,
+            end_date: updatedRequest.adjusted_end_date || updatedRequest.preferred_end_date,
+          }
+        : item))
+      const warning = result.auditWarning || result.documentSyncWarning
+      toast({
+        title: warning ? 'Approved memo saved with a warning' : 'Approved memo updated',
+        description: warning || 'The corrected leave details are saved and will appear in the generated approval memo.',
+        variant: warning ? 'destructive' : undefined,
+      })
+      return true
+    } catch (error) {
+      toast({ title: 'Memo update failed', description: error instanceof Error ? error.message : 'Unable to update the approved memo', variant: 'destructive' })
+      return false
+    } finally {
+      setSavingApprovedMemo(false)
     }
   }
 
@@ -317,6 +425,7 @@ export function AllRequestsViewSection() {
               const endDate = formatLeaveDate(req.end_date || req.preferred_end_date)
               const hodStatus = req.hod_review_status || req.hod_decision || 'pending'
               const isHrApproved = req.status?.toLowerCase() === 'hr_approved'
+              const isApprovedMemo = APPROVED_LEAVE_STATUSES.has(String(req.status || '').toLowerCase())
               const daysOver = getDaysOverdue(req.end_date || req.preferred_end_date || '')
               const isStaffCheckedIn = Boolean(req.staff_confirmed || req.staff_confirmed_at)
               const isHodConfirmed = Boolean(req.hod_confirmed || req.hod_confirmed_at || req.confirmation_status === 'confirmed')
@@ -402,10 +511,17 @@ export function AllRequestsViewSection() {
                       </div>
                     </div>
 
-                    <div className="pt-2 border-t border-slate-200/60 flex gap-2">
-                      <Button size="sm" variant="outline" className="flex-1 gap-1 text-xs" onClick={() => openDateEditor(req)}>
-                        <Pencil className="h-3.5 w-3.5" /> Edit dates
-                      </Button>
+                    <div className="pt-2 border-t border-slate-200/60 flex flex-wrap gap-2">
+                      {isAdmin && isApprovedMemo && (
+                        <Button size="sm" variant="outline" className="flex-1 gap-1 text-xs" disabled={loadingMemoEditorId === req.id} onClick={() => void openApprovedMemoEditor(req)}>
+                          {loadingMemoEditorId === req.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Pencil className="h-3.5 w-3.5" />} Edit approved memo
+                        </Button>
+                      )}
+                      {isAdmin && (
+                        <Button size="sm" variant="outline" className="flex-1 gap-1 text-xs" onClick={() => openDateEditor(req)}>
+                          <Pencil className="h-3.5 w-3.5" /> Edit dates
+                        </Button>
+                      )}
                       <Button size="sm" variant="destructive" className="gap-1 text-xs" disabled={deletingId === req.id} onClick={() => deleteRequest(req)}>
                         {deletingId === req.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />} Delete
                       </Button>
@@ -474,6 +590,7 @@ export function AllRequestsViewSection() {
                   const hodStatus = req.hod_review_status || req.hod_decision || 'pending'
 
                   const isHrApproved = req.status?.toLowerCase() === 'hr_approved'
+                  const isApprovedMemo = APPROVED_LEAVE_STATUSES.has(String(req.status || '').toLowerCase())
                   const daysOver = getDaysOverdue(req.end_date || req.preferred_end_date || '')
                   const isStaffCheckedIn = Boolean(req.staff_confirmed || req.staff_confirmed_at)
                   const isHodConfirmed = Boolean(req.hod_confirmed || req.hod_confirmed_at || req.confirmation_status === 'confirmed')
@@ -539,9 +656,16 @@ export function AllRequestsViewSection() {
                       </TableCell>
                       <TableCell className="text-right whitespace-nowrap">
                         <div className="flex justify-end gap-1">
-                          <Button size="sm" variant="outline" className="gap-1 text-xs" onClick={() => openDateEditor(req)}>
-                            <Pencil className="h-3.5 w-3.5" /> Edit dates
-                          </Button>
+                          {isAdmin && isApprovedMemo && (
+                            <Button size="sm" variant="outline" className="gap-1 text-xs" disabled={loadingMemoEditorId === req.id} onClick={() => void openApprovedMemoEditor(req)}>
+                              {loadingMemoEditorId === req.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Pencil className="h-3.5 w-3.5" />} Edit approved memo
+                            </Button>
+                          )}
+                          {isAdmin && (
+                            <Button size="sm" variant="outline" className="gap-1 text-xs" onClick={() => openDateEditor(req)}>
+                              <Pencil className="h-3.5 w-3.5" /> Edit dates
+                            </Button>
+                          )}
                           <Button size="sm" variant="destructive" className="gap-1 text-xs" disabled={deletingId === req.id} onClick={() => deleteRequest(req)}>
                             {deletingId === req.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />} Delete
                           </Button>
@@ -604,8 +728,8 @@ export function AllRequestsViewSection() {
       <Dialog open={Boolean(dateEditor)} onOpenChange={(open) => !open && setDateEditor(null)}>
         <DialogContent className="max-w-md">
           <DialogHeader>
-            <DialogTitle>Edit annual leave dates</DialogTitle>
-            <DialogDescription>Update the staff member&apos;s leave period before it continues through the workflow.</DialogDescription>
+            <DialogTitle>Edit leave dates</DialogTitle>
+            <DialogDescription>Annual approved leave keeps its calculated entitlement; the date span is not counted as granted days.</DialogDescription>
           </DialogHeader>
           {dateEditor && (
             <div className="space-y-4">
@@ -617,9 +741,13 @@ export function AllRequestsViewSection() {
                 <label htmlFor="admin-leave-end" className="text-sm font-medium">End date</label>
                 <Input id="admin-leave-end" type="date" value={dateEditor.endDate} onChange={(event) => setDateEditor({ ...dateEditor, endDate: event.target.value })} />
               </div>
+              <div className="grid gap-2">
+                <label htmlFor="admin-leave-change-reason" className="text-sm font-medium">Reason for change</label>
+                <Textarea id="admin-leave-change-reason" value={dateEditor.changeReason} maxLength={1000} onChange={(event) => setDateEditor({ ...dateEditor, changeReason: event.target.value })} placeholder="Explain why the approved leave dates are being amended." />
+              </div>
               <div className="flex justify-end gap-2">
                 <Button variant="outline" onClick={() => setDateEditor(null)}>Cancel</Button>
-                <Button onClick={saveDates} disabled={savingDates || !dateEditor.startDate || !dateEditor.endDate}>
+                <Button onClick={saveDates} disabled={savingDates || !dateEditor.startDate || !dateEditor.endDate || dateEditor.changeReason.trim().length < 5}>
                   {savingDates ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null} Save dates
                 </Button>
               </div>
@@ -627,6 +755,30 @@ export function AllRequestsViewSection() {
           )}
         </DialogContent>
       </Dialog>
+
+      {memoEditorRequest && (
+        <QccMemoPreviewModal
+          open
+          onClose={() => setMemoEditorRequest(null)}
+          req={memoEditorRequest}
+          signerName={memoEditorRequest.hr_approver_name || memoEditorRequest.regional_manager_name || 'Authorized Approver'}
+          signerPosition={memoEditorRequest.workflow_route === 'regional' ? 'Regional Manager' : 'HR Approver'}
+          signatureDataUrl={memoEditorRequest.hr_signature_data_url}
+          signatureText={memoEditorRequest.hr_signature_text}
+          memoSubject={memoEditorRequest.memo_draft_subject || memoEditorRequest.memo_subject}
+          memoBody={memoEditorRequest.memo_draft_body || memoEditorRequest.memo_body}
+          memoCc={memoEditorRequest.memo_draft_cc}
+          memoThrough={memoEditorRequest.adjustment_breakdown?.memo_through}
+          previewDescription="Review the final approved memo. Saving creates an auditable amendment and updates future downloads."
+          permanentCcRecipients={[...DEFAULT_PERMANENT_LEAVE_MEMO_CC]}
+          canEditDraft
+          onSaveDraft={saveApprovedMemoDraft}
+          draftSaving={savingApprovedMemo}
+          editReasonRequired
+          editButtonLabel="Edit approved memo"
+          saveButtonLabel="Save approved memo"
+        />
+      )}
 
       {/* Resumption Confirmation Modal */}
       <Dialog open={confirmationModal.isOpen} onOpenChange={(open) => {

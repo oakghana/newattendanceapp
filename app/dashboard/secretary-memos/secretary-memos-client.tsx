@@ -1,7 +1,11 @@
 "use client"
 
 import { useState, useMemo } from "react"
+import { useRouter } from "next/navigation"
 import { Badge } from "@/components/ui/badge"
+import { useToast } from "@/hooks/use-toast"
+import { QccMemoPreviewModal } from "@/components/leave/hr-approvals-tab"
+import { DEFAULT_PERMANENT_LEAVE_MEMO_CC } from "@/lib/leave-memo-cc"
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
 import { Input } from "@/components/ui/input"
 import {
@@ -13,6 +17,7 @@ import {
   Download,
   FileText,
   Loader2,
+  Pencil,
   Printer,
   Search,
   Star,
@@ -45,9 +50,11 @@ interface LeaveMemo {
   staff_category: string | null
   start_date: string
   end_date: string
+  granted_days: number
   reason: string | null
   created_at: string
   hr_approved_at: string | null
+  hr_approval_note?: string | null
   memo_token: string | null
   memo_reference: string | null
   reference_number?: string | null
@@ -98,6 +105,7 @@ interface ApprovedMemo {
   fixed_amount?: number | null
   start_date?: string
   end_date?: string
+  granted_days?: number | null
   md_approved_at: string
   md_approved_by_name: string | null
   status?: string
@@ -136,9 +144,15 @@ function fmtDate(d: string | null) {
   return `${String(date.getDate()).padStart(2, "0")}/${String(date.getMonth() + 1).padStart(2, "0")}/${date.getFullYear()}`
 }
 
-function leaveDays(start: string, end: string) {
-  const diff = (new Date(end).getTime() - new Date(start).getTime()) / (1000 * 60 * 60 * 24) + 1
-  return `${diff} day${diff !== 1 ? "s" : ""}`
+function leaveDays(start: string, end: string, grantedDays?: number | null) {
+  if (grantedDays !== undefined && grantedDays !== null) {
+    const granted = Number(grantedDays)
+    return Number.isInteger(granted) && granted > 0 ? `${granted} day${granted !== 1 ? "s" : ""}` : "Days unavailable"
+  }
+  const startDate = new Date(`${start.slice(0, 10)}T00:00:00`)
+  const endDate = new Date(`${end.slice(0, 10)}T00:00:00`)
+  const diff = Math.floor((endDate.getTime() - startDate.getTime()) / (1000 * 60 * 60 * 24)) + 1
+  return Number.isFinite(diff) && diff > 0 ? `${diff} day${diff !== 1 ? "s" : ""}` : "Days unavailable"
 }
 
 function getLeaveMemoLocation(memo: LeaveMemo): string {
@@ -228,6 +242,11 @@ export function SecretaryMemosClient({ profile, loanMemos, leaveMemos, approvedM
   const [memoCorrectionError, setMemoCorrectionError] = useState("")
   const [isSavingCorrection, setIsSavingCorrection] = useState(false)
   const [loadingCorrectionId, setLoadingCorrectionId] = useState<string | null>(null)
+  const router = useRouter()
+  const { toast } = useToast()
+  const [leaveMemoEditor, setLeaveMemoEditor] = useState<any | null>(null)
+  const [leaveMemoEditorLoadingId, setLeaveMemoEditorLoadingId] = useState<string | null>(null)
+  const [leaveMemoEditorSaving, setLeaveMemoEditorSaving] = useState(false)
 
   const fullName = `${profile.first_name} ${profile.last_name}`.trim().toUpperCase()
   const departmentName = Array.isArray(profile.departments) ? profile.departments[0]?.name : profile.departments?.name
@@ -282,6 +301,64 @@ export function SecretaryMemosClient({ profile, loanMemos, leaveMemos, approvedM
       setMemoCorrectionError(error instanceof Error ? error.message : "Could not save the approved memo correction.")
     } finally {
       setIsSavingCorrection(false)
+    }
+  }
+
+  const openLeaveMemoCorrection = async (memo: LeaveMemo) => {
+    if (!isAdministrator) return
+    setLeaveMemoEditorLoadingId(memo.id)
+    try {
+      const response = await fetch(`/api/leave/admin-request?id=${encodeURIComponent(memo.id)}`, { cache: "no-store" })
+      const result = await response.json().catch(() => ({}))
+      if (!response.ok || !result.request) throw new Error(result.error || "Could not load the approved memo.")
+      setLeaveMemoEditor(result.request)
+    } catch (error) {
+      toast({ title: "Approved memo unavailable", description: error instanceof Error ? error.message : "Could not load this memo.", variant: "destructive" })
+    } finally {
+      setLeaveMemoEditorLoadingId(null)
+    }
+  }
+
+  const saveLeaveMemoCorrection = async (draft: {
+    subject: string
+    body: string
+    changeReason?: string
+    through?: { title: string; organization: string; office: string }
+    table?: { entitled_label: string; granted_days: number; start_date: string; end_date: string; remarks: string }
+  }): Promise<boolean> => {
+    if (!isAdministrator || !leaveMemoEditor) return false
+    setLeaveMemoEditorSaving(true)
+    try {
+      const response = await fetch("/api/leave/admin-request", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: String(leaveMemoEditor.id),
+          startDate: draft.table?.start_date || leaveMemoEditor.adjusted_start_date || leaveMemoEditor.preferred_start_date,
+          endDate: draft.table?.end_date || leaveMemoEditor.adjusted_end_date || leaveMemoEditor.preferred_end_date,
+          grantedDays: draft.table?.granted_days,
+          memoSubject: draft.subject,
+          memoBody: draft.body,
+          changeReason: draft.changeReason,
+          ...(draft.through ? { memoThrough: draft.through } : {}),
+          ...(draft.table ? { table: draft.table } : {}),
+        }),
+      })
+      const result = await response.json().catch(() => ({}))
+      if (!response.ok || !result.request) throw new Error(result.error || "Could not save the approved memo correction.")
+      setLeaveMemoEditor(result.request)
+      router.refresh()
+      toast({
+        title: result.auditWarning ? "Memo corrected with audit warning" : "Approved memo corrected",
+        description: result.auditWarning || result.documentSyncWarning || "Future views and downloads of this memo now use the corrected details.",
+        variant: result.auditWarning || result.documentSyncWarning ? "destructive" : "default",
+      })
+      return true
+    } catch (error) {
+      toast({ title: "Memo correction failed", description: error instanceof Error ? error.message : "Could not save this approved memo.", variant: "destructive" })
+      return false
+    } finally {
+      setLeaveMemoEditorSaving(false)
     }
   }
 
@@ -495,8 +572,9 @@ export function SecretaryMemosClient({ profile, loanMemos, leaveMemos, approvedM
       const employeeId = String(memo.user_profiles?.employee_id || "").toLowerCase()
       const leaveType = String(memo.leave_type || "").replace(/_/g, " ").toLowerCase()
       const reference = String(memo.memo_reference || memo.reference_number || "").toLowerCase()
+      const correctionNote = String(memo.hr_approval_note || "").toLowerCase()
       const location = getLeaveMemoLocation(memo)
-      const matchesSearch = !q || name.includes(q) || employeeId.includes(q) || leaveType.includes(q) || reference.includes(q)
+      const matchesSearch = !q || name.includes(q) || employeeId.includes(q) || leaveType.includes(q) || reference.includes(q) || correctionNote.includes(q)
       const matchesStatus = statusFilter === "all" || memo.status === statusFilter
       const matchesLocation = leaveLocationFilter === "all" || location === leaveLocationFilter
       const matchesMonth = leaveMonthFilter === "all" || leaveStartMonthKey(memo.start_date) === leaveMonthFilter
@@ -871,7 +949,7 @@ export function SecretaryMemosClient({ profile, loanMemos, leaveMemos, approvedM
               <div className="py-16 text-center text-slate-400">
                 <Calendar className="h-10 w-10 mx-auto mb-3 text-slate-200" />
                 <p className="text-sm font-medium">
-                  {leaveApprovalView === "approved" ? "No approved leave memos match these filters." : "No leave memos awaiting approval match these filters."}
+                  {leaveApprovalView === "approved" ? "No approved leave memos match these filters." : "No leave memos awaiting approval or correction match these filters."}
                 </p>
               </div>
             ) : (
@@ -879,11 +957,14 @@ export function SecretaryMemosClient({ profile, loanMemos, leaveMemos, approvedM
                 {paginatedLeaveMemos.map((memo) => {
                   const name = `${memo.user_profiles?.first_name ?? ""} ${memo.user_profiles?.last_name ?? ""}`.trim().toUpperCase()
                   const initials2 = name.split(" ").map((n) => n[0]).join("").slice(0, 2).toUpperCase()
-                  const statusInfo = memo.workflow_stage === "md_approval_pending"
-                    ? { label: "Waiting for MD Approval", color: "bg-amber-100 text-amber-800 border-amber-200" }
-                    : memo.workflow_stage === "md_approved"
-                      ? { label: "MD Approved", color: "bg-emerald-100 text-emerald-800 border-emerald-200" }
-                      : LEAVE_STATUS_MAP[memo.status] || { label: String(memo.status || "Unknown status").replace(/_/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase()), color: "bg-slate-100 text-slate-600 border-slate-200" }
+                  const isReturnedByHrExecutive = memo.status === "hr_rejected" || memo.workflow_stage === "hr_leave_office_correction"
+                  const statusInfo = isReturnedByHrExecutive
+                    ? { label: "Returned to HR Leave Office", color: "bg-amber-100 text-amber-800 border-amber-200" }
+                    : memo.workflow_stage === "md_approval_pending"
+                      ? { label: "Waiting for MD Approval", color: "bg-amber-100 text-amber-800 border-amber-200" }
+                      : memo.workflow_stage === "md_approved"
+                        ? { label: "MD Approved", color: "bg-emerald-100 text-emerald-800 border-emerald-200" }
+                        : LEAVE_STATUS_MAP[memo.status] || { label: String(memo.status || "Unknown status").replace(/_/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase()), color: "bg-slate-100 text-slate-600 border-slate-200" }
                   const memoAccess = getLeaveMemoAccessForConsole(memo)
                   const locationName = getLeaveMemoLocation(memo)
                   return (
@@ -910,8 +991,11 @@ export function SecretaryMemosClient({ profile, loanMemos, leaveMemos, approvedM
                           <span className="text-slate-300">·</span>
                           <span>{fmtDate(memo.start_date)} &rarr; {fmtDate(memo.end_date)}</span>
                           <span className="text-slate-300">·</span>
-                          <span className="font-semibold text-slate-700">{leaveDays(memo.start_date, memo.end_date)}</span>
+                          <span className="font-semibold text-slate-700">{leaveDays(memo.start_date, memo.end_date, memo.granted_days)}</span>
                         </div>
+                        {(memo.status === "hr_rejected" || memo.workflow_stage === "hr_leave_office_correction") && memo.hr_approval_note && (
+                          <p className="mt-1 line-clamp-2 text-xs text-amber-800">Correction requested: {memo.hr_approval_note}</p>
+                        )}
                       </div>
                       <div className="flex items-center gap-3 flex-shrink-0">
                         <div className="text-right text-xs text-slate-500">
@@ -921,6 +1005,18 @@ export function SecretaryMemosClient({ profile, loanMemos, leaveMemos, approvedM
                           <Badge className={cn("text-xs border font-medium", statusInfo.color)}>
                             {statusInfo.label}
                           </Badge>
+                          {isAdministrator && ["approved", "hr_approved", "regional_manager_approved"].includes(String(memo.status || "").toLowerCase()) && (
+                            <button
+                              type="button"
+                              onClick={() => void openLeaveMemoCorrection(memo)}
+                              disabled={leaveMemoEditorLoadingId === memo.id}
+                              className="flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 transition-colors hover:bg-amber-100 disabled:opacity-60"
+                              title="Correct this approved leave memo (audited)"
+                            >
+                              {leaveMemoEditorLoadingId === memo.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Pencil className="h-3.5 w-3.5" />}
+                              Correct memo
+                            </button>
+                          )}
                           {memoAccess.canDownload ? (
                             <>
                               <button
@@ -1036,7 +1132,7 @@ export function SecretaryMemosClient({ profile, loanMemos, leaveMemos, approvedM
                             <span className="capitalize font-medium text-slate-700">{typeLabel}</span>
                             {memo.type === "loan" && memo.fixed_amount && <span className="text-emerald-700 font-semibold">{fmtAmt(memo.fixed_amount)}</span>}
                             {memo.type === "leave" && memo.start_date && memo.end_date && (
-                              <span>{fmtDate(memo.start_date)} &rarr; {fmtDate(memo.end_date)} · {leaveDays(memo.start_date, memo.end_date)} days</span>
+                              <span>{fmtDate(memo.start_date)} &rarr; {fmtDate(memo.end_date)} · {leaveDays(memo.start_date, memo.end_date, memo.granted_days)} days</span>
                             )}
                             <span>MD: {memo.md_approved_by_name || "MD"} · {fmtDate(memo.md_approved_at)}</span>
                           </div>
@@ -1093,6 +1189,32 @@ export function SecretaryMemosClient({ profile, loanMemos, leaveMemos, approvedM
               </div>
             )}
           </>
+        )}
+
+        {isAdministrator && leaveMemoEditor && (
+          <QccMemoPreviewModal
+            open
+            onClose={() => setLeaveMemoEditor(null)}
+            req={leaveMemoEditor}
+            signerName={leaveMemoEditor.hr_approver_name || "HR Executive"}
+            signerPosition="HUMAN RESOURCE MANAGER"
+            signatureDataUrl={leaveMemoEditor.hr_signature_data_url || leaveMemoEditor.hr_signature_image_url || null}
+            signatureText={leaveMemoEditor.hr_signature_text || null}
+            storedSignatureDataUrl={leaveMemoEditor.hr_signature_data_url || leaveMemoEditor.hr_signature_image_url || null}
+            memoSubject={leaveMemoEditor.memo_draft_subject || leaveMemoEditor.memo_subject || ""}
+            memoBody={leaveMemoEditor.memo_draft_body || leaveMemoEditor.memo_body || ""}
+            memoCc={leaveMemoEditor.memo_draft_cc || ""}
+            memoThrough={leaveMemoEditor.adjustment_breakdown?.memo_through || null}
+            previewDescription="Administrator correction: saving updates the approved memo for future views and downloads. Previously downloaded copies remain unchanged, and every change is audited."
+            permanentCcRecipients={[...DEFAULT_PERMANENT_LEAVE_MEMO_CC]}
+            canEditDraft
+            canEditThrough
+            editReasonRequired
+            editButtonLabel="Edit approved memo"
+            saveButtonLabel="Save correction"
+            draftSaving={leaveMemoEditorSaving}
+            onSaveDraft={saveLeaveMemoCorrection}
+          />
         )}
 
         {isAdministrator && memoToCorrect && (

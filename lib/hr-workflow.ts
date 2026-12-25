@@ -187,6 +187,53 @@ export function isExcludedLocation(locationName: string | null | undefined) {
   }) || /(^| )qcc head office( |$)|(^| )head office( |$)|swanzy arcade|awutu stores|nsawam archive/.test(normalized)
 }
 
+
+export function isAccountsExecutiveDepartmentHead(input: {
+  role?: string | null
+  departmentName?: string | null
+  departmentCode?: string | null
+  locationName?: string | null
+}) {
+  const department = normalizeWorkflowRole(`${input.departmentCode || ""} ${input.departmentName || ""}`)
+  const isAccountsDepartment = department.includes("account") || department.split("_").includes("acc")
+  return normalizeWorkflowRole(input.role) === "accounts_executive"
+    && isAccountsDepartment
+    && isExcludedLocation(input.locationName)
+}
+
+export async function getNonRegionalAccountsDepartmentStaff(
+  admin: any,
+  departmentId: string | null | undefined,
+  excludeUserId?: string,
+) {
+  if (!departmentId) return []
+
+  const pageSize = 500
+  const staff: any[] = []
+  for (let from = 0; ; from += pageSize) {
+    let query = admin
+      .from("user_profiles")
+      .select("id, first_name, last_name, employee_id, email, role, position, staff_category, department_id, assigned_location_id, region_id, departments(name, code), geofence_locations!user_profiles_assigned_location_id_fkey(name)")
+      .eq("department_id", departmentId)
+      .or("is_active.is.null,is_active.eq.true")
+      .order("id", { ascending: true })
+      .range(from, from + pageSize - 1)
+    if (excludeUserId) query = query.neq("id", excludeUserId)
+
+    const { data, error } = await query
+    if (error) throw error
+    const batch = data || []
+    staff.push(...batch.filter((profile: any) => {
+      const locations = profile.geofence_locations
+      const location = Array.isArray(locations) ? locations[0] : locations
+      return isExcludedLocation(location?.name)
+    }))
+    if (batch.length < pageSize) break
+  }
+
+  return staff
+}
+
 export function isRegionalLeaveException(leaveType: string | null | undefined) {
   const normalized = normalizeLocationName(leaveType).replace(/ leave$/i, "")
   return ["manager annual", "manager grade annual", "maternity", "paternity", "part", "part time", "part time leave", "part leave"].includes(normalized)

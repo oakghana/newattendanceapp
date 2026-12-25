@@ -4,6 +4,63 @@ import { SecretaryMemosClient } from "./secretary-memos-client"
 import { regionalSecretaryRoles, resolveMemoVisibilityScope } from "@/lib/hr-workflow"
 import { resolveOwnedLocationIdsForRegionalManager } from "@/lib/regional-manager-scope"
 import { canAccessMemoConsole, isHrExecutiveRole } from "@/lib/role-capabilities"
+import { calculateAnnualLeaveMemoBreakdown, calculateAnnualLeaveMemoDates, extractAlreadyEnjoyedDays } from "@/lib/annual-leave-calculator"
+import { resolveEntitlementFromProfile } from "@/lib/annual-leave-entitlement"
+
+function getLeaveMemoSummary(request: any, profile: any, holidayDates: string[]): { grantedDays: number; endDate: string } {
+  const leaveType = String(request.leave_type_key || "").toLowerCase().replace(/[\s-]+/g, "_")
+  const breakdown = request.adjustment_breakdown && typeof request.adjustment_breakdown === "object" && !Array.isArray(request.adjustment_breakdown)
+    ? request.adjustment_breakdown
+    : {}
+  const currentStart = String(request.adjusted_start_date || request.preferred_start_date || "").slice(0, 10)
+  const currentEnd = String(request.adjusted_end_date || request.preferred_end_date || "").slice(0, 10)
+  const currentAdjustedDays = Number(request.adjusted_days ?? request.requested_days ?? 0)
+  const savedTable = breakdown.office_memo_table || breakdown.regional_manager_memo_table
+  const tableGrantedDays = Number(savedTable?.granted_days)
+  const tableStart = String(savedTable?.start_date || "").slice(0, 10)
+  const tableEnd = String(savedTable?.end_date || "").slice(0, 10)
+  const sourceStart = String(savedTable?.source_start_date || tableStart).slice(0, 10)
+  const sourceEnd = String(savedTable?.source_end_date || tableEnd).slice(0, 10)
+  const savedManualOverrideIsCurrent = savedTable?.manual_granted_days_override === true
+    && Number.isInteger(tableGrantedDays) && tableGrantedDays >= 1 && tableGrantedDays <= 365
+    && tableStart === currentStart && tableEnd === currentEnd
+    && sourceStart === currentStart && sourceEnd === currentEnd
+    && Number(savedTable?.source_granted_days ?? tableGrantedDays) === tableGrantedDays
+    && currentAdjustedDays === tableGrantedDays
+
+  if (savedManualOverrideIsCurrent) return { grantedDays: tableGrantedDays, endDate: tableEnd }
+  if (!['annual', 'annual_leave'].includes(leaveType)) {
+    if (Number.isInteger(currentAdjustedDays) && currentAdjustedDays > 0) return { grantedDays: currentAdjustedDays, endDate: currentEnd }
+    const start = new Date(`${currentStart}T00:00:00`)
+    const end = new Date(`${currentEnd}T00:00:00`)
+    const dateSpan = Math.floor((end.getTime() - start.getTime()) / 86400000) + 1
+    return { grantedDays: Number.isFinite(dateSpan) && dateSpan > 0 ? dateSpan : 0, endDate: currentEnd }
+  }
+
+  const priorLeaveDays = Math.max(0, Number(request.prior_leave_days_deducted ?? breakdown.prior_leave_days ?? 0))
+  const hasStoredPriorDays = request.prior_leave_days_deducted != null || breakdown.prior_leave_days != null
+  const daysAlreadyEnjoyed = hasStoredPriorDays
+    ? priorLeaveDays
+    : Math.max(0, Number(extractAlreadyEnjoyedDays(request.adjustment_reason || request.reason) || 0))
+  const outstandingDays = Math.max(0, Number(request.outstanding_leave_days_added ?? breakdown.outstanding_days ?? 0))
+  const travellingDays = Math.max(0, Number(request.travelling_days_added ?? breakdown.travelling_days ?? 2))
+  const profileEntitlement = profile ? resolveEntitlementFromProfile(profile).annualLeaveDays : 0
+  const baseEntitlementDays = Math.max(0, Number(profileEntitlement || request.entitlement_days || request.requested_days || 0))
+  const annualBreakdown = calculateAnnualLeaveMemoBreakdown({ baseEntitlementDays, daysAlreadyEnjoyed, outstandingDays, travellingDays })
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(currentStart)) {
+    return { grantedDays: annualBreakdown.grantedDays, endDate: currentEnd }
+  }
+  const annualMemoDates = calculateAnnualLeaveMemoDates({
+    startDate: currentStart,
+    entitlementDays: annualBreakdown.baseEntitlementDays + annualBreakdown.outstandingDays,
+    grantedDays: annualBreakdown.grantedDays,
+    travellingDays: annualBreakdown.travellingDays,
+    holidayDates,
+  })
+  const calculatedEnd = annualMemoDates.endDate.toISOString().slice(0, 10)
+  const savedDateIsNotShorter = currentAdjustedDays === annualMemoDates.grantedDays && currentEnd >= calculatedEnd
+  return { grantedDays: annualMemoDates.grantedDays, endDate: savedDateIsNotShorter ? currentEnd : calculatedEnd }
+}
 
 export default async function SecretaryMemosPage() {
   const { user, authError } = await createClientAndGetUser()
@@ -48,7 +105,7 @@ export default async function SecretaryMemosPage() {
     scopedStaffIds = [...new Set([...(staffByLocation.data || []), ...(staffByRegion.data || [])].map((row: any) => String(row.id || "")).filter(Boolean))]
   }
   const isHrRecords = ["hr_records", "hr_records_officer", "hr_records_manager"].includes(normalizedRole)
-  const isNationwideLeaveRecordsViewer = isAdministrator || isHrRecords || normalizedRole === "managing_director"
+  const isNationwideLeaveRecordsViewer = isAdministrator || isHrExecutive || isHrRecords || normalizedRole === "managing_director"
   const isRhedOffice = ["regional_hr_head", "regional_hr_officer", "regional_hr_office", "regional_hr_leave_office", "regional_hr", "regional_leave_office"].includes(normalizedRole)
   const isRegionalHrMemoViewer = isRhedOffice && visibility.isRegional && !isRegionalManager
   const regionalHrStaffIdSet = new Set<string>()
@@ -111,29 +168,18 @@ export default async function SecretaryMemosPage() {
 
   const historicLoan = (memo: any) => Boolean(memo.is_imported) || String(memo.hod_review_note || "").toLowerCase().includes("bulk imported by administrator")
   const visibleLoanMemos = isHrExecutive
-    ? (loanMemos || []).filter((memo: any) => !historicLoan(memo) && memo.director_hr_id === user.id)
+    ? (loanMemos || []).filter((memo: any) => !historicLoan(memo))
     : scopedStaffIds
     ? (loanMemos || []).filter((memo: any) => !historicLoan(memo) && memo.user_id && scopedStaffIds.includes(memo.user_id))
     : (loanMemos || []).filter((memo: any) => !historicLoan(memo) && (isAdministrator || memo.status !== "archived"))
 
   // Approved regional annual memos must be scoped before the cap so busy
   // nationwide traffic cannot crowd a Regional HR head's staff out of the list.
-  const leaveMemoSelect = "id, leave_type_key, status, workflow_route, workflow_stage, staff_category, preferred_start_date, preferred_end_date, adjusted_start_date, adjusted_end_date, memo_reference, memo_reference_locked, reason, created_at, hr_approved_at, memo_token, user_id, hr_approver_id, is_archived"
-  const leaveMemoStatuses = ["hod_approved", "hr_approved", "approved", "regional_manager_approved"]
+  const leaveMemoSelect = "id, leave_type_key, status, workflow_route, workflow_stage, staff_category, preferred_start_date, preferred_end_date, adjusted_start_date, adjusted_end_date, requested_days, adjusted_days, entitlement_days, outstanding_leave_days_added, holiday_days_deducted, prior_leave_days_deducted, travelling_days_added, adjustment_reason, adjustment_breakdown, memo_reference, memo_reference_locked, reason, created_at, hr_approved_at, hr_approval_note, memo_token, user_id, hr_approver_id, is_archived"
+  const leaveMemoStatuses = ["hod_approved", "hr_approved", "approved", "regional_manager_approved", "hr_rejected", "pending_hr_leave_processing"]
   let rawLeaveMemos: any[] = []
 
-  if (isHrExecutive) {
-    const { data, error } = await admin
-      .from("leave_plan_requests")
-      .select(leaveMemoSelect)
-      .in("status", leaveMemoStatuses)
-      .eq("hr_approver_id", user.id)
-      .or("is_archived.is.null,is_archived.eq.false")
-      .order("created_at", { ascending: false })
-      .limit(300)
-    if (error) console.error("[secretary-memos] HR approver leave memo query failed:", error.message)
-    rawLeaveMemos = data || []
-  } else if (isRegionalHrMemoViewer) {
+  if (isRegionalHrMemoViewer) {
     const staffChunks: string[][] = []
     for (let index = 0; index < regionalHrStaffIds.length; index += 150) {
       staffChunks.push(regionalHrStaffIds.slice(index, index + 150))
@@ -230,11 +276,16 @@ export default async function SecretaryMemosPage() {
   }
 
   const leaveMemoScopeStaffIds = isRegionalHrMemoViewer ? regionalHrStaffIds : scopedStaffIds
-  const visibleRawLeaveMemos = isHrExecutive
-    ? rawLeaveMemos.filter((memo: any) => memo.hr_approver_id === user.id && ["hr_approved", "approved"].includes(String(memo.status || "")))
-    : leaveMemoScopeStaffIds !== null
-      ? rawLeaveMemos.filter((memo: any) => memo.user_id && leaveMemoScopeStaffIds.includes(memo.user_id))
-      : rawLeaveMemos
+  const isReturnedForHrOfficeCorrection = (memo: any) => {
+    const status = String(memo.status || "").toLowerCase()
+    const stage = String(memo.workflow_stage || "").toLowerCase()
+    return status === "hr_rejected" || stage === "hr_leave_office_correction"
+  }
+  const isVisibleForNotApprovedConsole = (memo: any) =>
+    String(memo.status || "").toLowerCase() !== "pending_hr_leave_processing" || isReturnedForHrOfficeCorrection(memo)
+  const visibleRawLeaveMemos = leaveMemoScopeStaffIds !== null
+      ? rawLeaveMemos.filter((memo: any) => memo.user_id && leaveMemoScopeStaffIds.includes(memo.user_id) && isVisibleForNotApprovedConsole(memo))
+      : rawLeaveMemos.filter(isVisibleForNotApprovedConsole)
 
   // Fetch user profiles for those leave memos separately
   const leaveUserIds = [...new Set(visibleRawLeaveMemos.map((l: any) => String(l.user_id || "")).filter(Boolean))]
@@ -245,33 +296,40 @@ export default async function SecretaryMemosPage() {
   const leaveProfileResults = await Promise.all(leaveProfileChunks.map((ids) =>
     admin
       .from("user_profiles")
-      .select("id, first_name, last_name, employee_id, profile_image_url, department_id, assigned_location_id, region_id, staff_category, position, departments(name), geofence_locations!user_profiles_assigned_location_id_fkey(name, districts(name))")
+      .select("id, first_name, last_name, employee_id, profile_image_url, department_id, assigned_location_id, region_id, staff_category, position, date_of_appointment, hire_date, years_of_service, annual_leave_days, departments(name), geofence_locations!user_profiles_assigned_location_id_fkey(name, districts(name))")
       .in("id", ids),
   ))
   const profileError = leaveProfileResults.find((result) => result.error)?.error
   if (profileError) console.error("[secretary-memos] Some leave memo locations could not be loaded:", profileError.message)
   const leaveProfiles = leaveProfileResults.flatMap((result) => result.data || [])
   const leaveProfileMap = new Map(leaveProfiles.map((p: any) => [p.id, p]))
+  const { data: holidayRows, error: holidayQueryError } = await admin.from("ghana_public_holidays").select("holiday_date")
+  if (holidayQueryError) console.error("[secretary-memos] Public holidays could not be loaded:", holidayQueryError.message)
+  const holidayDates = (holidayRows || []).map((row: any) => String(row.holiday_date).slice(0, 10))
 
   // Normalise to the shape the client expects
-  const leaveMemos = visibleRawLeaveMemos.map((leave: any) => ({
+  const leaveMemos = visibleRawLeaveMemos.map((leave: any) => {
+    const leaveSummary = getLeaveMemoSummary(leave, leaveProfileMap.get(leave.user_id) || null, holidayDates)
+    return {
     id: leave.id,
     leave_type: leave.leave_type_key,
     status: leave.status,
     workflow_route: leave.workflow_route || null,
     workflow_stage: leave.workflow_stage || null,
-    staff_category: leave.staff_category || null,
+    staff_category: leaveProfileMap.get(leave.user_id)?.staff_category || leave.staff_category || null,
     start_date: leave.adjusted_start_date || leave.preferred_start_date,
-    end_date: leave.adjusted_end_date || leave.preferred_end_date,
+    end_date: leaveSummary.endDate,
+    granted_days: leaveSummary.grantedDays,
     reason: leave.reason,
     created_at: leave.created_at,
     hr_approved_at: leave.hr_approved_at,
+    hr_approval_note: leave.hr_approval_note || null,
     memo_token: leave.memo_token,
     memo_reference: leave.memo_reference,
     memo_reference_locked: leave.memo_reference_locked,
     user_id: leave.user_id,
     user_profiles: leaveProfileMap.get(leave.user_id) || null,
-  }))
+  }})
 
   // Fetch every loan memo the MD has approved, including requests that have
   // already moved through HR Records and later disbursement/recovery stages.
@@ -319,7 +377,7 @@ export default async function SecretaryMemosPage() {
     .limit(300)
 
   const visibleApprovedLoanMemos = isHrExecutive
-    ? (approvedLoanMemos || []).filter((memo: any) => memo.director_hr_id === user.id)
+    ? approvedLoanMemos || []
     : scopedStaffIds
     ? (approvedLoanMemos || []).filter((memo: any) => memo.user_id && scopedStaffIds.includes(memo.user_id))
     : approvedLoanMemos || []
