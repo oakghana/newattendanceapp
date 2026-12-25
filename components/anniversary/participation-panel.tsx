@@ -4,6 +4,7 @@ import { useState } from "react"
 import useSWR from "swr"
 import { Download } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
 import { utils, writeFile } from "xlsx"
 import { anniversaryFetcher, type AnniversaryParticipation } from "@/lib/anniversary"
 import { EmptyNote } from "./festive"
@@ -56,6 +57,7 @@ export function ParticipationPanel() {
   const [region, setRegion] = useState("")
   const [department, setDepartment] = useState("")
   const [status, setStatus] = useState("")
+  const [search, setSearch] = useState("")
 
   if (error) return <EmptyNote emoji="⚠️">{error.message}</EmptyNote>
   if (!data) return <p role="status" className="py-10 text-center text-muted-foreground">Counting the celebrations... 🎈</p>
@@ -74,11 +76,15 @@ export function ParticipationPanel() {
   ]
 
   const matchesStatus = (submitted: boolean) => !status || (status === "Submitted") === submitted
+  const normalizedSearch = search.trim().toLowerCase()
+  const matchesSearch = (values: Array<string | null | undefined>) =>
+    !normalizedSearch || values.some((value) => String(value || "").toLowerCase().includes(normalizedSearch))
   const officers = data.officers.filter(
     (officer) =>
       (!region || displayRegionName(officer.region) === region) &&
       (!department || officer.department === department) &&
-      matchesStatus(officer.submitted),
+      matchesStatus(officer.submitted) &&
+      matchesSearch([officer.name, officer.employeeId, officer.region, displayRegionName(officer.region), officer.district, officer.department, officer.submitted ? "submitted" : "outstanding"]),
   )
   const departments = data.departments.filter(
     (item) => (!department || item.name === department) && matchesStatus(item.forwarded),
@@ -88,7 +94,8 @@ export function ParticipationPanel() {
     (head) =>
       (!region || displayRegionName(head.region) === region) &&
       (!department || head.department === department) &&
-      matchesStatus(head.departmentForwarded),
+      matchesStatus(head.departmentForwarded) &&
+      matchesSearch([head.name, head.employeeId, head.region, displayRegionName(head.region), head.department, head.position, head.departmentForwarded ? "forwarded" : "outstanding"]),
   )
   type ParticipantRow = {
     id: string
@@ -145,6 +152,7 @@ export function ParticipationPanel() {
     }
     return statuses.join(" · ")
   }
+  const visibleParticipants = participants
   const unique = (values: string[]) => Array.from(new Set(values)).sort()
 
   const exportParticipantsToExcel = () => {
@@ -244,27 +252,39 @@ export function ParticipationPanel() {
         </p>
       )}
 
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
-        <div className="grid flex-1 gap-3 sm:grid-cols-3">
-          <Filter id="filter-region" label="📍 Region" value={region} onChange={setRegion} options={unique([...data.officers.map((officer) => displayRegionName(officer.region)), ...allDepartmentHeads.map((head) => displayRegionName(head.region))])} />
-          <Filter id="filter-department" label="🏢 Department" value={department} onChange={setDepartment} options={unique(data.departments.map((d) => d.name))} />
-          <Filter id="filter-status" label="📋 Submission status" value={status} onChange={setStatus} options={["Submitted", "Outstanding"]} />
+      <div className="grid items-end gap-3 sm:grid-cols-2 xl:grid-cols-5">
+        <Filter id="filter-region" label="📍 Region" value={region} onChange={setRegion} options={unique([...data.officers.map((officer) => displayRegionName(officer.region)), ...allDepartmentHeads.map((head) => displayRegionName(head.region))])} />
+        <Filter id="filter-department" label="🏢 Department" value={department} onChange={setDepartment} options={unique(data.departments.map((d) => d.name))} />
+        <Filter id="filter-status" label="📋 Submission status" value={status} onChange={setStatus} options={["Submitted", "Outstanding"]} />
+        <div className="flex flex-col gap-1">
+          <label htmlFor="participant-search" className="text-sm font-semibold">Search participants</label>
+          <Input
+            id="participant-search"
+            type="search"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder="Name, staff number, district…"
+            aria-label="Search participants by name, staff number, district, region, department or status"
+          />
         </div>
         <Button
           type="button"
           variant="outline"
           onClick={exportParticipantsToExcel}
           disabled={officers.length === 0 && departmentHeads.length === 0}
-          className="shrink-0"
+          className="w-full xl:w-auto"
         >
           <Download data-icon="inline-start" />
           Export participants (.xlsx)
         </Button>
       </div>
 
+      <p className="text-xs text-muted-foreground" aria-live="polite">
+        Showing {visibleParticipants.length} of {participants.length} participants
+      </p>
       <div className="max-h-96 overflow-auto rounded-2xl border border-border bg-card">
-        <table className="w-full min-w-[44rem] text-left text-sm">
-          <caption className="sr-only">Anniversary participant submission status</caption>
+        <table className="w-full min-w-[40rem] text-left text-sm">
+          <caption className="sr-only">Anniversary participant submission status, filtered by region, department, status and search</caption>
           <thead className="sticky top-0 bg-cocoa text-cream">
             <tr>
               {["Participant", "Region", "District", "Department", "Status"].map((heading) => (
@@ -275,7 +295,7 @@ export function ParticipationPanel() {
             </tr>
           </thead>
           <tbody>
-            {participants.map((participant) => (
+            {visibleParticipants.map((participant) => (
               <tr key={participant.id} className="border-t border-border">
                 <td className="px-4 py-2 font-medium">{participant.name}</td>
                 <td className="px-4 py-2">{displayRegionName(participant.region)}</td>
@@ -286,7 +306,7 @@ export function ParticipationPanel() {
             ))}
           </tbody>
         </table>
-        {participants.length === 0 && <p className="p-4 text-sm text-muted-foreground">No participants match these filters.</p>}
+        {visibleParticipants.length === 0 && <p className="p-4 text-sm text-muted-foreground">No participants match these filters.</p>}
       </div>
 
       <section aria-labelledby="department-status-heading" className="flex flex-col gap-3">
