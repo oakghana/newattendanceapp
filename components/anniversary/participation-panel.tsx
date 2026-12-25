@@ -10,6 +10,12 @@ import { EmptyNote } from "./festive"
 
 const KIND_LABELS = { district: "District Officer", regional_hr: "Regional HR", regional_manager: "Regional Manager" }
 
+function displayRegionName(value: string) {
+  const region = String(value || "").trim().replace(/\s+/g, " ")
+  if (!region || /^no regional office$/i.test(region)) return "No region assigned"
+  return region.replace(/\s+(?:regional\s+office|region)$/i, "").trim().split(/\s+/).slice(0, 2).join(" ")
+}
+
 function Filter({
   id,
   label,
@@ -70,7 +76,7 @@ export function ParticipationPanel() {
   const matchesStatus = (submitted: boolean) => !status || (status === "Submitted") === submitted
   const officers = data.officers.filter(
     (officer) =>
-      (!region || officer.region === region) &&
+      (!region || displayRegionName(officer.region) === region) &&
       (!department || officer.department === department) &&
       matchesStatus(officer.submitted),
   )
@@ -80,7 +86,7 @@ export function ParticipationPanel() {
   const allDepartmentHeads = data.departmentHeads || []
   const departmentHeads = allDepartmentHeads.filter(
     (head) =>
-      (!region || head.region === region) &&
+      (!region || displayRegionName(head.region) === region) &&
       (!department || head.department === department) &&
       matchesStatus(head.departmentForwarded),
   )
@@ -238,13 +244,13 @@ export function ParticipationPanel() {
       </dl>
       {data.awaitingApproval.length > 0 && (
         <p className="text-sm">
-          <strong>Awaiting Regional Manager approval:</strong> {data.awaitingApproval.join(", ")}
+          <strong>Awaiting Regional Manager approval:</strong> {unique(data.awaitingApproval.map(displayRegionName)).join(", ")}
         </p>
       )}
 
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
         <div className="grid flex-1 gap-3 sm:grid-cols-3">
-          <Filter id="filter-region" label="📍 Region" value={region} onChange={setRegion} options={unique([...data.officers.map((o) => o.region), ...allDepartmentHeads.map((head) => head.region)])} />
+          <Filter id="filter-region" label="📍 Region" value={region} onChange={setRegion} options={unique([...data.officers.map((officer) => displayRegionName(officer.region)), ...allDepartmentHeads.map((head) => displayRegionName(head.region))])} />
           <Filter id="filter-department" label="🏢 Department" value={department} onChange={setDepartment} options={unique(data.departments.map((d) => d.name))} />
           <Filter id="filter-status" label="📋 Submission status" value={status} onChange={setStatus} options={["Submitted", "Outstanding"]} />
         </div>
@@ -277,7 +283,7 @@ export function ParticipationPanel() {
               <tr key={participant.id} className="border-t border-border">
                 <td className="px-4 py-2 font-medium">{participant.name}</td>
                 <td className="px-4 py-2">{participant.roles.join(" / ")}</td>
-                <td className="px-4 py-2">{participant.region}</td>
+                <td className="px-4 py-2">{displayRegionName(participant.region)}</td>
                 <td className="px-4 py-2">{participant.district || "—"}</td>
                 <td className="px-4 py-2">{participant.department}</td>
                 <td className="whitespace-nowrap px-4 py-2">{participantStatus(participant)}</td>
