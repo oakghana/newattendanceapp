@@ -94,7 +94,6 @@ export function ParticipationPanel() {
     id: string
     employeeId: string
     name: string
-    roles: string[]
     region: string
     district: string
     department: string
@@ -107,7 +106,6 @@ export function ParticipationPanel() {
       id: officer.id,
       employeeId: officer.employeeId,
       name: officer.name,
-      roles: [KIND_LABELS[officer.kind]],
       region: officer.region,
       district: officer.district,
       department: officer.department,
@@ -118,7 +116,6 @@ export function ParticipationPanel() {
   for (const head of departmentHeads) {
     const existing = participantRowsById.get(head.id)
     if (existing) {
-      if (!existing.roles.includes("Department Head")) existing.roles.push("Department Head")
       if (!existing.employeeId) existing.employeeId = head.employeeId
       existing.department = head.department
       existing.departmentForwarded = head.departmentForwarded
@@ -127,7 +124,6 @@ export function ParticipationPanel() {
         id: head.id,
         employeeId: head.employeeId,
         name: head.name,
-        roles: ["Department Head"],
         region: head.region,
         district: "",
         department: head.department,
@@ -271,7 +267,7 @@ export function ParticipationPanel() {
           <caption className="sr-only">Anniversary participant submission status</caption>
           <thead className="sticky top-0 bg-cocoa text-cream">
             <tr>
-              {["Participant", "Role", "Region", "District", "Department", "Status"].map((heading) => (
+              {["Participant", "Region", "District", "Department", "Status"].map((heading) => (
                 <th key={heading} scope="col" className="px-4 py-3 font-semibold">
                   {heading}
                 </th>
@@ -282,7 +278,6 @@ export function ParticipationPanel() {
             {participants.map((participant) => (
               <tr key={participant.id} className="border-t border-border">
                 <td className="px-4 py-2 font-medium">{participant.name}</td>
-                <td className="px-4 py-2">{participant.roles.join(" / ")}</td>
                 <td className="px-4 py-2">{displayRegionName(participant.region)}</td>
                 <td className="px-4 py-2">{participant.district || "—"}</td>
                 <td className="px-4 py-2">{participant.department}</td>
